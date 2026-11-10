@@ -229,7 +229,7 @@ class PnlCalendarPanel : JPanel(BorderLayout()) {
                 val date = month.atDay(dayNum)
                 val pnl  = daily[date]
                 if (date.isAfter(today)) emptyCell(base)
-                else dayCell(date, dayNum, pnl, maxAbs, upColor, dnColor, base, today)
+                else dayCell(date, dayNum, pnl, maxAbs, upColor, dnColor, base, today, mono = scheme == "BLACK_UP")
             } else emptyCell(base)
             gridPanel.add(cell)
         }
@@ -261,11 +261,17 @@ class PnlCalendarPanel : JPanel(BorderLayout()) {
 
     private fun dayCell(
         date: LocalDate, dayNum: Int, pnl: Double?, maxAbs: Double,
-        upColor: Color?, dnColor: Color?, base: Color, today: LocalDate
+        upColor: Color?, dnColor: Color?, base: Color, today: LocalDate,
+        mono: Boolean = false
     ): JComponent {
         val bg = when {
             pnl == null  -> blend(Color.BLACK, base, 0.15)
             pnl == 0.0   -> blend(QuoteRenderer.FLAT, base, 0.12)
+            // 单色方案只用灰阶深浅表达强弱：涨跌全靠文字色与正负号，避免纯黑填充盖住文字
+            mono -> {
+                val t = if (maxAbs > 0) sqrt(abs(pnl) / maxAbs) else 0.0
+                blend(resolve(QuoteRenderer.FLAT), base, 0.06 + 0.24 * t)
+            }
             else -> {
                 val side = if (pnl > 0) upColor ?: QuoteRenderer.FLAT else dnColor ?: QuoteRenderer.FLAT
                 val t = if (maxAbs > 0) sqrt(abs(pnl) / maxAbs) else 0.0

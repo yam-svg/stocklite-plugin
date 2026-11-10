@@ -13,6 +13,7 @@ import com.stocklite.plugin.state.StockQuote
 import com.stocklite.plugin.state.StockSearchResult
 import com.stocklite.plugin.ui.InlineChartPanel
 import com.stocklite.plugin.ui.common.Fmt
+import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.util.L10n
 import java.awt.*
 import java.awt.event.KeyAdapter
@@ -224,9 +225,9 @@ class AddStockDialog(
             isVisible = true
             val scheme = try { StockliteState.getInstance().colorScheme } catch (_: Exception) { "RED_UP" }
             val pct = q.changePercent
-            val upColor   = if (scheme == "RED_DOWN") Color(0x26a69a) else Color(0xef5350)
-            val downColor = if (scheme == "RED_DOWN") Color(0xef5350) else Color(0x26a69a)
-            val color = when { scheme == "NONE" -> Color(0x888aaa); pct >= 0 -> upColor; else -> downColor }
+            val neutral = Color(0x888aaa)
+            val color = if (pct >= 0) QuoteRenderer.positiveColor(scheme) ?: neutral
+                        else QuoteRenderer.negativeColor(scheme) ?: neutral
             priceLabel.text      = Fmt.price(q.price)
             priceLabel.foreground = color
             changeLbl.text       = Fmt.pct(pct)

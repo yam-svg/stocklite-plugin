@@ -288,8 +288,8 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
     private fun pctHexColor(pct: Double, scheme: String) = when {
         scheme == "NONE" || StealthName.active() -> "#888888"   // 隐秘模式抹平头部涨跌色
-        pct >= 0 -> if (scheme == "RED_DOWN") "#26a69a" else "#ef5350"
-        else     -> if (scheme == "RED_DOWN") "#ef5350" else "#26a69a"
+        pct >= 0 -> when (scheme) { "RED_DOWN" -> "#26a69a"; "BLACK_UP" -> "#e6e6e6"; else -> "#ef5350" }
+        else     -> when (scheme) { "RED_DOWN" -> "#ef5350"; "BLACK_UP" -> "#9c9c9c"; else -> "#26a69a" }
     }
 
     private fun loadingHtml() = minPage("<div>${L10n.chartLoading}</div>", "#cdd6f4")
@@ -319,6 +319,8 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         val pal = when (scheme) {
             "RED_DOWN" -> Pal("#26a69a","rgba(38,166,154,.30)","rgba(38,166,154,.05)",
                               "#ef5350","rgba(239,83,80,.05)","rgba(239,83,80,.30)")
+            "BLACK_UP" -> Pal("#e6e6e6","rgba(230,230,230,.30)","rgba(230,230,230,.05)",
+                              "#9c9c9c","rgba(156,156,156,.05)","rgba(156,156,156,.30)")
             "NONE"     -> Pal("#4e9af1","rgba(78,154,241,.30)","rgba(78,154,241,.05)",
                               "#4e9af1","rgba(78,154,241,.05)","rgba(78,154,241,.30)")
             else       -> Pal("#ef5350","rgba(239,83,80,.30)","rgba(239,83,80,.05)",
