@@ -293,10 +293,13 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         notifyDataChanged()
     }
 
-    fun deleteStock(id: String) {
-        stocks.removeIf { it.id == id }
-        notifyDataChanged()
+    fun deleteStocks(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toHashSet()
+        if (stocks.removeIf { it.id in idSet }) notifyDataChanged()
     }
+
+    fun deleteStock(id: String) = deleteStocks(listOf(id))
 
     fun getStocksForGroup(groupId: String): List<StockData> = when (groupId) {
         SystemGroups.ALL_STOCK_ID -> stocks.sortedBy { it.sortOrder }

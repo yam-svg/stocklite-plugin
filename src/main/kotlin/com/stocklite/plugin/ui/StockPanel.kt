@@ -27,6 +27,8 @@ import com.stocklite.plugin.util.MarketTimeUtil
 import com.stocklite.plugin.util.StealthName
 import java.awt.*
 import java.awt.datatransfer.StringSelection
+import java.awt.event.ActionEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseMotionAdapter
@@ -217,6 +219,7 @@ class StockPanel : JPanel(BorderLayout()),
     private lateinit var manageBtn:  JButton
     private lateinit var addBtn:     JButton
     private lateinit var batchBtn:   JButton
+    private lateinit var deleteBtn:  JButton
     private lateinit var upBtn:      JButton
     private lateinit var downBtn:    JButton
     private lateinit var refreshBtn: JButton
@@ -275,6 +278,7 @@ class StockPanel : JPanel(BorderLayout()),
         manageBtn.text  = L10n.btnManageGroups
         addBtn.text     = L10n.btnAddStock
         batchBtn.text   = L10n.btnBatchImport
+        deleteBtn.text  = L10n.btnDeleteSelected(table.selectedRowCount)
         refreshBtn.text = L10n.btnRefresh
         updateSummary()
         revalidate(); repaint()
@@ -344,8 +348,16 @@ class StockPanel : JPanel(BorderLayout()),
     private fun setupTable() {
         table.autoResizeMode = JTable.AUTO_RESIZE_ALL_COLUMNS
         table.rowHeight = 24
-        table.selectionModel.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        table.selectionModel.selectionMode = ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
         centerTableHeader(table)
+
+        // Delete/Backspace：删除当前选中的一只或多只股票（仅表格获得焦点时生效）
+        val deleteActionKey = "stocklite.deleteSelectedStocks"
+        table.getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_DELETE, 0), deleteActionKey)
+        table.getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_BACK_SPACE, 0), deleteActionKey)
+        table.actionMap.put(deleteActionKey, object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) = deleteSelectedStocks()
+        })
 
         // 左键：点击涨跌幅列展开图表；点击名称列对 ETF 弹出持仓明细
         table.addMouseListener(object : MouseAdapter() {
@@ -408,10 +420,12 @@ class StockPanel : JPanel(BorderLayout()),
 
     private fun showContextMenu(e: MouseEvent) {
         val viewRow = table.rowAtPoint(e.point).takeIf { it >= 0 } ?: return
-        table.setRowSelectionInterval(viewRow, viewRow)
+        // 右键落在已选区内时保留多选，落在选区外收敛为当前行
+        if (!table.isRowSelected(viewRow)) table.setRowSelectionInterval(viewRow, viewRow)
         val modelRow = table.convertRowIndexToModel(viewRow)
         if (modelRow < 0 || modelRow >= rows.size) return
         val (s, q) = rows[modelRow]
+        val selectedIds = selectedStockIds()
 
         val popup = JPopupMenu()
 
@@ -424,12 +438,15 @@ class StockPanel : JPanel(BorderLayout()),
             }.show()
         }})
 
-        popup.add(JMenuItem(L10n.btnDelete).also { it.addActionListener {
-            if (JOptionPane.showConfirmDialog(this, L10n.dlgConfirmDelete(s.name),
-                    L10n.dlgConfirmTitle, JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
-                state.deleteStock(s.id); loadRows()
-            }
-        }})
+        if (selectedIds.size > 1) {
+            popup.add(JMenuItem(L10n.btnDeleteSelected(selectedIds.size)).also { it.addActionListener {
+                deleteStocksWithConfirm(selectedIds)
+            }})
+        } else {
+            popup.add(JMenuItem(L10n.btnDelete).also { it.addActionListener {
+                deleteStocksWithConfirm(listOf(s.id))
+            }})
+        }
 
         popup.addSeparator()
 
@@ -516,6 +533,46 @@ class StockPanel : JPanel(BorderLayout()),
         popup.show(table, e.x, e.y)
     }
 
+    /** 当前选中的股票 id：视图行映射回模型行，被筛选隐藏的行不会误删 */
+    private fun selectedStockIds(): List<String> =
+        table.selectedRows.toList().mapNotNull { viewRow ->
+            rows.getOrNull(table.convertRowIndexToModel(viewRow))?.first?.id
+        }.distinct()
+
+    private fun deleteSelectedStocks() = deleteStocksWithConfirm(selectedStockIds())
+
+    private fun deleteStocksWithConfirm(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val message = if (ids.size == 1) {
+            val name = rows.firstOrNull { it.first.id == ids[0] }?.first?.name ?: ""
+            L10n.dlgConfirmDelete(name)
+        } else {
+            L10n.dlgConfirmDeleteSelected(ids.size)
+        }
+        if (JOptionPane.showConfirmDialog(this, message, L10n.dlgConfirmTitle,
+                JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return
+        state.deleteStocks(ids)
+        loadRows()
+        applyEarningsTooltips()
+    }
+
+    /** 行情刷新会重建表格模型并清空选中，按 id 恢复（排序后行号会变，不能按行号恢复） */
+    private fun restoreSelection(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val sm = table.selectionModel
+        sm.valueIsAdjusting = true
+        try {
+            sm.clearSelection()
+            rows.forEachIndexed { modelRow, (s, _) ->
+                if (s.id !in ids) return@forEachIndexed
+                val viewRow = try { table.convertRowIndexToView(modelRow) } catch (_: Exception) { -1 }
+                if (viewRow >= 0) sm.addSelectionInterval(viewRow, viewRow)
+            }
+        } finally {
+            sm.valueIsAdjusting = false
+        }
+    }
+
     private fun buildStockItemContext(s: StockData, q: StockQuote?): String {
         val sb = StringBuilder()
         sb.appendLine("名称：${s.name}")
@@ -581,17 +638,20 @@ class StockPanel : JPanel(BorderLayout()),
         manageBtn    = JButton(L10n.btnManageGroups)
         addBtn       = JButton(L10n.btnAddStock)
         batchBtn     = JButton(L10n.btnBatchImport)
+        deleteBtn    = JButton(L10n.btnDeleteSelected(0))
         upBtn        = JButton("↑")
         downBtn      = JButton("↓")
         refreshBtn   = JButton(L10n.btnRefresh)
         filterField  = SearchTextField().also { it.preferredSize = Dimension(120, 26) }
 
+        deleteBtn.isVisible = false
         upBtn.isVisible   = false
         downBtn.isVisible = false
 
         toolbar.add(groupLbl);  toolbar.add(groupCombo)
         toolbar.add(refreshBtn)
         toolbar.add(manageBtn); toolbar.add(addBtn); toolbar.add(batchBtn)
+        toolbar.add(deleteBtn)
         toolbar.add(upBtn);     toolbar.add(downBtn)
         toolbar.add(JLabel(L10n.lblFilter)); toolbar.add(filterField)
 
@@ -664,11 +724,14 @@ class StockPanel : JPanel(BorderLayout()),
         upBtn.addActionListener   { moveRow(-1) }
         downBtn.addActionListener { moveRow(+1) }
         refreshBtn.addActionListener { fetchQuotesAsync() }
+        deleteBtn.addActionListener { deleteSelectedStocks() }
 
         table.selectionModel.addListSelectionListener {
-            val hasSelection = table.selectedRow >= 0
-            upBtn.isVisible   = hasSelection
-            downBtn.isVisible = hasSelection
+            val count = table.selectedRowCount
+            upBtn.isVisible     = count == 1
+            downBtn.isVisible   = count == 1
+            deleteBtn.isVisible = count > 0
+            deleteBtn.text      = L10n.btnDeleteSelected(count)
             toolbar.revalidate(); toolbar.repaint()
         }
     }
@@ -813,11 +876,13 @@ class StockPanel : JPanel(BorderLayout()),
         ApplicationManager.getApplication().executeOnPooledThread {
             val fetched = MarketDataService.getStockQuotes(symbols)
             SwingUtilities.invokeLater {
+                val selectedIds = selectedStockIds().toSet()
                 quotes.putAll(fetched)
                 rows = rows.map { (s, _) -> s to quotes[s.symbol] }
                 tableModel.fireTableDataChanged()
                 applyRenderers()
                 adjustRowHeights()
+                restoreSelection(selectedIds)
                 updateSummary()
                 aiPanel.updateContext(buildAiContext())
             }
@@ -852,6 +917,10 @@ class StockPanel : JPanel(BorderLayout()),
     }
 
     private fun applyEarningsTooltips() {
+        // 行号会因删除/排序变化：先清空再按当前模型行重建，避免财报圆点标到别的股票上
+        earningsTooltipMap.clear()
+        earningsDotMap.clear()
+        if (rows.isEmpty()) return
         val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))
         val nameColIdx = visibleCols.indexOfFirst { it.key == "name" }.takeIf { it >= 0 } ?: return
 
@@ -903,7 +972,8 @@ class StockPanel : JPanel(BorderLayout()),
                 earningsDotMap.remove(modelRow)
             }
         }
-        tableModel.fireTableDataChanged()
+        // 仅 tooltip/圆点变化，数值未变：用 rowsUpdated 保留当前多选状态
+        tableModel.fireTableRowsUpdated(0, rows.size - 1)
     }
 
     private fun buildAiContext(): String {
