@@ -37,11 +37,11 @@ tasks {
         sinceBuild.set("233")
         untilBuild.set("")
     }
-    // 该任务仅做"检查插件新版本"等提示性检查：代理拦截 GitHub 302 导致 Location 头缺失时
-    // 直接抛 NPE（Cannot resolve the latest Gradle IntelliJ Plugin version）阻断构建。
-    // 对编译/打包/发布无任何影响，禁用。
+    // 该任务有两个职责：检查插件新版本（会因代理拦截 GitHub 302 缺 Location 头抛 NPE），
+    // 以及生成 runIde 必需的 coroutines-javaagent.jar。只关闭自更新检查、保留任务本身，
+    // 否则 clean 删除 build/tmp 后 runIde 会因 agent jar 缺失而启动失败。
     initializeIntelliJPlugin {
-        enabled = false
+        selfUpdateCheck.set(false)
     }
     // buildSearchableOptions 会启动沙箱 IDE 扫描设置项，容易因内存/环境崩溃（exit 3）。
     // 该任务仅影响"设置搜索"功能，对插件核心功能无影响，禁用后可正常构建和发布。
