@@ -7,8 +7,9 @@ package com.stocklite.plugin.util
  * 解析规则（按用户确认的方案）：
  * - 文本先按行切分，行内再按 ，、; ；/ | 等分隔符切成段；空格不作为段分隔符，
  *   以便「贵州茅台 600519」这类"名称+代码"留在同一段内配对。
- * - 段内先用正则提取代码（按 带前缀 → 后缀式(.SH) → 裸6位 → 裸5位 → 全大写美股ticker 的顺序，
- *   已提取的部分从文本中移除，避免重复匹配），再提取连续中文片段作为名称候选。
+ * - 段内先提取连续中文片段作为名称候选（允许紧邻的 A/B 后缀，如「京东方A」），
+ *   把名称从文本中抠掉后再提取代码（按 带前缀 → 后缀式(.SH) → 裸6位 → 裸5位 → 全大写美股ticker 的顺序，
+ *   已提取的部分同样从文本中移除，避免重复匹配）。
  * - 段内代码与名称按出现顺序配对；多出的名称变成"仅名称"条目，多出的代码变成"仅代码"条目。
  * - 全大写才视为美股 ticker（如 AAPL、BRK.B），避免把普通英文备注当代码。
  * - 相同代码或相同名称的条目只保留第一次出现（文本内部去重）。
@@ -35,8 +36,8 @@ object StockTextParser {
     private val RE_BARE5    = Regex("""(?<![\d.])(\d{5})(?![\d.])""")
     // 美股 ticker：全大写字母开头，可带一个 .X 后缀（BRK.B）；含小写的单词视为普通文本
     private val RE_US       = Regex("""(?<![A-Za-z0-9])([A-Z][A-Z0-9]{0,5}(?:\.[A-Z])?)(?![A-Za-z0-9])""")
-    // 中文名候选：连续 2 个及以上 CJK 字符
-    private val RE_CJK      = Regex("""[\u4e00-\u9fa5]{2,}""")
+    // 中文名候选：连续 2 个及以上 CJK 字符，允许一个紧邻的 A/B 后缀（京东方A）
+    private val RE_CJK      = Regex("""[\u4e00-\u9fa5]{2,}[A-Z]?""")
 
     /** 行内段分隔符（不含空格） */
     private val SEGMENT_SPLIT = Regex("""[，,、;；/|]+""")
@@ -59,8 +60,11 @@ object StockTextParser {
         val trimmed = segment.trim()
         if (trimmed.isEmpty()) return emptyList()
 
-        // 1. 按优先级提取代码，并从工作文本中移除，避免后续正则重复命中
-        var work = trimmed
+        // 1. 名称候选：原始段内的连续中文片段（含「京东方A」这类 A/B 后缀）
+        val names = RE_CJK.findAll(trimmed).map { it.value }.toList()
+
+        // 2. 提取代码前先把名称抠掉，避免名称里的字母（京东方A 的 A）被当成美股代码
+        var work = RE_CJK.replace(trimmed, " ")
         val codes = mutableListOf<String>()
         val suffixMatches = RE_SUFFIX.findAll(work).map { Triple(it.range, it.groupValues[1], it.groupValues[2].lowercase()) }.toList()
         suffixMatches.asReversed().forEach { (range, digits, prefix) ->
@@ -82,9 +86,6 @@ object StockTextParser {
         work = RE_BARE5.replace(work, " ")
         RE_US.findAll(work).map { it.value }.toList().forEach { codes.add(it) }
 
-        // 2. 名称候选：原始段内的连续中文片段
-        val names = RE_CJK.findAll(trimmed).map { it.value }.toList()
-
         // 3. 配对：代码与名称按出现顺序一一配对，多余部分各自独立成条
         val tokens = mutableListOf<ParsedStockToken>()
         val pairCount = minOf(codes.size, names.size)
@@ -94,9 +95,8 @@ object StockTextParser {
         for (i in pairCount until codes.size) {
             tokens.add(ParsedStockToken(trimmed, codes[i], null))
         }
-        if (codes.isEmpty()) {
-            // 纯名称段（可能一段多只）：每个中文片段独立成条
-            names.forEach { tokens.add(ParsedStockToken(trimmed, null, it)) }
+        for (i in pairCount until names.size) {
+            tokens.add(ParsedStockToken(trimmed, null, names[i]))
         }
         return tokens
     }
