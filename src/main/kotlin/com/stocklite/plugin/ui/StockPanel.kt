@@ -223,9 +223,12 @@ class StockPanel : JPanel(BorderLayout()),
     private lateinit var upBtn:      JButton
     private lateinit var downBtn:    JButton
     private lateinit var refreshBtn: JButton
+    private lateinit var pauseBtn:   JButton
     private lateinit var filterField: SearchTextField
 
     private var refreshTimer: Timer? = null
+    /** 暂停刷新：停止定时器并拦截所有行情拉取，恢复时立即刷新一次 */
+    private var quoteRefreshPaused = false
     // 面板是否可见（用于生命周期优化）
     private var panelActive = true
 
@@ -280,6 +283,7 @@ class StockPanel : JPanel(BorderLayout()),
         batchBtn.text   = L10n.btnBatchImport
         deleteBtn.text  = L10n.btnDeleteSelected(table.selectedRowCount)
         refreshBtn.text = L10n.btnRefresh
+        updatePauseUi()
         updateSummary()
         revalidate(); repaint()
     }
@@ -644,6 +648,7 @@ class StockPanel : JPanel(BorderLayout()),
         upBtn        = JButton("↑")
         downBtn      = JButton("↓")
         refreshBtn   = JButton(L10n.btnRefresh)
+        pauseBtn     = JButton(L10n.btnPauseRefresh)
         filterField  = SearchTextField().also { it.preferredSize = Dimension(120, 26) }
 
         deleteBtn.isVisible = false
@@ -651,7 +656,7 @@ class StockPanel : JPanel(BorderLayout()),
         downBtn.isVisible = false
 
         toolbar.add(groupLbl);  toolbar.add(groupCombo)
-        toolbar.add(refreshBtn)
+        toolbar.add(refreshBtn); toolbar.add(pauseBtn)
         toolbar.add(manageBtn); toolbar.add(addBtn); toolbar.add(batchBtn)
         toolbar.add(deleteBtn)
         toolbar.add(upBtn);     toolbar.add(downBtn)
@@ -726,7 +731,9 @@ class StockPanel : JPanel(BorderLayout()),
         upBtn.addActionListener   { moveRow(-1) }
         downBtn.addActionListener { moveRow(+1) }
         refreshBtn.addActionListener { fetchQuotesAsync() }
+        pauseBtn.addActionListener { toggleRefreshPaused() }
         deleteBtn.addActionListener { deleteSelectedStocks() }
+        updatePauseUi()
 
         table.selectionModel.addListSelectionListener {
             val count = table.selectedRowCount
@@ -873,11 +880,13 @@ class StockPanel : JPanel(BorderLayout()),
     }
 
     fun fetchQuotesAsync() {
-        if (!panelActive) return
+        if (!panelActive || quoteRefreshPaused) return
         val symbols = rows.map { it.first.symbol }.distinct().ifEmpty { return }
         ApplicationManager.getApplication().executeOnPooledThread {
             val fetched = MarketDataService.getStockQuotes(symbols)
             SwingUtilities.invokeLater {
+                // 请求在途期间用户可能已暂停：丢弃本次结果，保证暂停后列表不再跳动
+                if (quoteRefreshPaused) return@invokeLater
                 val selectedIds = selectedStockIds().toSet()
                 quotes.putAll(fetched)
                 rows = rows.map { (s, _) -> s to quotes[s.symbol] }
@@ -1017,10 +1026,30 @@ class StockPanel : JPanel(BorderLayout()),
     }
 
     private fun scheduleRefresh() {
+        refreshTimer?.stop()
         val intervalMs = state.refreshIntervalStock * 1000L
         refreshTimer = Timer(intervalMs.toInt()) { fetchQuotesAsync() }.also {
-            it.isRepeats = true; it.start()
+            it.isRepeats = true
+            if (!quoteRefreshPaused) it.start()
         }
+    }
+
+    private fun toggleRefreshPaused() {
+        quoteRefreshPaused = !quoteRefreshPaused
+        if (quoteRefreshPaused) {
+            refreshTimer?.stop()
+        } else {
+            refreshTimer?.start()
+            fetchQuotesAsync()
+        }
+        updatePauseUi()
+    }
+
+    private fun updatePauseUi() {
+        pauseBtn.text = if (quoteRefreshPaused) L10n.btnResumeRefresh else L10n.btnPauseRefresh
+        pauseBtn.toolTipText = if (quoteRefreshPaused) L10n.tipResumeRefresh else L10n.tipPauseRefresh
+        refreshBtn.isEnabled = !quoteRefreshPaused
+        refreshBtn.toolTipText = if (quoteRefreshPaused) L10n.tipRefreshPaused else null
     }
 
     /** 工具窗口销毁时释放全部跨重建存活的注册与重资源（StocklitePanel.dispose 级联调用） */
