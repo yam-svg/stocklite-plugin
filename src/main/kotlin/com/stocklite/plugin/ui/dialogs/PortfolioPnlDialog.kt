@@ -54,15 +54,18 @@ class PortfolioPnlDialog : DialogWrapper(true) {
 
     private fun loadAsync() {
         val state   = StockliteState.getInstance()
-        val holdings = state.stocks.filter { it.quantity > 0 }
-        if (holdings.isEmpty()) {
+        // 清仓后数量归零，但交易记录仍在：只要有过交易就纳入统计，否则历史日历/曲线会整段消失
+        val tracked = state.stocks.filter {
+            it.quantity > 0 || state.getTradeRecordsForStock(it.id).isNotEmpty()
+        }
+        if (tracked.isEmpty()) {
             statusLbl.text = L10n.pnlNoHoldings
             return
         }
 
         ApplicationManager.getApplication().executeOnPooledThread {
             data class StockRows(val name: String, val rows: List<PnlChartService.DayRow>)
-            val perStock = holdings.mapNotNull { stock ->
+            val perStock = tracked.mapNotNull { stock ->
                 val records = state.getTradeRecordsForStock(stock.id)
                 val kline = ChartDataService.getHistoryKLine(stock.symbol, "daily", 9999)
                 if (kline.isEmpty()) return@mapNotNull null
@@ -76,13 +79,12 @@ class PortfolioPnlDialog : DialogWrapper(true) {
             })
             val points = PnlChartService.toChartPoints(merged)
             val totalPnl = merged.lastOrNull()?.pnl ?: 0.0
-            // 累计盈亏曲线差分 → 当日盈亏（累计值只在有行情/交易的日期变化，差分即为当日变动）
+            // 当日盈亏由各股当日盈亏直接求和，和明细表逐行相加完全一致；
+            // 不用累计曲线差分，避免个股某日缺 K 线（停牌等）时累计值整块缺失造成当天数值失真
             val dailyPnl = LinkedHashMap<LocalDate, Double>()
-            run {
-                var prev = 0.0
-                for (dp in merged) {
-                    dailyPnl[dp.date] = dp.pnl - prev
-                    prev = dp.pnl
+            for (s in perStock) {
+                for (r in s.rows) {
+                    dailyPnl[r.date] = (dailyPnl[r.date] ?: 0.0) + r.dayPnl
                 }
             }
             // 日期 → 各股当日盈亏明细（供日历点击钻取）
