@@ -59,6 +59,10 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     var sentimentJson: String = ""
     var sentimentDate: String = ""
 
+    // ── 两市成交额历史（"日期"→当日全天成交额/元）：插件每日收盘后自动记录新浪定型值，
+    //    东财分钟线取不到时（休市后其接口常断连）由此提供上一交易日全天额做量能环比 ──
+    var turnoverHistoryJson: String = ""
+
     // ── 功能开关 ──
     var enablePriceAlerts: Boolean = true
     var enableFundNavAlert: Boolean = true
@@ -246,7 +250,8 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             this.groupId = groupId
             this.costPrice = costPrice
             this.quantity = quantity
-            sortOrder = stocks.size
+            // 删除会留下 sortOrder 空洞，用 max+1 保证新增项始终排在末尾
+            sortOrder = (stocks.maxOfOrNull { it.sortOrder } ?: -1) + 1
             createdAt = now
             updatedAt = now
             snapshotQty = 0.0
@@ -342,7 +347,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             this.groupId = groupId
             this.costNav = costNav
             this.shares = shares
-            sortOrder = funds.size
+            sortOrder = (funds.maxOfOrNull { it.sortOrder } ?: -1) + 1
             createdAt = System.currentTimeMillis()
         }
         funds.add(f)
@@ -403,7 +408,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             this.symbol = symbol
             this.name = name
             this.groupId = groupId
-            sortOrder = futures.size
+            sortOrder = (futures.maxOfOrNull { it.sortOrder } ?: -1) + 1
             createdAt = System.currentTimeMillis()
         }
         futures.add(f)
@@ -459,7 +464,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             this.symbol = symbol
             this.name = name
             this.groupId = groupId
-            sortOrder = cryptos.size
+            sortOrder = (cryptos.maxOfOrNull { it.sortOrder } ?: -1) + 1
             createdAt = System.currentTimeMillis()
         }
         cryptos.add(c)
