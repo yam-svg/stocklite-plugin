@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("java")
     id("org.jetbrains.kotlin.jvm") version "2.0.21"
@@ -6,6 +8,12 @@ plugins {
 
 group = "com.stocklite"
 version = "1.20.0"
+
+// 本机发布凭据与开关放 local.properties（.gitignore 已忽略，不随仓库分发）
+val localProperties = Properties().apply {
+    val file = layout.projectDirectory.file("local.properties").asFile
+    if (file.exists()) file.inputStream().use { load(it) }
+}
 
 repositories {
     mavenCentral()
@@ -48,10 +56,11 @@ tasks {
     buildSearchableOptions {
         enabled = false
     }
-    // 签名只在明确设置 SIGN_PLUGIN=true 环境变量时才启用。
-    // 日常 buildPlugin 不需要签名，避免触发 downloadZipSigner 下载失败。
-    // 发布时：set SIGN_PLUGIN=true && gradlew publishPlugin
-    val signingEnabled = System.getenv("SIGN_PLUGIN") == "true"
+    // 签名只在明确开启 SIGN_PLUGIN 时才启用（环境变量或 local.properties）。
+    // 日常 buildPlugin 不签名，避免触发 downloadZipSigner 下载失败。
+    // 发布前在 local.properties 配好 SIGN_PLUGIN=true 与 PUBLISH_TOKEN，直接 gradlew publishPlugin
+    val signingEnabled = System.getenv("SIGN_PLUGIN") == "true" ||
+        localProperties.getProperty("SIGN_PLUGIN") == "true"
     signPlugin {
         enabled = signingEnabled
         if (signingEnabled) {
@@ -61,7 +70,7 @@ tasks {
         }
     }
     publishPlugin {
-        token.set(System.getenv("PUBLISH_TOKEN") ?: "")
+        token.set(System.getenv("PUBLISH_TOKEN") ?: localProperties.getProperty("PUBLISH_TOKEN") ?: "")
         // Marketplace 的 License 标注在插件后台网页设置（Publishing 页面），构建脚本无对应属性。
         // 源码链接由 plugin.xml 的 <vendor url="..."> 提供，发布后自动出现在插件页。
     }
