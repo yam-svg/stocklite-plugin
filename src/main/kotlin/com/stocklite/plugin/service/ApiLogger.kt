@@ -1,5 +1,7 @@
 package com.stocklite.plugin.service
 
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.SwingUtilities
 
 data class ApiLogEntry(
@@ -23,7 +25,13 @@ object ApiLogger {
 
     private val entries = ArrayDeque<ApiLogEntry>()
     private var counter = 0L
-    private val listeners = mutableListOf<() -> Unit>()
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+    /**
+     * 行情轮询会在一瞬间打多条日志。逐条 invokeLater 会把 EDT 事件队列刷满，
+     * 这里合并成「一次待处理通知」：同一帧内多少条日志，监听器只回调一次。
+     */
+    private val notifyScheduled = AtomicBoolean(false)
 
     @Synchronized
     fun log(
@@ -72,8 +80,11 @@ object ApiLogger {
     fun removeListener(fn: () -> Unit) { listeners.remove(fn) }
 
     private fun notifyListeners() {
-        val copy = listeners.toList()
-        if (copy.isEmpty()) return
-        SwingUtilities.invokeLater { copy.forEach { it() } }
+        if (listeners.isEmpty()) return
+        if (!notifyScheduled.compareAndSet(false, true)) return
+        SwingUtilities.invokeLater {
+            notifyScheduled.set(false)
+            listeners.forEach { it() }
+        }
     }
 }
