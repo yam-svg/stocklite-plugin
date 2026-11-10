@@ -243,23 +243,25 @@ class CryptoPanel : JPanel(BorderLayout()),
         popup.add(JMenuItem(L10n.btnOpenBrowser).also { it.addActionListener {
             BrowserUtil.browse("https://www.gate.io/trade/${c.symbol}")
         }})
-        popup.addSeparator()
-        popup.add(JMenuItem(L10n.btnAiDeepAnalysis).also { it.addActionListener {
-            val ctx = buildString {
-                appendLine("名称：${c.name}"); appendLine("交易对：${c.symbol}")
-                if (q != null) {
-                    val sign = if (q.changePercent >= 0) "+" else ""
-                    appendLine("现价（USDT）：${"%.4f".format(q.price).trimEnd('0').trimEnd('.')}")
-                    appendLine("24h涨跌幅：$sign${"%.2f".format(q.changePercent)}%")
-                    if (q.high24h.isFinite() && q.high24h > 0)  appendLine("24h最高：${"%.4f".format(q.high24h).trimEnd('0').trimEnd('.')}")
-                    if (q.low24h.isFinite()  && q.low24h  > 0)  appendLine("24h最低：${"%.4f".format(q.low24h).trimEnd('0').trimEnd('.')}")
-                }
-            }.trim()
-            com.stocklite.plugin.ui.dialogs.AiDeepAnalysisDialog(
-                displayTitle = "${c.name} (${c.symbol})",
-                itemContext  = ctx
-            ).show()
-        }})
+        if (state.enableAiDeepAnalysis) {
+            popup.addSeparator()
+            popup.add(JMenuItem(L10n.btnAiDeepAnalysis).also { it.addActionListener {
+                val ctx = buildString {
+                    appendLine("名称：${c.name}"); appendLine("交易对：${c.symbol}")
+                    if (q != null) {
+                        val sign = if (q.changePercent >= 0) "+" else ""
+                        appendLine("现价（USDT）：${"%.4f".format(q.price).trimEnd('0').trimEnd('.')}")
+                        appendLine("24h涨跌幅：$sign${"%.2f".format(q.changePercent)}%")
+                        if (q.high24h.isFinite() && q.high24h > 0)  appendLine("24h最高：${"%.4f".format(q.high24h).trimEnd('0').trimEnd('.')}")
+                        if (q.low24h.isFinite()  && q.low24h  > 0)  appendLine("24h最低：${"%.4f".format(q.low24h).trimEnd('0').trimEnd('.')}")
+                    }
+                }.trim()
+                com.stocklite.plugin.ui.dialogs.AiDeepAnalysisDialog(
+                    displayTitle = "${c.name} (${c.symbol})",
+                    itemContext  = ctx
+                ).show()
+            }})
+        }
         popup.show(table, e.x, e.y)
     }
 
@@ -499,6 +501,7 @@ class CryptoPanel : JPanel(BorderLayout()),
     fun dispose() {
         refreshTimer?.stop()
         chartPanel.disposeResources()
+        aiPanel.dispose()
         state.removeLanguageListener(this)
         state.removeRefreshIntervalListener(this)
         state.removeDataChangeListener(this)

@@ -309,6 +309,10 @@ object L10n {
     val settingsGroupPanels get() = s("行情面板",         "Market Panels")
     val settingsGroupAlerts get() = s("提醒通知",         "Alerts & Notifications")
     val settingsGroupDisplay get() = s("行情显示",        "Display")
+    val settingsGroupAi     get() = s("AI 分析",         "AI Analysis")
+    val settingsAiBar          get() = s("显示各面板底部 AI 分析栏（关闭后不占用面板空间）",
+                                          "Show the AI analysis bar at the bottom of each panel (hidden bar takes no space)")
+    val settingsAiDeepAnalysis get() = s("右键菜单显示「AI 深度分析」", "Show \"AI Deep Analysis\" in context menu")
     val settingsFundPanel get() = s("显示基金标签页", "Show Funds tab")
     val settingsFuturePanel get() = s("显示期货标签页", "Show Futures tab")
     val settingsGlobalPanel get() = s("显示全球标签页（大盘概览与全球指数）", "Show Global tab (market breadth & world indices)")
@@ -421,8 +425,8 @@ object L10n {
     val settingsAiSection get() = s("AI 市场分析",        "AI Market Analysis")
     val settingsAiApiKey  get() = s("DeepSeek API Key:", "DeepSeek API Key:")
     val settingsAiModel   get() = s("模型:", "Model:")
-    val settingsAiHint    get() = s("填写后可在各面板底部展开 AI 分析栏，点击 ↻ 手动触发分析",
-                                    "Fill in to enable the AI analysis bar at the bottom of each panel. Click ↻ to analyze.")
+    val settingsAiHint    get() = s("填写后启用 AI 能力；底部栏与右键入口由上方「AI 分析」开关控制，点击 ↻ 手动触发分析",
+                                    "Fill in to enable AI features. The bottom bar and context menu entry are controlled by the AI Analysis switches above; click ↻ to analyze.")
     // 验证
     fun validationCostPositive() = s("成本价必须大于 0", "Cost price must be > 0")
     fun validationQtyNotNegative() = s("持仓数量不能为负数", "Quantity cannot be negative")

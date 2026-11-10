@@ -278,22 +278,24 @@ class GlobalPanel : JPanel(BorderLayout()),
         popup.add(JMenuItem(L10n.btnOpenBrowser).also { it.addActionListener {
             BrowserUtil.browse(buildIndexUrl(q.symbol))
         }})
-        popup.addSeparator()
-        popup.add(JMenuItem(L10n.btnAiDeepAnalysis).also { it.addActionListener {
-            val sign   = if (q.changePercent >= 0) "+" else ""
-            val status = if (q.isOpen) "交易中" else "休市"
-            val ctx    = buildString {
-                appendLine("指数名称：${q.name}"); appendLine("代码：${q.symbol}")
-                appendLine("当前点位：${"%.2f".format(q.value)}")
-                appendLine("涨跌幅：$sign${"%.2f".format(q.changePercent)}%")
-                appendLine("市场状态：$status"); appendLine("所属市场：${q.market}")
-                if (q.isDelayed) appendLine("数据延迟：约15分钟（非实时）")
-            }.trim()
-            com.stocklite.plugin.ui.dialogs.AiDeepAnalysisDialog(
-                displayTitle = q.name,
-                itemContext  = ctx
-            ).show()
-        }})
+        if (StockliteState.getInstance().enableAiDeepAnalysis) {
+            popup.addSeparator()
+            popup.add(JMenuItem(L10n.btnAiDeepAnalysis).also { it.addActionListener {
+                val sign   = if (q.changePercent >= 0) "+" else ""
+                val status = if (q.isOpen) "交易中" else "休市"
+                val ctx    = buildString {
+                    appendLine("指数名称：${q.name}"); appendLine("代码：${q.symbol}")
+                    appendLine("当前点位：${"%.2f".format(q.value)}")
+                    appendLine("涨跌幅：$sign${"%.2f".format(q.changePercent)}%")
+                    appendLine("市场状态：$status"); appendLine("所属市场：${q.market}")
+                    if (q.isDelayed) appendLine("数据延迟：约15分钟（非实时）")
+                }.trim()
+                com.stocklite.plugin.ui.dialogs.AiDeepAnalysisDialog(
+                    displayTitle = q.name,
+                    itemContext  = ctx
+                ).show()
+            }})
+        }
         popup.show(table, e.x, e.y)
     }
 
@@ -856,6 +858,7 @@ class GlobalPanel : JPanel(BorderLayout()),
         refreshTimer?.stop()
         breadthTimer?.stop()
         chartPanel.disposeResources()
+        aiPanel.dispose()
         val st = StockliteState.getInstance()
         st.removeLanguageListener(this)
         st.removeRefreshIntervalListener(this)

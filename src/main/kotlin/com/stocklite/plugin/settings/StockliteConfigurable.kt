@@ -76,6 +76,8 @@ class StockliteConfigurable : Configurable {
     private val sealLotsCheckBox        = JBCheckBox(L10n.settingsSealLots)
     private val sealShrinkCheckBox      = JBCheckBox(L10n.settingsSealShrinkAlert)
     private val sealHoldingOnlyCheckBox = JBCheckBox(L10n.settingsSealAlertHoldingOnly)
+    private val aiBarCheckBox           = JBCheckBox(L10n.settingsAiBar)
+    private val aiDeepAnalysisCheckBox  = JBCheckBox(L10n.settingsAiDeepAnalysis)
 
     // 支持作者（打赏）：无状态设置项，仅弹赞赏码对话框
     private val donateButton = javax.swing.JButton(L10n.donateButton)
@@ -313,6 +315,10 @@ class StockliteConfigurable : Configurable {
         panel.add(stealthUiCheckBox, gbc); row++
         gbc.insets = Insets(2, 8, 2, 8)  // 恢复后续区块的默认缩进
 
+        // AI 分析入口：底部栏与右键菜单各自独立开关
+        row = group(L10n.settingsGroupAi, row)
+        listOf(aiBarCheckBox, aiDeepAnalysisCheckBox).forEach { cb -> row = cbRow(cb, row) }
+
         // ── AI 分析 ──
         sep(L10n.settingsAiSection, row); row += 2
         gbc.gridy = row++
@@ -495,6 +501,8 @@ class StockliteConfigurable : Configurable {
                sealLotsCheckBox.isSelected     != state.enableSealLots ||
                sealShrinkCheckBox.isSelected   != state.enableSealShrinkAlert ||
                sealHoldingOnlyCheckBox.isSelected != state.sealAlertHoldingOnly ||
+               aiBarCheckBox.isSelected        != state.enableAiAnalysisBar ||
+               aiDeepAnalysisCheckBox.isSelected != state.enableAiDeepAnalysis ||
                String(apiKeyField.password)        != state.deepseekApiKey ||
                modelCombo.selectedItem?.toString() != state.deepseekModel  ||
                aiInjectDataCheckBox.isSelected  != state.aiInjectRealTimeData  ||
@@ -539,6 +547,8 @@ class StockliteConfigurable : Configurable {
         state.enableSealLots = sealLotsCheckBox.isSelected
         state.enableSealShrinkAlert = sealShrinkCheckBox.isSelected
         state.sealAlertHoldingOnly  = sealHoldingOnlyCheckBox.isSelected
+        state.enableAiAnalysisBar    = aiBarCheckBox.isSelected
+        state.enableAiDeepAnalysis   = aiDeepAnalysisCheckBox.isSelected
         state.deepseekApiKey     = String(apiKeyField.password)
         state.deepseekModel      = modelCombo.selectedItem?.toString() ?: "deepseek-chat"
         state.aiInjectRealTimeData  = aiInjectDataCheckBox.isSelected
@@ -589,6 +599,8 @@ class StockliteConfigurable : Configurable {
         sealLotsCheckBox.isSelected     = state.enableSealLots
         sealShrinkCheckBox.isSelected   = state.enableSealShrinkAlert
         sealHoldingOnlyCheckBox.isSelected = state.sealAlertHoldingOnly
+        aiBarCheckBox.isSelected           = state.enableAiAnalysisBar
+        aiDeepAnalysisCheckBox.isSelected  = state.enableAiDeepAnalysis
         apiKeyField.text                = state.deepseekApiKey
         // 若 combo 为空（首次打开），先用保存的值填入作为占位；有 Key 时自动拉取列表
         val savedModel = state.deepseekModel.ifBlank { "deepseek-chat" }

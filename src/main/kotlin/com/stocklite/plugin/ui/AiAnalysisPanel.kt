@@ -23,8 +23,9 @@ import javax.swing.UIManager
  */
 class AiAnalysisPanel(
     private val modulePrompt: String = AiAnalysisService.promptForStock
-) : JPanel(BorderLayout()) {
+) : JPanel(BorderLayout()), StockliteState.FeatureToggleListener {
 
+    private val state get() = StockliteState.getInstance()
     private var latestContext = ""
     private var isExpanded    = false
 
@@ -101,6 +102,9 @@ class AiAnalysisPanel(
             override fun mouseClicked(e: java.awt.event.MouseEvent) { toggle() }
         })
         refreshBtn.addActionListener { doAnalyze() }
+
+        state.addFeatureToggleListener(this)
+        isVisible = state.enableAiAnalysisBar
     }
 
     // ── Public API ────────────────────────────────────────────────────
@@ -114,15 +118,28 @@ class AiAnalysisPanel(
         latestContext = context
     }
 
-    /** 父面板 dispose 时调用（保留签名以兼容调用方）。 */
-    fun dispose() { /* 无定时器，无需清理 */ }
+    /** 父面板 dispose 时调用：注销功能开关监听。 */
+    fun dispose() { state.removeFeatureToggleListener(this) }
+
+    /** 设置中关闭「底部 AI 分析栏」：隐藏后 BorderLayout 不再为其分配高度，面板空间即时回收 */
+    override fun onFeatureToggleChanged() {
+        val show = state.enableAiAnalysisBar
+        if (!show) setExpanded(false)
+        isVisible = show
+        (parent as? JComponent)?.revalidate()
+        revalidate()
+    }
 
     // ── Private ───────────────────────────────────────────────────────
 
+    private fun setExpanded(expanded: Boolean) {
+        isExpanded               = expanded
+        toggleBtn.text           = if (expanded) "▼" else "▶"
+        contentWrapper.isVisible = expanded
+    }
+
     private fun toggle() {
-        isExpanded              = !isExpanded
-        toggleBtn.text          = if (isExpanded) "▼" else "▶"
-        contentWrapper.isVisible = isExpanded
+        setExpanded(!isExpanded)
         revalidate(); repaint()
         (parent as? JComponent)?.revalidate()
     }

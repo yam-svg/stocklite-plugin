@@ -522,13 +522,15 @@ class StockPanel : JPanel(BorderLayout()),
                 ).show()
             }})
         }
-        popup.addSeparator()
-        popup.add(JMenuItem(L10n.btnAiDeepAnalysis).also { it.addActionListener {
-            com.stocklite.plugin.ui.dialogs.AiDeepAnalysisDialog(
-                displayTitle = "${s.name} (${s.symbol})",
-                itemContext  = buildStockItemContext(s, q)
-            ).show()
-        }})
+        if (state.enableAiDeepAnalysis) {
+            popup.addSeparator()
+            popup.add(JMenuItem(L10n.btnAiDeepAnalysis).also { it.addActionListener {
+                com.stocklite.plugin.ui.dialogs.AiDeepAnalysisDialog(
+                    displayTitle = "${s.name} (${s.symbol})",
+                    itemContext  = buildStockItemContext(s, q)
+                ).show()
+            }})
+        }
 
         popup.show(table, e.x, e.y)
     }
@@ -1025,6 +1027,7 @@ class StockPanel : JPanel(BorderLayout()),
     fun dispose() {
         refreshTimer?.stop()
         chartPanel.disposeResources()
+        aiPanel.dispose()
         state.removeColumnListener(this)
         state.removeLanguageListener(this)
         state.removeRefreshIntervalListener(this)

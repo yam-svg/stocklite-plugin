@@ -171,6 +171,8 @@ class ImportExportDialog : DialogWrapper(true) {
             put("enableIpoPanel",         state.enableIpoPanel)
             put("enableUsMarketPanel",    state.enableUsMarketPanel)
             put("enableApiLogPanel",      state.enableApiLogPanel)
+            put("enableAiAnalysisBar",    state.enableAiAnalysisBar)
+            put("enableAiDeepAnalysis",   state.enableAiDeepAnalysis)
             put("stockVisibleColumns",    JSONArray().also { arr ->
                 state.stockVisibleColumns.forEach { arr.put(it) }
             })
@@ -347,6 +349,8 @@ class ImportExportDialog : DialogWrapper(true) {
             if (s.has("enableIpoPanel"))           state.enableIpoPanel           = s.getBoolean("enableIpoPanel")
             if (s.has("enableUsMarketPanel"))      state.enableUsMarketPanel      = s.getBoolean("enableUsMarketPanel")
             if (s.has("enableApiLogPanel"))        state.enableApiLogPanel        = s.getBoolean("enableApiLogPanel")
+            if (s.has("enableAiAnalysisBar"))      state.enableAiAnalysisBar      = s.getBoolean("enableAiAnalysisBar")
+            if (s.has("enableAiDeepAnalysis"))     state.enableAiDeepAnalysis     = s.getBoolean("enableAiDeepAnalysis")
             s.optJSONArray("stockVisibleColumns")?.let { arr ->
                 state.stockVisibleColumns = (0 until arr.length()).map { arr.getString(it) }.toMutableList() as ArrayList
             }

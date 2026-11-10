@@ -289,13 +289,15 @@ class FundPanel : JPanel(BorderLayout()),
         popup.add(JMenuItem(L10n.btnOpenBrowser).also { it.addActionListener {
             BrowserUtil.browse("https://fund.eastmoney.com/${f.code}.html")
         }})
-        popup.addSeparator()
-        popup.add(JMenuItem(L10n.btnAiDeepAnalysis).also { it.addActionListener {
-            com.stocklite.plugin.ui.dialogs.AiDeepAnalysisDialog(
-                displayTitle = "${f.name} (${f.code})",
-                itemContext  = buildFundItemContext(f, q)
-            ).show()
-        }})
+        if (state.enableAiDeepAnalysis) {
+            popup.addSeparator()
+            popup.add(JMenuItem(L10n.btnAiDeepAnalysis).also { it.addActionListener {
+                com.stocklite.plugin.ui.dialogs.AiDeepAnalysisDialog(
+                    displayTitle = "${f.name} (${f.code})",
+                    itemContext  = buildFundItemContext(f, q)
+                ).show()
+            }})
+        }
         popup.show(table, e.x, e.y)
     }
 
@@ -547,6 +549,7 @@ class FundPanel : JPanel(BorderLayout()),
     fun dispose() {
         refreshTimer?.stop()
         chartPanel.disposeResources()
+        aiPanel.dispose()
         state.removeColumnListener(this)
         state.removeLanguageListener(this)
         state.removeRefreshIntervalListener(this)

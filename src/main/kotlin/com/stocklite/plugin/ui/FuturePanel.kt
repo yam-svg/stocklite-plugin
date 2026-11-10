@@ -236,22 +236,24 @@ class FuturePanel : JPanel(BorderLayout()),
         popup.add(JMenuItem(L10n.btnOpenBrowser).also { it.addActionListener {
             BrowserUtil.browse(buildFutureUrl(f.symbol))
         }})
-        popup.addSeparator()
-        popup.add(JMenuItem(L10n.btnAiDeepAnalysis).also { it.addActionListener {
-            val ctx = buildString {
-                appendLine("名称：${f.name}"); appendLine("合约：${f.symbol}")
-                if (q != null) {
-                    val sign = if (q.changePercent >= 0) "+" else ""
-                    appendLine("现价：${"%.2f".format(q.price)}")
-                    appendLine("涨跌幅：$sign${"%.2f".format(q.changePercent)}%")
-                    if (q.prevClose > 0) appendLine("昨结算：${"%.2f".format(q.prevClose)}")
-                }
-            }.trim()
-            com.stocklite.plugin.ui.dialogs.AiDeepAnalysisDialog(
-                displayTitle = "${f.name} (${f.symbol})",
-                itemContext  = ctx
-            ).show()
-        }})
+        if (state.enableAiDeepAnalysis) {
+            popup.addSeparator()
+            popup.add(JMenuItem(L10n.btnAiDeepAnalysis).also { it.addActionListener {
+                val ctx = buildString {
+                    appendLine("名称：${f.name}"); appendLine("合约：${f.symbol}")
+                    if (q != null) {
+                        val sign = if (q.changePercent >= 0) "+" else ""
+                        appendLine("现价：${"%.2f".format(q.price)}")
+                        appendLine("涨跌幅：$sign${"%.2f".format(q.changePercent)}%")
+                        if (q.prevClose > 0) appendLine("昨结算：${"%.2f".format(q.prevClose)}")
+                    }
+                }.trim()
+                com.stocklite.plugin.ui.dialogs.AiDeepAnalysisDialog(
+                    displayTitle = "${f.name} (${f.symbol})",
+                    itemContext  = ctx
+                ).show()
+            }})
+        }
         popup.show(table, e.x, e.y)
     }
 
@@ -439,6 +441,7 @@ class FuturePanel : JPanel(BorderLayout()),
     fun dispose() {
         refreshTimer?.stop()
         chartPanel.disposeResources()
+        aiPanel.dispose()
         state.removeLanguageListener(this)
         state.removeRefreshIntervalListener(this)
         state.removeDataChangeListener(this)
