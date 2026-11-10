@@ -18,9 +18,9 @@ open class QuoteRenderer(private val colType: QuoteColumnType = QuoteColumnType.
         val RED   = JBColor(Color(0xE53935), Color(0xFF6B6B))
         val GREEN = JBColor(Color(0x2E9D4F), Color(0x66BB6A))
         val FLAT  = JBColor(Color(0x888888), Color(0xAAAAAA))
-        // 黑涨灰跌：固定单色，不随主题反白（深色主题下黑色对比偏弱，按用户要求保留）
-        val MONO_UP   = Color(0x000000)
-        val MONO_DOWN = Color(0x6E6E6E)
+        // 黑涨灰跌：单色去刺激方案，深色主题下反白保证可见
+        val MONO_UP   = JBColor(Color(0x1A1A1A), Color(0xE6E6E6))
+        val MONO_DOWN = JBColor(Color(0x6E6E6E), Color(0x9C9C9C))
 
         /** 根据当前颜色设置返回"正值"颜色；隐秘模式下强制不着色（抹平涨跌色，同 mns 做法） */
         fun positiveColor(scheme: String) = when {

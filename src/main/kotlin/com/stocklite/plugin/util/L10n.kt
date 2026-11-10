@@ -300,6 +300,8 @@ object L10n {
     val settingsRedUp       get() = s("红涨绿跌（中国惯例）", "Red=Up / Green=Down (CN)")
     val settingsRedDown     get() = s("绿涨红跌（欧美惯例）", "Green=Up / Red=Down (US/EU)")
     val settingsBlackUp     get() = s("黑涨灰跌（单色）",     "Black=Up / Gray=Down (mono)")
+    val settingsBlackUpTip  get() = s("单色方案：浅色主题黑涨灰跌，深色主题自动反白保证可见",
+                                      "Mono scheme: black up on light themes, auto-inverted on dark themes")
     val settingsNoColor     get() = s("无颜色",              "No color")
     val settingsRefreshIntervals get() = s("刷新间隔",       "Refresh Intervals")
     val settingsStockInterval    get() = s("股票（秒）:",     "Stocks (sec):")

@@ -34,7 +34,7 @@ class StockliteConfigurable : Configurable {
     private val colorRadios = linkedMapOf(
         "RED_UP"   to JRadioButton(L10n.settingsRedUp),
         "RED_DOWN" to JRadioButton(L10n.settingsRedDown),
-        "BLACK_UP" to JRadioButton(L10n.settingsBlackUp),
+        "BLACK_UP" to JRadioButton(L10n.settingsBlackUp).apply { toolTipText = L10n.settingsBlackUpTip },
         "NONE"     to JRadioButton(L10n.settingsNoColor)
     )
     private val colorGroup = ButtonGroup().also { g -> colorRadios.values.forEach { g.add(it) } }
