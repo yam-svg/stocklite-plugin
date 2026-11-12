@@ -24,6 +24,7 @@ class AddStockDialog(
     private val groupId: String,
     private val groups: List<StockGroupData>,
     private val existingStock: StockData?,
+    private val existingSymbols: Set<String> = emptySet(),
     private val onSave: (symbol: String, name: String, groupId: String, costPrice: Double, qty: Double) -> Unit
 ) : DialogWrapper(null, true) {
 
@@ -32,6 +33,14 @@ class AddStockDialog(
     private val searchBtn    = JButton(L10n.btnSearch)
     private val resultModel  = DefaultListModel<StockSearchResult>()
     private val resultList   = JBList(resultModel)
+    private val existsHint   = JLabel(" ").apply {
+        foreground = Color(0xd6a03a)
+        font = font.deriveFont(11f)
+        isVisible = false
+    }
+
+    private fun isExistingSymbol(symbol: String) =
+        existingSymbols.any { it.equals(symbol, ignoreCase = true) }
 
     // 数据填写区
     private val symbolLabel  = JLabel("--")
@@ -76,15 +85,18 @@ class AddStockDialog(
 
             resultList.selectionMode = ListSelectionModel.SINGLE_SELECTION
             resultList.cellRenderer = ListCellRenderer { _, value, _, isSelected, _ ->
-                JLabel("${value?.name}  (${value?.symbol})").apply {
+                val dup = value != null && isExistingSymbol(value.symbol)
+                JLabel("${value?.name}  (${value?.symbol})" + if (dup) "  ·  ${L10n.biStExists}" else "").apply {
                     isOpaque = true
                     if (isSelected) { background = UIManager.getColor("List.selectionBackground") }
+                    if (dup) foreground = Color(0xd6a03a)
                 }
             }
 
             val searchPanel = JPanel(BorderLayout(4, 4))
             searchPanel.add(searchBar, BorderLayout.NORTH)
             searchPanel.add(JBScrollPane(resultList).apply { preferredSize = Dimension(580, 120) }, BorderLayout.CENTER)
+            searchPanel.add(existsHint, BorderLayout.SOUTH)
             panel.add(searchPanel, BorderLayout.NORTH)
 
             resultList.addListSelectionListener {
@@ -92,7 +104,11 @@ class AddStockDialog(
                     selectedResult = r
                     symbolLabel.text = r.symbol
                     nameLabel.text   = r.name
-                    isOKActionEnabled = true
+                    val dup = isExistingSymbol(r.symbol)
+                    isOKActionEnabled = !dup
+                    existsHint.isVisible = dup
+                    if (dup) existsHint.text = L10n.dlgStockAlreadyAdded
+                    searchPanel.revalidate(); searchPanel.repaint()
                     fetchQuoteAndChart(r.symbol)
                 }
             }
@@ -322,6 +338,12 @@ class AddStockDialog(
     override fun doOKAction() {
         val symbol = existingStock?.symbol ?: selectedResult?.symbol ?: return
         val name   = existingStock?.name   ?: selectedResult?.name   ?: return
+        if (!isEditMode && isExistingSymbol(symbol)) {
+            isOKActionEnabled = false
+            existsHint.isVisible = true
+            existsHint.text = L10n.dlgStockAlreadyAdded
+            return
+        }
         val gid    = groups.getOrNull(groupCombo.selectedIndex)?.id ?: groupId
         existingStock?.alias = aliasField.text.trim()
 

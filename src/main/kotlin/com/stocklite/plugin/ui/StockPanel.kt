@@ -706,10 +706,15 @@ class StockPanel : JPanel(BorderLayout()),
             AddStockDialog(
                 groupId = currentGroupId.takeIf { !isSystemGroup(it) } ?: state.stockGroups.firstOrNull()?.id ?: "",
                 groups  = state.stockGroups,
-                existingStock = null
+                existingStock = null,
+                existingSymbols = state.stocks.map { it.symbol }.toSet()
             ) { symbol, name, groupId, cost, qty ->
                 if (cost < 0) { JOptionPane.showMessageDialog(this, L10n.validationCostPositive()); return@AddStockDialog }
                 if (qty < 0) { JOptionPane.showMessageDialog(this, L10n.validationQtyNotNegative()); return@AddStockDialog }
+                if (state.stocks.any { it.symbol.equals(symbol, ignoreCase = true) }) {
+                    JOptionPane.showMessageDialog(this, L10n.dlgStockAlreadyAdded, L10n.btnAddStock, JOptionPane.INFORMATION_MESSAGE)
+                    return@AddStockDialog
+                }
                 state.createStock(symbol, name, groupId, cost, qty)
                 loadRows(); fetchQuotesAsync()
             }.show()

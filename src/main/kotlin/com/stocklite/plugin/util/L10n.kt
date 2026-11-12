@@ -223,6 +223,7 @@ object L10n {
     val dlgSharesLbl     get() = s("持仓份额:", "Shares:")
     val dlgFutureGrpLbl  get() = s("分组:",    "Group:")
     val dlgNoStockFound  get() = s("未找到相关股票",     "No stocks found")
+    val dlgStockAlreadyAdded get() = s("该股票已在自选中，无需重复添加", "This stock is already in your watchlist")
     val dlgQuoteLoading  get() = s("行情加载中...",      "Loading quote...")
     val dlgQuotePrevClose get() = s("昨收",             "Prev")
     val dlgQuoteOpen      get() = s("今开",             "Open")
