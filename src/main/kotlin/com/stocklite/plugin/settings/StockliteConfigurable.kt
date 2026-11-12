@@ -97,6 +97,7 @@ class StockliteConfigurable : Configurable {
     private val alertsCheckBox          = JBCheckBox(L10n.settingsPriceAlerts)
     private val fundNavAlertCheckBox    = JBCheckBox(L10n.settingsFundNavAlert)
     private val portfolioBarCheckBox    = JBCheckBox(L10n.settingsPortfolioBar)
+    private val stockShowCodeCheckBox   = JBCheckBox(L10n.settingsStockShowCode)
     private val chartMACheckBox         = JBCheckBox(L10n.settingsChartMA)
     private val chartVolumeCheckBox     = JBCheckBox(L10n.settingsChartVolume)
     private val tradeMarkerCheckBox     = JBCheckBox(L10n.settingsChartTradeMarkers)
@@ -441,6 +442,9 @@ class StockliteConfigurable : Configurable {
         // ── 股票列 ──
         sep(L10n.settingsStockCols, row); row += 2
         alwaysRow(L10n.settingsStockName,   row++)
+        gbc.gridy = row++; gbc.insets = Insets(2, 24, 2, 8)
+        panel.add(stockShowCodeCheckBox, gbc)
+        gbc.insets = Insets(2, 8, 2, 8)
         alwaysRow(L10n.settingsStockPrice,  row++)
         alwaysRow(L10n.settingsStockChange, row++)
         for ((key, label) in stockOptional) optionalRow(key, label, stockBoxes, row++)
@@ -587,6 +591,7 @@ class StockliteConfigurable : Configurable {
         val stateDownColor  = QuoteRenderer.parseHex(state.customDownColor, Color(0x2E9D4F))
         return stockBoxes.any { (k, cb) -> cb.isSelected != sv.contains(k) } ||
                fundBoxes.any  { (k, cb) -> cb.isSelected != fv.contains(k) } ||
+               stockShowCodeCheckBox.isSelected != state.showStockCodeInName ||
                selectedScheme != state.colorScheme ||
                pendingCustomUp != stateUpColor ||
                pendingCustomDown != stateDownColor ||
@@ -634,6 +639,7 @@ class StockliteConfigurable : Configurable {
         val prevStealthUi = state.stealthUiText
         state.stockVisibleColumns = ArrayList(stockBoxes.filter { it.value.isSelected }.keys.sorted())
         state.fundVisibleColumns  = ArrayList(fundBoxes.filter  { it.value.isSelected }.keys.sorted())
+        state.showStockCodeInName = stockShowCodeCheckBox.isSelected
         state.colorScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
         state.customUpColor   = colorToHex(pendingCustomUp)
         state.customDownColor = colorToHex(pendingCustomDown)
@@ -688,6 +694,7 @@ class StockliteConfigurable : Configurable {
         val fv = state.fundVisibleColumns.toSet()
         stockBoxes.forEach { (k, cb) -> cb.isSelected = k in sv }
         fundBoxes.forEach  { (k, cb) -> cb.isSelected = k in fv }
+        stockShowCodeCheckBox.isSelected = state.showStockCodeInName
         pendingCustomUp   = QuoteRenderer.parseHex(state.customUpColor, Color(0xE53935))
         pendingCustomDown = QuoteRenderer.parseHex(state.customDownColor, Color(0x2E9D4F))
         (colorRadios[state.colorScheme] ?: colorRadios["RED_UP"])?.isSelected = true

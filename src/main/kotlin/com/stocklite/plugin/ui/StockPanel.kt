@@ -138,7 +138,10 @@ class StockPanel : JPanel(BorderLayout()),
     )
 
     private val allCols get() = listOf(
-        ColDef("name",         L10n.colName,      QuoteColumnType.PLAIN, true)  { s, _  -> StealthName.display(s.alias.ifBlank { s.name }) },
+        ColDef("name",         L10n.colName,      QuoteColumnType.PLAIN, true)  { s, _  ->
+            val name = StealthName.display(s.alias.ifBlank { s.name })
+            if (state.showStockCodeInName) "$name (${s.symbol})" else name
+        },
         ColDef("symbol",       L10n.colSymbol,    QuoteColumnType.PLAIN)        { s, _  -> s.symbol },
         ColDef("quantity",     L10n.colQty,       QuoteColumnType.QTY)          { s, _  -> s.quantity },
         ColDef("cost",         L10n.colCost,      QuoteColumnType.PRICE)        { s, _  -> s.costPrice },

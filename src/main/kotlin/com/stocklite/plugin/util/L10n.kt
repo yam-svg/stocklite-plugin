@@ -383,6 +383,7 @@ object L10n {
     val settingsFundCols    get() = s("基金列设置",           "Fund Columns")
     private val always      get() = s("（始终显示）", " (always shown)")
     val settingsStockName   get() = colName      + always
+    val settingsStockShowCode get() = s("名称列同时显示代码（如 贵州茅台 (sh600519)）", "Show code next to name, e.g. Moutai (sh600519)")
     val settingsStockPrice  get() = colPrice     + always
     val settingsStockChange get() = colChangePct + always
     val settingsFundName    get() = colName      + always
