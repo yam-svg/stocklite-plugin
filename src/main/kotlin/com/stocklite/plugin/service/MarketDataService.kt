@@ -95,8 +95,9 @@ object MarketDataService {
      * 数值延迟明显（部分行带陈旧时间戳），取值一律标 isDelayed。
      * 字段布局：f1=现价、f2=涨跌额、f3=涨跌%（与 gb_ 的 f2=涨跌% 不同，勿混用）。
      * 注：原 ^N225 的新浪键 gb_nky 已死（实测返回空串），由 b_NKY 接管；
-     *     GLOBAL_FORCE_YAHOO（日经/韩综合"不信任新浪"旧集合）随 gb_nky 一并移除——
-     *     两者本就走东财批量主源，键删掉后语义由 SINA_B 兜底位自然承接。
+     *     GLOBAL_FORCE_YAHOO（日经/韩综合"不信任新浪"旧集合）随 gb_nky 一并移除。
+     *     2026-11 实测 b_KOSPI/b_NKY 盘中实时且涨跌幅口径正确，两者改为新浪优先（见 SINA_B_PREFERRED）；
+     *     其余 b_ 与东财代码并存时仍以东财为主源（b_TWSE 等行仍停在 2025-09-26）。
      */
     private val SINA_B_MAP = mapOf(
         "^N225" to "b_NKY",       "^KS11" to "b_KOSPI",   "^GDAXI" to "b_DAX",     "^FCHI" to "b_CAC",
@@ -106,6 +107,14 @@ object MarketDataService {
         "^NSEI" to "b_NIFTY",     "^J203.JO" to "b_TOP40",
     )
     private val SINA_B_TO_SYMBOL = SINA_B_MAP.entries.associate { (k, v) -> v to k }
+
+    /**
+     * 同时有新浪 b_ 与东财代码、但以新浪优先的指数。
+     * 2026-11-12 实测：b_KOSPI/b_NKY 盘中数据时间只滞后数分钟且涨跌幅正确，
+     * 而东财批量是共用缓存（见 EM_QUOTE_FRESH_TTL），会明显更滞后。
+     * 台湾 b_TWSE 等行仍停在 2025-09-26，不得加入本集合。
+     */
+    private val SINA_B_PREFERRED = setOf("^KS11", "^N225")
 
     private val TENCENT_HK_MAP = mapOf("^HSI" to "r_hkHSI", "^HSTECH" to "r_hkHSTECH")
 
@@ -207,6 +216,11 @@ object MarketDataService {
     private val FRIDAY_WEEKEND_MARKETS = setOf("SA", "IL", "EG")
     private val marketTradingDayCache = mutableMapOf<String, Pair<Boolean, Long>>()
     private val MARKET_CALENDAR_CACHE_TTL = 30 * 60_000L  // 30 分钟；是否交易日只在日期边界变化
+    // 交易日历失败短缓存 + 同市场并发去重：Yahoo 在大陆网络会超时 10 秒，
+    // 19 个市场串行重试会把首轮行情拖到几分钟（面板一直空白），且 5 秒定时器会不断叠线程。
+    private val marketCalendarFailUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val marketCalendarLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val MARKET_CALENDAR_FAIL_TTL = 3 * 60_000L
 
     /**
      * 判断某市场"今天"是否为交易日（含节假日）。
@@ -220,30 +234,49 @@ object MarketDataService {
 
         val cached = marketTradingDayCache[market]
         if (cached != null && now - cached.second < MARKET_CALENDAR_CACHE_TTL) return cached.first
+        if (now < (marketCalendarFailUntil[market] ?: 0L)) return cached?.first ?: weekdayFallback
+        // 源已确认不可达时直接按星期判断，不再让每个市场各等一次 10 秒超时
+        if (!sourceReachable(SRC_YAHOO, now)) {
+            marketCalendarFailUntil[market] = now + MARKET_CALENDAR_FAIL_TTL
+            return cached?.first ?: weekdayFallback
+        }
 
-        val symbol = MARKET_CALENDAR_SYMBOL[market] ?: return weekdayFallback
-        val enc = URLEncoder.encode(resolveYahooSymbol(symbol), "UTF-8")
-        val raw = HttpUtil.get("https://query1.finance.yahoo.com/v8/finance/chart/$enc?interval=1d&range=5d",
-            label = "市场交易日历")
-            ?: return cached?.first ?: weekdayFallback
+        // 同一市场并发去重：慢请求期间后来的线程等结果，不重复发请求
+        synchronized(marketCalendarLocks.computeIfAbsent(market) { Any() }) {
+            val fetchedAt = System.currentTimeMillis()
+            val fresh = marketTradingDayCache[market]
+            if (fresh != null && fetchedAt - fresh.second < MARKET_CALENDAR_CACHE_TTL) return fresh.first
+            if (fetchedAt < (marketCalendarFailUntil[market] ?: 0L))
+                return marketTradingDayCache[market]?.first ?: weekdayFallback
 
-        val isTradingDay = try {
-            val result = JSONObject(raw).getJSONObject("chart").getJSONArray("result").getJSONObject(0)
-            val meta = result.getJSONObject("meta")
-            val gmtOffset = meta.optLong("gmtoffset", 0)
-            val regularStart = meta.optJSONObject("currentTradingPeriod")
-                ?.optJSONObject("regular")?.optLong("start", -1) ?: -1L
-            if (regularStart <= 0) weekdayFallback
-            else {
-                val periodDate = java.time.Instant.ofEpochSecond(regularStart + gmtOffset)
-                    .atZone(ZoneId.of("UTC")).toLocalDate()
-                val today = ZonedDateTime.now(ZoneId.of(timezone)).toLocalDate()
-                periodDate == today
+            val symbol = MARKET_CALENDAR_SYMBOL[market] ?: return weekdayFallback
+            val enc = URLEncoder.encode(resolveYahooSymbol(symbol), "UTF-8")
+            val raw = HttpUtil.get("https://query1.finance.yahoo.com/v8/finance/chart/$enc?interval=1d&range=5d",
+                label = "市场交易日历")
+            if (raw == null) {
+                // 失败必须记短 TTL：不缓存会让每轮刷新为每个市场重新超时，线程越堆越多
+                marketCalendarFailUntil[market] = System.currentTimeMillis() + MARKET_CALENDAR_FAIL_TTL
+                return marketTradingDayCache[market]?.first ?: weekdayFallback
             }
-        } catch (_: Exception) { weekdayFallback }
 
-        marketTradingDayCache[market] = isTradingDay to now
-        return isTradingDay
+            val isTradingDay = try {
+                val result = JSONObject(raw).getJSONObject("chart").getJSONArray("result").getJSONObject(0)
+                val meta = result.getJSONObject("meta")
+                val gmtOffset = meta.optLong("gmtoffset", 0)
+                val regularStart = meta.optJSONObject("currentTradingPeriod")
+                    ?.optJSONObject("regular")?.optLong("start", -1) ?: -1L
+                if (regularStart <= 0) weekdayFallback
+                else {
+                    val periodDate = java.time.Instant.ofEpochSecond(regularStart + gmtOffset)
+                        .atZone(ZoneId.of("UTC")).toLocalDate()
+                    val today = ZonedDateTime.now(ZoneId.of(timezone)).toLocalDate()
+                    periodDate == today
+                }
+            } catch (_: Exception) { weekdayFallback }
+
+            marketTradingDayCache[market] = isTradingDay to System.currentTimeMillis()
+            return isTradingDay
+        }
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -282,6 +315,26 @@ object MarketDataService {
             if (price.isFinite() && price > 0) result[sinaSymbol] = price to changePct
         }
         return result
+    }
+
+    /**
+     * 新浪 b_ 行内嵌的交易日期：仅当日期等于该市场当地"今天"时，才认为这条行情是活的。
+     * 用作"新浪优先"的准入条件，避免 b_TWSE 那种停在 2025-09-26 的冻结行被当成实时值。
+     * b_ 行内可能混有旧日期字段（如 b_DAX 带 2025-09-26），取其中最大的 ISO 日期作为该行日期。
+     */
+    private fun parseSinaBFreshKeys(text: String, now: Long): Set<String> {
+        val keys = mutableSetOf<String>()
+        val dateRe = Regex("""\d{4}-\d{2}-\d{2}""")
+        for (m in Regex("""var hq_str_(b_[^=]+)="([^"]*)"""").findAll(text)) {
+            val key = m.groupValues[1]
+            val sym = SINA_B_TO_SYMBOL[key] ?: continue
+            val timezone = GLOBAL_INDEXES.find { it.symbol == sym }?.timezone ?: continue
+            val rowDate = dateRe.findAll(m.groupValues[2]).map { it.value }.maxOrNull() ?: continue
+            val today = java.time.Instant.ofEpochMilli(now).atZone(ZoneId.of(timezone))
+                .toLocalDate().toString()
+            if (rowDate == today) keys += key
+        }
+        return keys
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -766,7 +819,9 @@ object MarketDataService {
     private var emQuoteCacheAt  = 0L
     private var emQuoteFailUntil = 0L
     private var emQuoteLastSet   = ""
-    private val EM_QUOTE_FRESH_TTL    = 60_000L
+    // 面板刷新是 5–10 秒级，60 秒缓存会让东财系指数长时间"刷新了但没变"；但请求过密会被 push2
+    // 主动断连（实测 10 秒一次会触发，随后进入 EM_QUOTE_FAIL_BACKOFF），20 秒是实测可用的折中。
+    private val EM_QUOTE_FRESH_TTL    = 20_000L
     private val EM_QUOTE_FAIL_BACKOFF = 120_000L
 
     /** codes 为东财代码列表；返回 Yahoo symbol -> (price, pct%)。失败返回旧缓存（可能为空）。 */
@@ -777,7 +832,7 @@ object MarketDataService {
         if (now - emQuoteCacheAt < EM_QUOTE_FRESH_TTL) return emQuoteCache
         if (now < emQuoteFailUntil) return emQuoteCache
         val url = "https://push2.eastmoney.com/api/qt/ulist.np/get?secids=" +
-            codes.joinToString(",") { "100.$it" } + "&fields=f1,f2,f4,f12&ut=$EM_UT"
+            codes.joinToString(",") { "100.$it" } + "&fields=f1,f2,f3,f4,f12&ut=$EM_UT"
         var raw: String? = null
         for (attempt in 1..3) {
             raw = HttpUtil.get(url, referer = "https://quote.eastmoney.com/", label = "全球指数-东财批量")
@@ -792,13 +847,19 @@ object MarketDataService {
             for (i in 0 until diff.length()) {
                 val row = diff.getJSONObject(i)
                 val sym = EM_CODE_TO_SYMBOL[row.optString("f12")] ?: continue
-                // f1=小数位数；f2=最新价(放大10^f1)；f4=涨跌额(同口径放大)；停牌/缺数据返回 "-" 解析为 NaN 跳过
+                // f1=小数位数；f2=最新价(放大10^f1)；f3=涨跌幅(×100)；f4=涨跌额(同口径放大)；停牌/缺数据返回 "-" 解析为 NaN 跳过。
+                // 涨跌幅口径必须是"涨跌额/昨收"：f4/(f2-f4)，不能除以现价 f2，否则涨幅会被系统性算小。
                 val prec  = row.optInt("f1", 2).coerceIn(1, 4)
                 val raw2  = row.optDouble("f2", Double.NaN)
                 if (!raw2.isFinite() || raw2 <= 0) continue
                 val price = raw2 / Math.pow(10.0, prec.toDouble())
                 val chg   = row.optDouble("f4", Double.NaN)
-                val pct   = if (chg.isFinite()) chg / raw2 * 100 else 0.0
+                val pctField = row.optDouble("f3", Double.NaN)
+                val pct   = when {
+                    pctField.isFinite() -> pctField / 100.0
+                    chg.isFinite() && raw2 - chg > 0 -> chg / (raw2 - chg) * 100
+                    else -> 0.0
+                }
                 m[sym] = price to pct
             }
             m
@@ -866,17 +927,23 @@ object MarketDataService {
         else -> true
     }
 
+    private val srcProbeLock = Any()
+
     private fun probeSourceOnce(src: String, now: Long): Boolean {
-        val ok = probeSource(src)
-        srcProbeTs[src] = now; srcProbeOk[src] = ok; srcFailStreak[src] = 0
-        if (ok) {
-            // 探测成功必须解除拉黑，否则面板会继续按旧的失败窗口隐藏最多 60 秒，
-            // 与设置页"可用"结论冲突
-            srcOkTs[src] = now; srcDownUntil.remove(src)
-        } else {
-            srcDownUntil[src] = now + SRC_DOWN_BACKOFF
+        // 单飞：行情刷新每 5 秒一轮，多线程同时探测同一源会让 10 秒超时成倍叠加
+        synchronized(srcProbeLock) {
+            if (now - (srcProbeTs[src] ?: 0L) < SRC_PROBE_TTL) return srcProbeOk[src] ?: true
+            val ok = probeSource(src)
+            srcProbeTs[src] = now; srcProbeOk[src] = ok; srcFailStreak[src] = 0
+            if (ok) {
+                // 探测成功必须解除拉黑，否则面板会继续按旧的失败窗口隐藏最多 60 秒，
+                // 与设置页"可用"结论冲突
+                srcOkTs[src] = now; srcDownUntil.remove(src)
+            } else {
+                srcDownUntil[src] = now + SRC_DOWN_BACKOFF
+            }
+            return ok
         }
-        return ok
     }
 
     /** 源当前是否可达：拉黑期内直接 false；有新鲜真实成功 true；否则查探测缓存、必要时实探 */
@@ -892,6 +959,8 @@ object MarketDataService {
         symbol == "^VIX"                    -> listOf(SRC_CBOE, SRC_YAHOO)
         TENCENT_HK_MAP.containsKey(symbol)  -> listOf(SRC_TENCENT, SRC_SINA, SRC_YAHOO)
         SINA_SYMBOL_MAP.containsKey(symbol) -> listOf(SRC_SINA, SRC_YAHOO)
+        SINA_B_MAP.containsKey(symbol) && symbol in SINA_B_PREFERRED ->
+            listOf(SRC_SINA, SRC_EM, SRC_YAHOO)               // 新浪主源，东财兜底
         SINA_B_MAP.containsKey(symbol) && EM_INDEX_CODE.containsKey(symbol) ->
             listOf(SRC_EM, SRC_SINA, SRC_YAHOO)               // 东财主源，新浪 b_ 兜底
         SINA_B_MAP.containsKey(symbol)      -> listOf(SRC_SINA, SRC_YAHOO)
@@ -961,13 +1030,14 @@ object MarketDataService {
 
         // 2. 新浪批量（A 股 / 美股粗行情 / 全球指数 b_ 兜底位）
         // 沪深（sh/sz）、港股新浪兜底（rt_hk）为实时行情；海外指数（gb_/b_）新浪标明"至少延时15分钟"
-        // b_ 码与常规批量合并为同一请求，不增加接口调用次数；数值先入表、由后面的东财批量覆盖
+        // b_ 码与常规批量合并为同一请求，不增加接口调用次数；数值先入表，后面由东财批量覆盖，
+        // 但 SINA_B_PREFERRED 中当日有值的新浪行不再被覆盖（见 2.5）。
         val bSymbols = SINA_B_MAP.filterKeys { s -> visibleIndexes.any { it.symbol == s } }.values
         val sinaSymbols = (SINA_SYMBOL_MAP.values + bSymbols).joinToString(",")
         val sinaRaw = HttpUtil.getGbk("http://hq.sinajs.cn/list=$sinaSymbols", "https://finance.sina.com.cn",
             label = "全球指数-新浪")
         recordSourceResult(SRC_SINA, sinaRaw != null)
-        sinaRaw?.let { text ->
+        val sinaFreshPreferred = sinaRaw?.let { text ->
             parseSinaData(text).forEach { (k, v) ->
                 val key = SINA_B_TO_SYMBOL[k] ?: k
                 if (!quoteMap.containsKey(key)) {
@@ -975,13 +1045,17 @@ object MarketDataService {
                     delayMap[key] = k.startsWith("gb_") || k.startsWith("b_")
                 }
             }
-        }
+            parseSinaBFreshKeys(text, now).mapNotNull { SINA_B_TO_SYMBOL[it] }
+                .filter { it in SINA_B_PREFERRED }.toSet()
+        } ?: emptySet()
 
         // 2.5 东财批量（无新浪实时源指数的行情主源，覆盖第 2 步的新浪 b_ 值；大陆网络下 Yahoo 不可达，全靠这层）
+        // 例外：新浪已取到当日实时值的优先指数不覆盖——东财批量共用缓存，可能比新浪更滞后。
         val emSymbols = visibleIndexes.map { it.symbol }
             .filter { EM_INDEX_CODE.containsKey(it) && SINA_SYMBOL_MAP[it] == null }
         val emBatch = fetchEmGlobalQuotes(emSymbols.mapNotNull { EM_INDEX_CODE[it] }, now)
         for (sym in emSymbols) {
+            if (sym in sinaFreshPreferred) continue
             val v = emBatch[sym] ?: continue
             quoteMap[sym] = v
             delayMap[sym] = true

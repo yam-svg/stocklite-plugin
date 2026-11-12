@@ -44,6 +44,7 @@ class GlobalPanel : JPanel(BorderLayout()),
     private val RECOVERY_STEP_MS = 5_000
     private var currentIntervalMs = MIN_INTERVAL_MS
     private var refreshTimer: Timer? = null
+    private val fetchInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private var panelActive = true
     private var windowVisible = true
 
@@ -431,36 +432,43 @@ class GlobalPanel : JPanel(BorderLayout()),
 
     fun fetchAsync() {
         if (!windowVisible) return
+        // 上一轮未返回就跳过本轮：慢源（Yahoo 超时等）下定时器会不断叠线程，
+        // 既拖垮面板，也让首屏行情迟迟出不来
+        if (!fetchInFlight.compareAndSet(false, true)) return
         ApplicationManager.getApplication().executeOnPooledThread {
-            val result = MarketDataService.getGlobalIndexQuotes()
-            SwingUtilities.invokeLater {
-                if (result.rateLimited) {
-                    val newInterval = (currentIntervalMs * 2).coerceAtMost(MAX_INTERVAL_MS)
-                    if (newInterval != currentIntervalMs) { currentIntervalMs = newInterval; restartTimer() }
-                    statusLabel.text = L10n.statusRateLimited(currentIntervalMs / 1000)
-                } else {
-                    if (currentIntervalMs > MIN_INTERVAL_MS) {
-                        currentIntervalMs = (currentIntervalMs - RECOVERY_STEP_MS).coerceAtLeast(MIN_INTERVAL_MS)
-                        restartTimer()
+            try {
+                val result = MarketDataService.getGlobalIndexQuotes()
+                SwingUtilities.invokeLater {
+                    if (result.rateLimited) {
+                        val newInterval = (currentIntervalMs * 2).coerceAtMost(MAX_INTERVAL_MS)
+                        if (newInterval != currentIntervalMs) { currentIntervalMs = newInterval; restartTimer() }
+                        statusLabel.text = L10n.statusRateLimited(currentIntervalMs / 1000)
+                    } else {
+                        if (currentIntervalMs > MIN_INTERVAL_MS) {
+                            currentIntervalMs = (currentIntervalMs - RECOVERY_STEP_MS).coerceAtLeast(MIN_INTERVAL_MS)
+                            restartTimer()
+                        }
+                        val order = StockliteState.getInstance().globalIndexOrder
+                        quotes = if (order.isEmpty()) result.quotes else {
+                            val map = result.quotes.associateBy { it.symbol }
+                            val known = order.mapNotNull { map[it] }
+                            val newOnes = result.quotes.filter { it.symbol !in order }
+                            known + newOnes
+                        }
+                        tableModel.fireTableDataChanged()
+                        val now = java.time.LocalTime.now()
+                            .let { String.format("%02d:%02d:%02d", it.hour, it.minute, it.second) }
+                        statusLabel.text = "${L10n.lblLastUpdate} $now   ${MarketTimeUtil.getMarketStatusText()}" +
+                            if (currentIntervalMs > MIN_INTERVAL_MS)
+                                "   (${L10n.statusInterval(currentIntervalMs / 1000)})" else "" +
+                            // 网络不可达的指数已从表格隐藏，说明去向避免"指数怎么不见了"的困惑（设置弹窗可看各指数状态）
+                            if (result.offlineSymbols.isNotEmpty())
+                                "   ${L10n.hiddenOfflineNote(result.offlineSymbols.size)}" else ""
+                        aiPanel.updateContext(buildAiContext())
                     }
-                    val order = StockliteState.getInstance().globalIndexOrder
-                    quotes = if (order.isEmpty()) result.quotes else {
-                        val map = result.quotes.associateBy { it.symbol }
-                        val known = order.mapNotNull { map[it] }
-                        val newOnes = result.quotes.filter { it.symbol !in order }
-                        known + newOnes
-                    }
-                    tableModel.fireTableDataChanged()
-                    val now = java.time.LocalTime.now()
-                        .let { String.format("%02d:%02d:%02d", it.hour, it.minute, it.second) }
-                    statusLabel.text = "${L10n.lblLastUpdate} $now   ${MarketTimeUtil.getMarketStatusText()}" +
-                        if (currentIntervalMs > MIN_INTERVAL_MS)
-                            "   (${L10n.statusInterval(currentIntervalMs / 1000)})" else "" +
-                        // 网络不可达的指数已从表格隐藏，说明去向避免"指数怎么不见了"的困惑（设置弹窗可看各指数状态）
-                        if (result.offlineSymbols.isNotEmpty())
-                            "   ${L10n.hiddenOfflineNote(result.offlineSymbols.size)}" else ""
-                    aiPanel.updateContext(buildAiContext())
                 }
+            } finally {
+                fetchInFlight.set(false)
             }
         }
     }
