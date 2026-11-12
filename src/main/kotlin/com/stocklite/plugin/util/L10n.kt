@@ -217,6 +217,8 @@ object L10n {
     val dlgCostLbl       get() = s("成本价:",   "Cost Price:")
     val dlgQtyLbl        get() = s("持仓数量:", "Quantity:")
     val dlgGroupLbl      get() = s("所属分组:", "Group:")
+    val dlgGroupMultiLbl get() = s("所属分组(可多选):", "Groups (multi-select):")
+    val dlgNoGroupsHint  get() = s("尚未创建分组，可在「管理分组」中创建", "No groups yet — create one via Manage Groups")
     val dlgFundCodeLbl   get() = s("基金代码:", "Fund Code:")
     val dlgFundNameLbl   get() = s("基金名称:", "Fund Name:")
     val dlgCostNavLbl    get() = s("成本净值:", "Cost NAV:")
@@ -233,7 +235,7 @@ object L10n {
     val dlgNoFutureFound get() = s("未找到相关期货合约", "No futures found")
     fun dlgConfirmDelete(name: String) = s("确定删除「${StealthName.display(name)}」？", "Delete \"${StealthName.display(name)}\"?")
     fun dlgConfirmDeleteSelected(n: Int) = s("确定删除选中的 $n 只股票？", "Delete $n selected stocks?")
-    fun dlgConfirmDeleteGroup(name: String) = s("删除分组「$name」？（该分组下的条目将移至其他分组）", "Delete group \"$name\"? (Items will be moved to another group.)")
+    fun dlgConfirmDeleteGroup(name: String) = s("删除分组「$name」？（仅属于该分组的条目将移至其他分组）", "Delete group \"$name\"? (Items only in this group will be moved to another group.)")
     val dlgConfirmTitle  get() = s("删除确认", "Confirm Delete")
     val dlgNewGroupPrompt get() = s("输入分组名称", "Enter group name")
     val dlgNewGroupTitle get() = s("新建分组",     "New Group")
@@ -446,6 +448,7 @@ object L10n {
     // 验证
     fun validationCostPositive() = s("成本价必须大于 0", "Cost price must be > 0")
     fun validationQtyNotNegative() = s("持仓数量不能为负数", "Quantity cannot be negative")
+    fun validationSelectGroup() = s("请至少选择一个分组", "Select at least one group")
     fun validationAlertTargetPositive() = s("目标价格必须大于 0", "Target price must be > 0")
 
     // ── 新股标签页 ──

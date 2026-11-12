@@ -70,7 +70,10 @@ class ImportExportDialog : DialogWrapper(true) {
         // ── 股票 ──
         root.put("stockGroups", JSONArray().also { arr ->
             state.stockGroups.forEach { g ->
-                arr.put(JSONObject().apply { put("id", g.id); put("name", g.name) })
+                arr.put(JSONObject().apply {
+                    put("id", g.id); put("name", g.name)
+                    put("memberOrder", JSONArray().also { order -> g.memberOrder.forEach { order.put(it) } })
+                })
             }
         })
         root.put("stocks", JSONArray().also { arr ->
@@ -79,6 +82,7 @@ class ImportExportDialog : DialogWrapper(true) {
                     put("id", s.id)   // 保留原始 ID，交易记录的 stockId 引用依赖于此
                     put("symbol", s.symbol); put("name", s.name); put("alias", s.alias)
                     put("groupId", s.groupId); put("costPrice", s.costPrice)
+                    put("groupIds", JSONArray().also { ids -> s.memberGroupIds().forEach { ids.put(it) } })
                     put("quantity", s.quantity); put("sortOrder", s.sortOrder)
                     put("createdAt", s.createdAt); put("updatedAt", s.updatedAt)
                     put("snapshotQty", s.snapshotQty)
@@ -209,6 +213,9 @@ class ImportExportDialog : DialogWrapper(true) {
                 val o = arr.getJSONObject(i)
                 state.stockGroups.add(StockGroupData().apply {
                     id = o.optString("id", newUuid()); name = o.optString("name", "")
+                    o.optJSONArray("memberOrder")?.let { order ->
+                        memberOrder = (0 until order.length()).map { order.getString(it) }.toMutableList()
+                    }
                 })
             }
         }
@@ -223,7 +230,11 @@ class ImportExportDialog : DialogWrapper(true) {
                     symbol           = o.optString("symbol", "")
                     name             = o.optString("name", "")
                     alias            = o.optString("alias", "")
-                    groupId          = o.optString("groupId", "")
+                    // 新备份带 groupIds；旧备份只有 groupId，按单分组回落
+                    groupIds         = o.optJSONArray("groupIds")
+                        ?.let { ids -> (0 until ids.length()).map { ids.getString(it) }.filter { it.isNotBlank() }.toMutableList() }
+                        ?: ArrayList()
+                    groupId          = groupIds.firstOrNull() ?: o.optString("groupId", "")
                     costPrice        = o.optDouble("costPrice", 0.0)
                     quantity         = o.optDouble("quantity", 0.0)
                     sortOrder        = o.optInt("sortOrder", i)

@@ -268,9 +268,9 @@ class StockPanel : JPanel(BorderLayout()),
             state.stocksDefaultsSeeded = true
             if (state.stocks.isNotEmpty() || state.stockGroups.isNotEmpty()) return@mutation
             val group = state.createStockGroup(L10n.stockDefaultGroup)
-            state.createStock("sh600519", "贵州茅台",  group.id, 0.0, 0.0)
-            state.createStock("sz300059", "东方财富",  group.id, 0.0, 0.0)
-            state.createStock("sh510300", "沪深300ETF", group.id, 0.0, 0.0)
+            state.createStock("sh600519", "贵州茅台",  listOf(group.id), 0.0, 0.0)
+            state.createStock("sz300059", "东方财富",  listOf(group.id), 0.0, 0.0)
+            state.createStock("sh510300", "沪深300ETF", listOf(group.id), 0.0, 0.0)
         }
     }
 
@@ -438,10 +438,10 @@ class StockPanel : JPanel(BorderLayout()),
         val popup = JPopupMenu()
 
         popup.add(JMenuItem(L10n.btnEdit).also { it.addActionListener {
-            AddStockDialog(groupId = s.groupId, groups = state.stockGroups, existingStock = s) {
-                _, _, groupId, cost, qty ->
+            AddStockDialog(defaultGroupId = s.groupId, groups = state.stockGroups, existingStock = s) {
+                _, _, groupIds, cost, qty ->
                 if (qty < 0) { JOptionPane.showMessageDialog(this, L10n.validationQtyNotNegative()); return@AddStockDialog }
-                state.updateStock(s.id, cost, qty, groupId)
+                state.updateStock(s.id, cost, qty, groupIds)
                 loadRows(); fetchQuotesAsync()
             }.show()
         }})
@@ -708,18 +708,18 @@ class StockPanel : JPanel(BorderLayout()),
 
         addBtn.addActionListener {
             AddStockDialog(
-                groupId = currentGroupId.takeIf { !isSystemGroup(it) } ?: state.stockGroups.firstOrNull()?.id ?: "",
+                defaultGroupId = currentGroupId.takeIf { !isSystemGroup(it) } ?: state.stockGroups.firstOrNull()?.id ?: "",
                 groups  = state.stockGroups,
                 existingStock = null,
                 existingSymbols = state.stocks.map { it.symbol }.toSet()
-            ) { symbol, name, groupId, cost, qty ->
+            ) { symbol, name, groupIds, cost, qty ->
                 if (cost < 0) { JOptionPane.showMessageDialog(this, L10n.validationCostPositive()); return@AddStockDialog }
                 if (qty < 0) { JOptionPane.showMessageDialog(this, L10n.validationQtyNotNegative()); return@AddStockDialog }
                 if (state.stocks.any { it.symbol.equals(symbol, ignoreCase = true) }) {
                     JOptionPane.showMessageDialog(this, L10n.dlgStockAlreadyAdded, L10n.btnAddStock, JOptionPane.INFORMATION_MESSAGE)
                     return@AddStockDialog
                 }
-                state.createStock(symbol, name, groupId, cost, qty)
+                state.createStock(symbol, name, groupIds, cost, qty)
                 loadRows(); fetchQuotesAsync()
             }.show()
         }
@@ -734,7 +734,10 @@ class StockPanel : JPanel(BorderLayout()),
             ) { items ->
                 // 整批合并为一次落盘，避免逐条写共享文件
                 state.mutation {
-                    items.forEach { state.createStock(it.symbol, it.name, it.groupId, it.cost, it.qty) }
+                    items.forEach {
+                        val gids = listOf(it.groupId).filter { gid -> gid.isNotBlank() }
+                        state.createStock(it.symbol, it.name, gids, it.cost, it.qty)
+                    }
                     state.notifyDataChanged()
                 }
                 loadRows(); fetchQuotesAsync()
@@ -774,22 +777,28 @@ class StockPanel : JPanel(BorderLayout()),
         val items    = state.getStocksForGroup(currentGroupId)
         if (modelRow !in items.indices) return
         val movingId = items[modelRow].id
-        var newRow = modelRow
 
-        // 事务内先合并其他窗口的更新，行位置可能变化，因此按 id 重新定位
-        state.mutation {
-            state.stocks.sortedBy { it.sortOrder }.forEachIndexed { i, s -> s.sortOrder = i }
-            val fresh = state.getStocksForGroup(currentGroupId)
-            val curIdx = fresh.indexOfFirst { it.id == movingId }
-            if (curIdx < 0) return@mutation
-            val targetIdx = curIdx + delta
-            if (targetIdx !in fresh.indices) return@mutation
-            val a = fresh[curIdx]; val b = fresh[targetIdx]
-            val tmp = a.sortOrder
-            state.stocks.find { it.id == a.id }?.sortOrder = b.sortOrder
-            state.stocks.find { it.id == b.id }?.sortOrder = tmp
-            newRow = targetIdx
-            state.notifyDataChanged()
+        val newRow = if (!isSystemGroup(currentGroupId)) {
+            // 自定义分组：只调整该组的成员顺序，不影响其他分组
+            state.moveStockWithinGroup(currentGroupId, movingId, delta) ?: return
+        } else {
+            var target = modelRow
+            // 事务内先合并其他窗口的更新，行位置可能变化，因此按 id 重新定位
+            state.mutation {
+                state.stocks.sortedBy { it.sortOrder }.forEachIndexed { i, s -> s.sortOrder = i }
+                val fresh = state.getStocksForGroup(currentGroupId)
+                val curIdx = fresh.indexOfFirst { it.id == movingId }
+                if (curIdx < 0) return@mutation
+                val targetIdx = curIdx + delta
+                if (targetIdx !in fresh.indices) return@mutation
+                val a = fresh[curIdx]; val b = fresh[targetIdx]
+                val tmp = a.sortOrder
+                state.stocks.find { it.id == a.id }?.sortOrder = b.sortOrder
+                state.stocks.find { it.id == b.id }?.sortOrder = tmp
+                target = targetIdx
+                state.notifyDataChanged()
+            }
+            target
         }
 
         (table.rowSorter as? TableRowSorter<*>)?.sortKeys = emptyList()
@@ -802,20 +811,26 @@ class StockPanel : JPanel(BorderLayout()),
     private fun moveRowTo(fromModelRow: Int, toModelRow: Int) {
         val items = state.getStocksForGroup(currentGroupId)
         if (fromModelRow !in items.indices || toModelRow !in items.indices) return
-        val movingId = items[fromModelRow].id
-        val targetId = items[toModelRow].id
 
-        state.mutation {
-            state.stocks.sortedBy { it.sortOrder }.forEachIndexed { i, s -> s.sortOrder = i }
-            val groupItems = state.getStocksForGroup(currentGroupId)
-            val from = groupItems.indexOfFirst { it.id == movingId }
-            val to   = groupItems.indexOfFirst { it.id == targetId }
-            if (from < 0 || to < 0) return@mutation
-            val sortOrders = groupItems.map { g -> state.stocks.find { it.id == g.id }!!.sortOrder }.sorted()
-            val mutable = groupItems.toMutableList()
-            mutable.add(to, mutable.removeAt(from))
-            mutable.forEachIndexed { i, data -> state.stocks.find { it.id == data.id }?.sortOrder = sortOrders[i] }
-            state.notifyDataChanged()
+        if (!isSystemGroup(currentGroupId)) {
+            // 自定义分组：只调整该组的成员顺序
+            state.moveStockWithinGroupTo(currentGroupId, items[fromModelRow].id, items[toModelRow].id) ?: return
+        } else {
+            val movingId = items[fromModelRow].id
+            val targetId = items[toModelRow].id
+
+            state.mutation {
+                state.stocks.sortedBy { it.sortOrder }.forEachIndexed { i, s -> s.sortOrder = i }
+                val groupItems = state.getStocksForGroup(currentGroupId)
+                val from = groupItems.indexOfFirst { it.id == movingId }
+                val to   = groupItems.indexOfFirst { it.id == targetId }
+                if (from < 0 || to < 0) return@mutation
+                val sortOrders = groupItems.map { g -> state.stocks.find { it.id == g.id }!!.sortOrder }.sorted()
+                val mutable = groupItems.toMutableList()
+                mutable.add(to, mutable.removeAt(from))
+                mutable.forEachIndexed { i, data -> state.stocks.find { it.id == data.id }?.sortOrder = sortOrders[i] }
+                state.notifyDataChanged()
+            }
         }
 
         loadRows()

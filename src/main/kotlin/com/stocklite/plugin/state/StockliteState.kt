@@ -332,23 +332,32 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     fun deleteStockGroup(id: String) = mutation {
         stockGroups.removeIf { it.id == id }
-        stockGroups.firstOrNull()?.id?.let { fallback ->
-            stocks.filter { it.groupId == id }.forEach { it.groupId = fallback }
+        val fallback = stockGroups.firstOrNull()?.id
+        stocks.forEach { s ->
+            if (s.groupIds.isNotEmpty()) {
+                s.groupIds.removeAll { it == id }
+                if (s.groupIds.isEmpty() && fallback != null) s.groupIds.add(fallback)
+                s.groupId = s.groupIds.firstOrNull() ?: ""
+            } else if (s.groupId == id) {
+                s.groupId = fallback ?: ""
+            }
         }
         notifyDataChanged()
     }
 
     // ── 股票 CRUD ──
 
-    fun createStock(symbol: String, name: String, groupId: String, costPrice: Double, quantity: Double): StockData = mutation {
+    fun createStock(symbol: String, name: String, groupIds: List<String>, costPrice: Double, quantity: Double): StockData = mutation {
         // 同一代码不允许重复添加，直接返回已有项，避免重复行与重复初始建仓记录
         stocks.find { it.symbol.equals(symbol, ignoreCase = true) }?.let { return@mutation it }
+        val gids = normalizeGroupIds(groupIds)
         val now = System.currentTimeMillis()
         val s = StockData().apply {
             id = UUID.randomUUID().toString()
             this.symbol = symbol
             this.name = name
-            this.groupId = groupId
+            this.groupId = gids.firstOrNull() ?: ""
+            this.groupIds = gids.toMutableList()
             this.costPrice = costPrice
             this.quantity = quantity
             // 删除会留下 sortOrder 空洞，用 max+1 保证新增项始终排在末尾
@@ -359,6 +368,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             snapshotCostPrice = 0.0
         }
         stocks.add(s)
+        gids.forEach { gid ->
+            stockGroups.find { it.id == gid }?.memberOrder?.let { if (s.id !in it) it.add(s.id) }
+        }
         // 自动生成初始买入记录
         if (quantity > 0) {
             addTradeRecord(s.id, symbol, name, "BUY", costPrice, quantity, now, "初始建仓")
@@ -367,33 +379,45 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         s
     }
 
-    fun updateStock(id: String, costPrice: Double, quantity: Double, groupId: String) = mutation {
+    fun updateStock(id: String, costPrice: Double, quantity: Double, groupIds: List<String>) = mutation {
         val now = System.currentTimeMillis()
         val shZone = java.time.ZoneId.of("Asia/Shanghai")
         val today = java.time.LocalDate.now(shZone)
-        stocks.find { it.id == id }?.apply {
-            val prevUpdatedDate = if (updatedAt > 0)
-                java.time.Instant.ofEpochMilli(updatedAt).atZone(shZone).toLocalDate()
+        val s = stocks.find { it.id == id }
+        if (s != null) {
+            val gids = normalizeGroupIds(groupIds)
+            val oldGroups = s.memberGroupIds().toSet()
+            val prevUpdatedDate = if (s.updatedAt > 0)
+                java.time.Instant.ofEpochMilli(s.updatedAt).atZone(shZone).toLocalDate()
             else null
             if (prevUpdatedDate != today) {
-                snapshotQty = this.quantity
-                snapshotCostPrice = this.costPrice
+                s.snapshotQty = s.quantity
+                s.snapshotCostPrice = s.costPrice
             }
-            val oldQty = this.quantity
-            val oldCost = this.costPrice
-            this.costPrice = costPrice
-            this.quantity = quantity
-            this.groupId = groupId
-            this.updatedAt = now
+            val oldQty = s.quantity
+            val oldCost = s.costPrice
+            s.costPrice = costPrice
+            s.quantity = quantity
+            s.groupId = gids.firstOrNull() ?: ""
+            s.groupIds = gids.toMutableList()
+            s.updatedAt = now
+
+            // 同步组内顺序：移出的分组清理 id，新加入的分组追加到末尾
+            (oldGroups - gids.toSet()).forEach { gid ->
+                stockGroups.find { it.id == gid }?.memberOrder?.remove(id)
+            }
+            (gids - oldGroups).forEach { gid ->
+                stockGroups.find { it.id == gid }?.memberOrder?.let { if (id !in it) it.add(id) }
+            }
 
             // 自动生成交易记录
             val deltaQty = quantity - oldQty
             when {
-                deltaQty > 1e-8  -> addTradeRecord(id, symbol, name, "BUY",  costPrice,  deltaQty, now, "加仓")
+                deltaQty > 1e-8  -> addTradeRecord(id, s.symbol, s.name, "BUY",  costPrice,  deltaQty, now, "加仓")
                 // SELL 自动记录价格填 0（实际卖出价未知，需用户手动补充）
-                deltaQty < -1e-8 -> addTradeRecord(id, symbol, name, "SELL", 0.0, -deltaQty, now, "减仓（编辑持仓自动生成，价格待填）")
+                deltaQty < -1e-8 -> addTradeRecord(id, s.symbol, s.name, "SELL", 0.0, -deltaQty, now, "减仓（编辑持仓自动生成，价格待填）")
                 kotlin.math.abs(costPrice - oldCost) > 1e-8 ->
-                    addTradeRecord(id, symbol, name, "ADJUST", costPrice, quantity, now, "成本调整")
+                    addTradeRecord(id, s.symbol, s.name, "ADJUST", costPrice, quantity, now, "成本调整")
             }
         }
         notifyDataChanged()
@@ -402,7 +426,10 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     fun deleteStocks(ids: Collection<String>) = mutation {
         if (ids.isEmpty()) return@mutation
         val idSet = ids.toHashSet()
-        if (stocks.removeIf { it.id in idSet }) notifyDataChanged()
+        if (stocks.removeIf { it.id in idSet }) {
+            stockGroups.forEach { g -> g.memberOrder.removeAll { it in idSet } }
+            notifyDataChanged()
+        }
     }
 
     fun deleteStock(id: String) = deleteStocks(listOf(id))
@@ -415,7 +442,50 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     fun getStocksForGroup(groupId: String): List<StockData> = when (groupId) {
         SystemGroups.ALL_STOCK_ID -> stocks.sortedBy { it.sortOrder }
         SystemGroups.HOLDING_STOCK_ID -> stocks.filter { it.quantity > 0 }.sortedBy { it.sortOrder }
-        else -> stocks.filter { it.groupId == groupId }.sortedBy { it.sortOrder }
+        else -> {
+            val group = stockGroups.find { it.id == groupId }
+            val members = stocks.filter { groupId in it.memberGroupIds() }
+            if (group == null || group.memberOrder.isEmpty()) {
+                members.sortedBy { it.sortOrder }
+            } else {
+                // 组内独立排序：未记录次序的成员（旧数据/新加入）按全局 sortOrder 追加到末尾
+                val orderIndex = group.memberOrder.withIndex().associate { (i, id) -> id to i }
+                members.sortedWith(compareBy({ orderIndex[it.id] ?: Int.MAX_VALUE }, { it.sortOrder }))
+            }
+        }
+    }
+
+    private fun normalizeGroupIds(ids: Collection<String>): List<String> =
+        ids.filter { it.isNotBlank() }.distinct()
+
+    /** 组内独立排序：把一只股票在分组内上/下移 delta 位，返回新位置（越界返回 null） */
+    fun moveStockWithinGroup(groupId: String, stockId: String, delta: Int): Int? = mutation {
+        val ordered = getStocksForGroup(groupId).map { it.id }.toMutableList()
+        val from = ordered.indexOf(stockId)
+        val to = from + delta
+        if (from < 0 || to !in ordered.indices) return@mutation null
+        ordered.add(to, ordered.removeAt(from))
+        writeGroupOrder(groupId, ordered)
+        to
+    }
+
+    /** 组内独立排序：把 fromId 拖到 toId 所在位置，返回新位置（失败返回 null） */
+    fun moveStockWithinGroupTo(groupId: String, fromId: String, toId: String): Int? = mutation {
+        val ordered = getStocksForGroup(groupId).map { it.id }.toMutableList()
+        val from = ordered.indexOf(fromId)
+        val to = ordered.indexOf(toId)
+        if (from < 0 || to < 0) return@mutation null
+        ordered.add(to, ordered.removeAt(from))
+        writeGroupOrder(groupId, ordered)
+        to
+    }
+
+    private fun writeGroupOrder(groupId: String, orderedIds: List<String>) {
+        stockGroups.find { it.id == groupId }?.apply {
+            memberOrder.clear()
+            memberOrder.addAll(orderedIds)
+        }
+        notifyDataChanged()
     }
 
     // ── 基金分组 CRUD ──

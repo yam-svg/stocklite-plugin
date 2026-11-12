@@ -6,6 +6,8 @@ class StockGroupData {
     var id: String = ""
     var name: String = ""
     var createdAt: Long = 0L
+    /** 组内成员顺序（股票 id）。为空表示尚未自定义，按股票全局 sortOrder 展示 */
+    var memberOrder: MutableList<String> = ArrayList()
 }
 
 class StockData {
@@ -14,7 +16,10 @@ class StockData {
     var name: String = ""
     /** 自定义显示名称（别名），为空时显示 name；仅影响展示，搜索/行情/AI仍用真实名称 */
     var alias: String = ""
+    /** 主分组，兼容旧版数据与旧备份文件；新数据始终等于 groupIds 的第一项 */
     var groupId: String = ""
+    /** 所属分组（可多选）。为空时回落到旧字段 groupId */
+    var groupIds: MutableList<String> = ArrayList()
     var costPrice: Double = 0.0
     var quantity: Double = 0.0
     var sortOrder: Int = 0
@@ -31,6 +36,10 @@ class StockData {
     var snapshotQty: Double = -1.0
     /** 今日首次修改前的成本价快照 */
     var snapshotCostPrice: Double = 0.0
+
+    /** 实际所属分组：兼容只有 groupId 的旧数据 */
+    fun memberGroupIds(): List<String> =
+        if (groupIds.isEmpty()) listOf(groupId).filter { it.isNotBlank() } else groupIds
 }
 
 class FundGroupData {

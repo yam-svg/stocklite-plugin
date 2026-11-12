@@ -404,7 +404,7 @@ class IpoPanel : JPanel(BorderLayout()),
         state.mutation {
             val groupId = state.stockGroups.firstOrNull()?.id
                 ?: state.createStockGroup(L10n.ipoDefaultGroup).id
-            state.createStock(it.sinaSymbol, it.name, groupId, 0.0, 0.0)
+            state.createStock(it.sinaSymbol, it.name, listOf(groupId), 0.0, 0.0)
         }
     }
 

@@ -21,11 +21,11 @@ import java.awt.event.KeyEvent
 import javax.swing.*
 
 class AddStockDialog(
-    private val groupId: String,
+    private val defaultGroupId: String,
     private val groups: List<StockGroupData>,
     private val existingStock: StockData?,
     private val existingSymbols: Set<String> = emptySet(),
-    private val onSave: (symbol: String, name: String, groupId: String, costPrice: Double, qty: Double) -> Unit
+    private val onSave: (symbol: String, name: String, groupIds: List<String>, costPrice: Double, qty: Double) -> Unit
 ) : DialogWrapper(null, true) {
 
     // 搜索区
@@ -48,7 +48,16 @@ class AddStockDialog(
     private val aliasField   = JTextField("", 12)
     private val costField    = JTextField("0.00", 12)
     private val qtyField     = JTextField("0", 12)
-    private val groupCombo   = JComboBox<String>()
+    private val groupChecks  = linkedMapOf<String, JCheckBox>()
+    private val groupListPanel = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        border = BorderFactory.createEmptyBorder(2, 2, 2, 2)
+    }
+    private val groupScroll  = JBScrollPane(groupListPanel).apply {
+        preferredSize = Dimension(320, 96)
+        verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+        horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+    }
 
     // 编辑模式下成本/数量显示为纯文本，通过交易记录修改
     private val isEditMode   get() = existingStock != null
@@ -74,7 +83,7 @@ class AddStockDialog(
 
     override fun createCenterPanel(): JComponent {
         val panel = JPanel(BorderLayout(8, 8))
-        panel.preferredSize = Dimension(600, 680)
+        panel.preferredSize = Dimension(600, 740)
 
         // 搜索栏（编辑模式下隐藏）
         if (existingStock == null) {
@@ -193,11 +202,11 @@ class AddStockDialog(
             gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1.0
             form.add(qtyRow, gbc); gbc.weightx = 0.0
 
-            row(L10n.dlgGroupLbl, groupCombo, 5)
+            row(L10n.dlgGroupMultiLbl, groupScroll, 5)
         } else {
             row(L10n.dlgCostLbl,  costField,  3)
             row(L10n.dlgQtyLbl,   qtyField,   4)
-            row(L10n.dlgGroupLbl, groupCombo, 5)
+            row(L10n.dlgGroupMultiLbl, groupScroll, 5)
         }
 
         return form
@@ -318,10 +327,29 @@ class AddStockDialog(
     }
 
     private fun setupGroups() {
-        groups.forEach { groupCombo.addItem(it.name) }
-        val idx = groups.indexOfFirst { it.id == groupId }.takeIf { it >= 0 } ?: 0
-        if (groups.isNotEmpty()) groupCombo.selectedIndex = idx
+        groupListPanel.removeAll()
+        groupChecks.clear()
+        if (groups.isEmpty()) {
+            groupListPanel.add(JLabel("<html><span style='color:#888aaa'>${L10n.dlgNoGroupsHint}</span></html>").apply {
+                font = font.deriveFont(11f)
+            })
+        } else {
+            groups.forEach { g ->
+                val cb = JCheckBox(g.name).apply {
+                    isOpaque = false
+                    isSelected = g.id == defaultGroupId
+                }
+                groupChecks[g.id] = cb
+                groupListPanel.add(cb)
+            }
+        }
+        groupListPanel.add(Box.createVerticalGlue())
+        groupListPanel.revalidate()
+        groupListPanel.repaint()
     }
+
+    private fun selectedGroupIds(): List<String> =
+        groups.mapNotNull { g -> g.id.takeIf { groupChecks[it]?.isSelected == true } }
 
     private fun prefillExisting() {
         val s = existingStock!!
@@ -331,8 +359,8 @@ class AddStockDialog(
         qtyValueLbl.text  = s.quantity.toString()
         costField.text    = s.costPrice.toString()
         qtyField.text     = s.quantity.toString()
-        val idx = groups.indexOfFirst { it.id == s.groupId }.takeIf { it >= 0 } ?: 0
-        if (groups.isNotEmpty()) groupCombo.selectedIndex = idx
+        val own = s.memberGroupIds().toSet()
+        groupChecks.forEach { (id, cb) -> cb.isSelected = id in own }
     }
 
     override fun doOKAction() {
@@ -344,16 +372,20 @@ class AddStockDialog(
             existsHint.text = L10n.dlgStockAlreadyAdded
             return
         }
-        val gid    = groups.getOrNull(groupCombo.selectedIndex)?.id ?: groupId
+        val gids   = selectedGroupIds()
+        if (groups.isNotEmpty() && gids.isEmpty()) {
+            JOptionPane.showMessageDialog(contentPane, L10n.validationSelectGroup())
+            return
+        }
         existingStock?.let { StockliteState.getInstance().setStockAlias(it.id, aliasField.text.trim()) }
 
         if (isEditMode) {
             val s = existingStock!!
-            onSave(symbol, name, gid, s.costPrice, s.quantity)
+            onSave(symbol, name, gids, s.costPrice, s.quantity)
         } else {
             val cost = costField.text.toDoubleOrNull() ?: 0.0
             val qty  = qtyField.text.toDoubleOrNull()  ?: 0.0
-            onSave(symbol, name, gid, cost, qty)
+            onSave(symbol, name, gids, cost, qty)
         }
         super.doOKAction()
     }
