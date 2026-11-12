@@ -354,7 +354,7 @@ class IpoPanel : JPanel(BorderLayout()),
         list.filter { it.applyDate == today }.forEach {
             if (state.ipoNotifiedDates[it.pureCode] != today) {
                 AlertManager.notifyIpoApplyToday(it.name, it.applyCode, it.issuePrice)
-                state.ipoNotifiedDates[it.pureCode] = today
+                state.mutation { state.ipoNotifiedDates[it.pureCode] = today }
             }
         }
     }
@@ -401,13 +401,17 @@ class IpoPanel : JPanel(BorderLayout()),
                 L10n.btnAddStock, JOptionPane.INFORMATION_MESSAGE)
             return
         }
-        val groupId = state.stockGroups.firstOrNull()?.id
-            ?: state.createStockGroup(L10n.ipoDefaultGroup).id
-        state.createStock(it.sinaSymbol, it.name, groupId, 0.0, 0.0)
+        state.mutation {
+            val groupId = state.stockGroups.firstOrNull()?.id
+                ?: state.createStockGroup(L10n.ipoDefaultGroup).id
+            state.createStock(it.sinaSymbol, it.name, groupId, 0.0, 0.0)
+        }
     }
 
     private fun toggleApplied(it: IpoInfo) {
-        if (!state.ipoAppliedCodes.remove(it.pureCode)) state.ipoAppliedCodes.add(it.pureCode)
+        state.mutation {
+            if (!state.ipoAppliedCodes.remove(it.pureCode)) state.ipoAppliedCodes.add(it.pureCode)
+        }
         calModel.fireTableDataChanged()
         recModel.fireTableDataChanged()
     }

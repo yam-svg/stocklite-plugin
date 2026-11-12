@@ -223,7 +223,7 @@ class CryptoPanel : JPanel(BorderLayout()),
         popup.add(JMenuItem(L10n.menuRename).also { it.addActionListener {
             val input = JOptionPane.showInputDialog(this@CryptoPanel, L10n.dlgAliasPrompt, c.alias.ifBlank { c.name })
             if (input != null) {  // null=取消；空串=恢复默认名称
-                c.alias = input.trim().takeIf { a -> a != c.name } ?: ""
+                state.setCryptoAlias(c.id, input.trim().takeIf { a -> a != c.name } ?: "")
                 loadRows()
             }
         }})
@@ -270,10 +270,10 @@ class CryptoPanel : JPanel(BorderLayout()),
      * cryptoDefaultsSeeded 置位后不再播种，用户删除的内置币不会复活。
      * 在注册数据监听之前调用，避免播种过程中的 notify 打到未完成的 UI。
      */
-    private fun seedDefaults() {
-        if (state.cryptoDefaultsSeeded) return
+    private fun seedDefaults() = state.mutation {
+        if (state.cryptoDefaultsSeeded) return@mutation
         state.cryptoDefaultsSeeded = true
-        if (state.cryptos.isNotEmpty() || state.cryptoGroups.isNotEmpty()) return
+        if (state.cryptos.isNotEmpty() || state.cryptoGroups.isNotEmpty()) return@mutation
         val group = state.createCryptoGroup(L10n.cryptoDefaultGroup)
         listOf("BTC", "ETH", "SOL", "BNB", "XRP", "DOGE").forEach { base ->
             state.createCrypto("${base}_USDT", "$base/USDT", group.id)
@@ -378,12 +378,20 @@ class CryptoPanel : JPanel(BorderLayout()),
         val targetIdx = modelRow + delta
         val items     = state.getCryptosForGroup(currentGroupId)
         if (targetIdx < 0 || targetIdx >= items.size) return
-        state.cryptos.sortedBy { it.sortOrder }.forEachIndexed { i, c -> c.sortOrder = i }
-        val fresh = state.getCryptosForGroup(currentGroupId)
-        val a = fresh[modelRow]; val b = fresh[targetIdx]
-        val tmp = a.sortOrder
-        state.cryptos.find { it.id == a.id }?.sortOrder = b.sortOrder
-        state.cryptos.find { it.id == b.id }?.sortOrder = tmp
+        val movingId = items[modelRow].id
+        val targetId = items[targetIdx].id
+        state.mutation {
+            state.cryptos.sortedBy { it.sortOrder }.forEachIndexed { i, c -> c.sortOrder = i }
+            val fresh = state.getCryptosForGroup(currentGroupId)
+            val movingIdx = fresh.indexOfFirst { it.id == movingId }
+            val targetPos = fresh.indexOfFirst { it.id == targetId }
+            if (movingIdx < 0 || targetPos < 0) return@mutation
+            val a = fresh[movingIdx]; val b = fresh[targetPos]
+            val tmp = a.sortOrder
+            state.cryptos.find { it.id == a.id }?.sortOrder = b.sortOrder
+            state.cryptos.find { it.id == b.id }?.sortOrder = tmp
+            state.notifyDataChanged()
+        }
         (table.rowSorter as? TableRowSorter<*>)?.sortKeys = emptyList()
         loadRows()
         val newRow = targetIdx.coerceIn(0, tableModel.rowCount - 1)
@@ -392,16 +400,26 @@ class CryptoPanel : JPanel(BorderLayout()),
     }
 
     private fun moveRowTo(fromModelRow: Int, toModelRow: Int) {
-        state.cryptos.sortedBy { it.sortOrder }.forEachIndexed { i, c -> c.sortOrder = i }
-        val groupItems = state.getCryptosForGroup(currentGroupId)
-        if (fromModelRow !in groupItems.indices || toModelRow !in groupItems.indices) return
-        val sortOrders = groupItems.map { g -> state.cryptos.find { it.id == g.id }!!.sortOrder }.sorted()
-        val mutable = groupItems.toMutableList()
-        mutable.add(toModelRow, mutable.removeAt(fromModelRow))
-        mutable.forEachIndexed { i, data -> state.cryptos.find { it.id == data.id }?.sortOrder = sortOrders[i] }
+        val items = state.getCryptosForGroup(currentGroupId)
+        if (fromModelRow !in items.indices || toModelRow !in items.indices) return
+        val fromId = items[fromModelRow].id
+        val toId   = items[toModelRow].id
+        state.mutation {
+            state.cryptos.sortedBy { it.sortOrder }.forEachIndexed { i, c -> c.sortOrder = i }
+            val groupItems = state.getCryptosForGroup(currentGroupId)
+            val fromIdx = groupItems.indexOfFirst { it.id == fromId }
+            val toIdx   = groupItems.indexOfFirst { it.id == toId }
+            if (fromIdx < 0 || toIdx < 0) return@mutation
+            val sortOrders = groupItems.map { g -> state.cryptos.find { it.id == g.id }!!.sortOrder }.sorted()
+            val mutable = groupItems.toMutableList()
+            mutable.add(toIdx, mutable.removeAt(fromIdx))
+            mutable.forEachIndexed { i, data -> state.cryptos.find { it.id == data.id }?.sortOrder = sortOrders[i] }
+            state.notifyDataChanged()
+        }
         loadRows()
-        table.setRowSelectionInterval(toModelRow, toModelRow)
-        table.scrollRectToVisible(table.getCellRect(toModelRow, 0, true))
+        val newRow = toModelRow.coerceIn(0, tableModel.rowCount - 1)
+        table.setRowSelectionInterval(newRow, newRow)
+        table.scrollRectToVisible(table.getCellRect(newRow, 0, true))
     }
 
     private fun groupIdList() = listOf(SystemGroups.ALL_CRYPTO_ID) + state.cryptoGroups.map { it.id }

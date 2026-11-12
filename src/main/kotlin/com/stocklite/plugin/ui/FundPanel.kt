@@ -141,14 +141,17 @@ class FundPanel : JPanel(BorderLayout()),
      */
     private fun seedDefaults() {
         if (state.fundsDefaultsSeeded) return
-        state.fundsDefaultsSeeded = true
-        if (state.funds.isNotEmpty() || state.fundGroups.isNotEmpty()) return
-        val group = state.createFundGroup(L10n.fundDefaultGroup)
-        state.createFund("161725", "招商中证白酒指数(LOF)A", group.id, 0.0, 0.0)
-        state.createFund("110011", "易方达优质精选混合",     group.id, 0.0, 0.0)
+        state.mutation {
+            if (state.fundsDefaultsSeeded) return@mutation
+            state.fundsDefaultsSeeded = true
+            if (state.funds.isNotEmpty() || state.fundGroups.isNotEmpty()) return@mutation
+            val group = state.createFundGroup(L10n.fundDefaultGroup)
+            state.createFund("161725", "招商中证白酒指数(LOF)A", group.id, 0.0, 0.0)
+            state.createFund("110011", "易方达优质精选混合",     group.id, 0.0, 0.0)
+        }
     }
 
-    override fun onColumnSettingsChanged() { rebuildVisibleCols(); loadRows() }
+    override fun onColumnSettingsChanged() { rebuildVisibleCols(); loadRows(); restoreColumnWidths() }
 
     override fun onDataChanged() { refreshGroups() }
 
@@ -407,35 +410,58 @@ class FundPanel : JPanel(BorderLayout()),
     }
 
     private fun moveRow(delta: Int) {
-        val viewRow   = table.selectedRow.takeIf { it >= 0 } ?: return
-        val modelRow  = table.convertRowIndexToModel(viewRow)
-        val targetIdx = modelRow + delta
-        val items     = state.getFundsForGroup(currentGroupId)
-        if (targetIdx < 0 || targetIdx >= items.size) return
-        state.funds.sortedBy { it.sortOrder }.forEachIndexed { i, f -> f.sortOrder = i }
-        val fresh = state.getFundsForGroup(currentGroupId)
-        val a = fresh[modelRow]; val b = fresh[targetIdx]
-        val tmp = a.sortOrder
-        state.funds.find { it.id == a.id }?.sortOrder = b.sortOrder
-        state.funds.find { it.id == b.id }?.sortOrder = tmp
+        val viewRow  = table.selectedRow.takeIf { it >= 0 } ?: return
+        val modelRow = table.convertRowIndexToModel(viewRow)
+        val items    = state.getFundsForGroup(currentGroupId)
+        if (modelRow !in items.indices) return
+        val movingId = items[modelRow].id
+        var newRow = modelRow
+
+        state.mutation {
+            state.funds.sortedBy { it.sortOrder }.forEachIndexed { i, f -> f.sortOrder = i }
+            val fresh = state.getFundsForGroup(currentGroupId)
+            val cur = fresh.indexOfFirst { it.id == movingId }
+            if (cur < 0) return@mutation
+            val target = cur + delta
+            if (target !in fresh.indices) return@mutation
+            val a = fresh[cur]; val b = fresh[target]
+            val tmp = a.sortOrder
+            state.funds.find { it.id == a.id }?.sortOrder = b.sortOrder
+            state.funds.find { it.id == b.id }?.sortOrder = tmp
+            newRow = target
+            state.notifyDataChanged()
+        }
+
         (table.rowSorter as? TableRowSorter<*>)?.sortKeys = emptyList()
         loadRows()
-        val newRow = targetIdx.coerceIn(0, tableModel.rowCount - 1)
-        table.setRowSelectionInterval(newRow, newRow)
-        table.scrollRectToVisible(table.getCellRect(newRow, 0, true))
+        val row = newRow.coerceIn(0, tableModel.rowCount - 1)
+        table.setRowSelectionInterval(row, row)
+        table.scrollRectToVisible(table.getCellRect(row, 0, true))
     }
 
     private fun moveRowTo(fromModelRow: Int, toModelRow: Int) {
-        state.funds.sortedBy { it.sortOrder }.forEachIndexed { i, f -> f.sortOrder = i }
-        val groupItems = state.getFundsForGroup(currentGroupId)
-        if (fromModelRow !in groupItems.indices || toModelRow !in groupItems.indices) return
-        val sortOrders = groupItems.map { g -> state.funds.find { it.id == g.id }!!.sortOrder }.sorted()
-        val mutable = groupItems.toMutableList()
-        mutable.add(toModelRow, mutable.removeAt(fromModelRow))
-        mutable.forEachIndexed { i, data -> state.funds.find { it.id == data.id }?.sortOrder = sortOrders[i] }
+        val items = state.getFundsForGroup(currentGroupId)
+        if (fromModelRow !in items.indices || toModelRow !in items.indices) return
+        val movingId = items[fromModelRow].id
+        val targetId = items[toModelRow].id
+
+        state.mutation {
+            state.funds.sortedBy { it.sortOrder }.forEachIndexed { i, f -> f.sortOrder = i }
+            val groupItems = state.getFundsForGroup(currentGroupId)
+            val from = groupItems.indexOfFirst { it.id == movingId }
+            val to   = groupItems.indexOfFirst { it.id == targetId }
+            if (from < 0 || to < 0) return@mutation
+            val sortOrders = groupItems.map { g -> state.funds.find { it.id == g.id }!!.sortOrder }.sorted()
+            val mutable = groupItems.toMutableList()
+            mutable.add(to, mutable.removeAt(from))
+            mutable.forEachIndexed { i, data -> state.funds.find { it.id == data.id }?.sortOrder = sortOrders[i] }
+            state.notifyDataChanged()
+        }
+
         loadRows()
-        table.setRowSelectionInterval(toModelRow, toModelRow)
-        table.scrollRectToVisible(table.getCellRect(toModelRow, 0, true))
+        val row = toModelRow.coerceIn(0, tableModel.rowCount - 1)
+        table.setRowSelectionInterval(row, row)
+        table.scrollRectToVisible(table.getCellRect(row, 0, true))
     }
 
     private fun groupIdList() = listOf(SystemGroups.ALL_FUND_ID, SystemGroups.HOLDING_FUND_ID) +

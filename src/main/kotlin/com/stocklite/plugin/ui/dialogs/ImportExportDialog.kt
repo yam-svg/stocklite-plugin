@@ -191,7 +191,15 @@ class ImportExportDialog : DialogWrapper(true) {
     private fun importFromJson(json: String) {
         val root  = JSONObject(json)
         val state = StockliteState.getInstance()
+        state.mutation { applyImport(root, state) }
+        state.notifyDataChanged()
+        state.notifyColumnSettingsChanged()
+        state.notifyLanguageChanged()
+        state.notifyRefreshIntervalChanged()
+        state.notifyFeatureToggleChanged()
+    }
 
+    private fun applyImport(root: JSONObject, state: StockliteState) {
         fun newUuid() = java.util.UUID.randomUUID().toString()
 
         // ── 股票分组 ──
@@ -362,10 +370,5 @@ class ImportExportDialog : DialogWrapper(true) {
                 state.fundVisibleColumns = (0 until arr.length()).map { arr.getString(it) }.toMutableList() as ArrayList
             }
         }
-
-        state.notifyColumnSettingsChanged()
-        state.notifyLanguageChanged()
-        state.notifyRefreshIntervalChanged()
-        state.notifyFeatureToggleChanged()
     }
 }

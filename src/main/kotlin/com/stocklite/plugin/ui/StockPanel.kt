@@ -262,15 +262,19 @@ class StockPanel : JPanel(BorderLayout()),
      */
     private fun seedDefaults() {
         if (state.stocksDefaultsSeeded) return
-        state.stocksDefaultsSeeded = true
-        if (state.stocks.isNotEmpty() || state.stockGroups.isNotEmpty()) return
-        val group = state.createStockGroup(L10n.stockDefaultGroup)
-        state.createStock("sh600519", "贵州茅台",  group.id, 0.0, 0.0)
-        state.createStock("sz300059", "东方财富",  group.id, 0.0, 0.0)
-        state.createStock("sh510300", "沪深300ETF", group.id, 0.0, 0.0)
+        // 播种标记与内置数据一起入库，避免其他窗口/进程首次打开时重复播种
+        state.mutation {
+            if (state.stocksDefaultsSeeded) return@mutation
+            state.stocksDefaultsSeeded = true
+            if (state.stocks.isNotEmpty() || state.stockGroups.isNotEmpty()) return@mutation
+            val group = state.createStockGroup(L10n.stockDefaultGroup)
+            state.createStock("sh600519", "贵州茅台",  group.id, 0.0, 0.0)
+            state.createStock("sz300059", "东方财富",  group.id, 0.0, 0.0)
+            state.createStock("sh510300", "沪深300ETF", group.id, 0.0, 0.0)
+        }
     }
 
-    override fun onColumnSettingsChanged() { rebuildVisibleCols(); loadRows() }
+    override fun onColumnSettingsChanged() { rebuildVisibleCols(); loadRows(); restoreColumnWidths() }
 
     override fun onDataChanged() { refreshGroups() }
 
@@ -728,7 +732,11 @@ class StockPanel : JPanel(BorderLayout()),
                 defaultGroupId  = defaultGid,
                 existingSymbols = state.stocks.map { it.symbol }.toSet()
             ) { items ->
-                items.forEach { state.createStock(it.symbol, it.name, it.groupId, it.cost, it.qty) }
+                // 整批合并为一次落盘，避免逐条写共享文件
+                state.mutation {
+                    items.forEach { state.createStock(it.symbol, it.name, it.groupId, it.cost, it.qty) }
+                    state.notifyDataChanged()
+                }
                 loadRows(); fetchQuotesAsync()
             }.show()
         }
@@ -764,35 +772,56 @@ class StockPanel : JPanel(BorderLayout()),
         val viewRow  = table.selectedRow.takeIf { it >= 0 } ?: return
         val modelRow = table.convertRowIndexToModel(viewRow)
         val items    = state.getStocksForGroup(currentGroupId)
-        val targetIdx = modelRow + delta
-        if (targetIdx < 0 || targetIdx >= items.size) return
+        if (modelRow !in items.indices) return
+        val movingId = items[modelRow].id
+        var newRow = modelRow
 
-        state.stocks.sortedBy { it.sortOrder }.forEachIndexed { i, s -> s.sortOrder = i }
-
-        val fresh = state.getStocksForGroup(currentGroupId)
-        val a = fresh[modelRow]; val b = fresh[targetIdx]
-        val tmp = a.sortOrder
-        state.stocks.find { it.id == a.id }?.sortOrder = b.sortOrder
-        state.stocks.find { it.id == b.id }?.sortOrder = tmp
+        // 事务内先合并其他窗口的更新，行位置可能变化，因此按 id 重新定位
+        state.mutation {
+            state.stocks.sortedBy { it.sortOrder }.forEachIndexed { i, s -> s.sortOrder = i }
+            val fresh = state.getStocksForGroup(currentGroupId)
+            val curIdx = fresh.indexOfFirst { it.id == movingId }
+            if (curIdx < 0) return@mutation
+            val targetIdx = curIdx + delta
+            if (targetIdx !in fresh.indices) return@mutation
+            val a = fresh[curIdx]; val b = fresh[targetIdx]
+            val tmp = a.sortOrder
+            state.stocks.find { it.id == a.id }?.sortOrder = b.sortOrder
+            state.stocks.find { it.id == b.id }?.sortOrder = tmp
+            newRow = targetIdx
+            state.notifyDataChanged()
+        }
 
         (table.rowSorter as? TableRowSorter<*>)?.sortKeys = emptyList()
         loadRows()
-        val newRow = targetIdx.coerceIn(0, tableModel.rowCount - 1)
-        table.setRowSelectionInterval(newRow, newRow)
-        table.scrollRectToVisible(table.getCellRect(newRow, 0, true))
+        val row = newRow.coerceIn(0, tableModel.rowCount - 1)
+        table.setRowSelectionInterval(row, row)
+        table.scrollRectToVisible(table.getCellRect(row, 0, true))
     }
 
     private fun moveRowTo(fromModelRow: Int, toModelRow: Int) {
-        state.stocks.sortedBy { it.sortOrder }.forEachIndexed { i, s -> s.sortOrder = i }
-        val groupItems = state.getStocksForGroup(currentGroupId)
-        if (fromModelRow !in groupItems.indices || toModelRow !in groupItems.indices) return
-        val sortOrders = groupItems.map { g -> state.stocks.find { it.id == g.id }!!.sortOrder }.sorted()
-        val mutable = groupItems.toMutableList()
-        mutable.add(toModelRow, mutable.removeAt(fromModelRow))
-        mutable.forEachIndexed { i, data -> state.stocks.find { it.id == data.id }?.sortOrder = sortOrders[i] }
+        val items = state.getStocksForGroup(currentGroupId)
+        if (fromModelRow !in items.indices || toModelRow !in items.indices) return
+        val movingId = items[fromModelRow].id
+        val targetId = items[toModelRow].id
+
+        state.mutation {
+            state.stocks.sortedBy { it.sortOrder }.forEachIndexed { i, s -> s.sortOrder = i }
+            val groupItems = state.getStocksForGroup(currentGroupId)
+            val from = groupItems.indexOfFirst { it.id == movingId }
+            val to   = groupItems.indexOfFirst { it.id == targetId }
+            if (from < 0 || to < 0) return@mutation
+            val sortOrders = groupItems.map { g -> state.stocks.find { it.id == g.id }!!.sortOrder }.sorted()
+            val mutable = groupItems.toMutableList()
+            mutable.add(to, mutable.removeAt(from))
+            mutable.forEachIndexed { i, data -> state.stocks.find { it.id == data.id }?.sortOrder = sortOrders[i] }
+            state.notifyDataChanged()
+        }
+
         loadRows()
-        table.setRowSelectionInterval(toModelRow, toModelRow)
-        table.scrollRectToVisible(table.getCellRect(toModelRow, 0, true))
+        val row = toModelRow.coerceIn(0, tableModel.rowCount - 1)
+        table.setRowSelectionInterval(row, row)
+        table.scrollRectToVisible(table.getCellRect(row, 0, true))
     }
 
     private fun groupIdList() = listOf(SystemGroups.ALL_STOCK_ID, SystemGroups.HOLDING_STOCK_ID) +

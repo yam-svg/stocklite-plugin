@@ -8,6 +8,7 @@ import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.state.FundData
 import com.stocklite.plugin.state.FundGroupData
 import com.stocklite.plugin.state.FundSearchResult
+import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.L10n
 import java.awt.*
 import java.awt.event.KeyAdapter
@@ -140,7 +141,7 @@ class AddFundDialog(
         val shares  = sharesField.text.toDoubleOrNull()  ?: 0.0
         val gid     = groups.getOrNull(groupCombo.selectedIndex)?.id ?: groupId
         // 别名直接写回持久化对象（编辑模式才有），不扩散 onSave 签名
-        existingFund?.alias = aliasField.text.trim()
+        existingFund?.let { StockliteState.getInstance().setFundAlias(it.id, aliasField.text.trim()) }
         onSave(code, name, gid, costNav, shares)
         super.doOKAction()
     }

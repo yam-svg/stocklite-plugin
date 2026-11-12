@@ -111,6 +111,8 @@
         <applicationService
                 serviceImplementation="com.stocklite.plugin.state.StockliteState"/>
         <applicationService
+                serviceImplementation="com.stocklite.plugin.state.StockliteDataStore"/>
+        <applicationService
                 serviceImplementation="com.stocklite.plugin.service.FundNavWatcherService"/>
         <applicationService
                 serviceImplementation="com.stocklite.plugin.service.StockAlertWatcherService"/>

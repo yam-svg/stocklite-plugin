@@ -345,7 +345,7 @@ class AddStockDialog(
             return
         }
         val gid    = groups.getOrNull(groupCombo.selectedIndex)?.id ?: groupId
-        existingStock?.alias = aliasField.text.trim()
+        existingStock?.let { StockliteState.getInstance().setStockAlias(it.id, aliasField.text.trim()) }
 
         if (isEditMode) {
             val s = existingStock!!

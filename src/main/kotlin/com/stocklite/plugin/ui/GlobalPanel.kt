@@ -241,8 +241,10 @@ class GlobalPanel : JPanel(BorderLayout()),
                 mutable.add(to, mutable.removeAt(from))
                 quotes = mutable
                 val state = StockliteState.getInstance()
-                state.globalIndexOrder.clear()
-                state.globalIndexOrder.addAll(quotes.map { it.symbol })
+                state.mutation {
+                    state.globalIndexOrder.clear()
+                    state.globalIndexOrder.addAll(quotes.map { it.symbol })
+                }
                 tableModel.fireTableDataChanged()
                 table.setRowSelectionInterval(to, to)
                 table.scrollRectToVisible(table.getCellRect(to, 0, true))
@@ -267,8 +269,10 @@ class GlobalPanel : JPanel(BorderLayout()),
             val input = JOptionPane.showInputDialog(this@GlobalPanel, L10n.dlgAliasPrompt, displayName(q))
             if (input != null) {  // null=取消；空串=恢复默认名称
                 val alias = input.trim().takeIf { a -> a.isNotEmpty() && a != q.name }
-                if (alias != null) state.globalIndexAliases[q.symbol] = alias
-                else state.globalIndexAliases.remove(q.symbol)
+                state.mutation {
+                    if (alias != null) state.globalIndexAliases[q.symbol] = alias
+                    else state.globalIndexAliases.remove(q.symbol)
+                }
                 tableModel.fireTableDataChanged()
             }
         }})

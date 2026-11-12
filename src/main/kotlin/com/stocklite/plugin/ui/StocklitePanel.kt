@@ -6,6 +6,7 @@ import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StealthChrome
 import com.stocklite.plugin.util.StealthName
 import java.awt.BorderLayout
+import java.awt.event.HierarchyEvent
 import javax.swing.JComponent
 import javax.swing.JPanel
 
@@ -74,6 +75,7 @@ class StocklitePanel : JPanel(BorderLayout()),
         optionalTabs.filter { it.enabled() }.forEach { tabs.addTab(it.label(), it.component) }
 
         tabs.addChangeListener {
+            state.syncExternalChanges()
             when (tabs.selectedComponent) {
                 stockPanel    -> stockPanel.fetchQuotesAsync()
                 fundPanel     -> fundPanel.fetchQuotesAsync()
@@ -83,6 +85,13 @@ class StocklitePanel : JPanel(BorderLayout()),
                 cryptoPanel   -> cryptoPanel.fetchQuotesAsync()
                 ipoPanel      -> ipoPanel.fetchAsync()
                 usMarketPanel -> usMarketPanel.fetchAsync()
+            }
+        }
+
+        // 切回工具窗口时立即拉取其他窗口的改动，不必等轮询周期
+        addHierarchyListener { e ->
+            if (e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && isShowing) {
+                state.syncExternalChanges()
             }
         }
 

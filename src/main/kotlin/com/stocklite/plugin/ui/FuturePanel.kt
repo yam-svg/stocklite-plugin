@@ -126,10 +126,10 @@ class FuturePanel : JPanel(BorderLayout()),
      * futuresDefaultsSeeded 置位后不再播种，用户删除的内置合约不会复活。
      * 在注册数据监听之前调用，避免播种过程中的 notify 打到未完成的 UI。
      */
-    private fun seedDefaults() {
-        if (state.futuresDefaultsSeeded) return
+    private fun seedDefaults() = state.mutation {
+        if (state.futuresDefaultsSeeded) return@mutation
         state.futuresDefaultsSeeded = true
-        if (state.futures.isNotEmpty() || state.futureGroups.isNotEmpty()) return
+        if (state.futures.isNotEmpty() || state.futureGroups.isNotEmpty()) return@mutation
         val group = state.createFutureGroup(L10n.futureDefaultGroup)
         state.createFuture("hf_NQ",  "纳斯达克100", group.id)
         state.createFuture("hf_OIL", "布伦特原油",  group.id)
@@ -216,7 +216,7 @@ class FuturePanel : JPanel(BorderLayout()),
         popup.add(JMenuItem(L10n.menuRename).also { it.addActionListener {
             val input = JOptionPane.showInputDialog(this@FuturePanel, L10n.dlgAliasPrompt, f.alias.ifBlank { f.name })
             if (input != null) {  // null=取消；空串=恢复默认名称
-                f.alias = input.trim().takeIf { a -> a != f.name } ?: ""
+                state.setFutureAlias(f.id, input.trim().takeIf { a -> a != f.name } ?: "")
                 loadRows()
             }
         }})
@@ -357,12 +357,20 @@ class FuturePanel : JPanel(BorderLayout()),
         val targetIdx = modelRow + delta
         val items     = state.getFuturesForGroup(currentGroupId)
         if (targetIdx < 0 || targetIdx >= items.size) return
-        state.futures.sortedBy { it.sortOrder }.forEachIndexed { i, f -> f.sortOrder = i }
-        val fresh = state.getFuturesForGroup(currentGroupId)
-        val a = fresh[modelRow]; val b = fresh[targetIdx]
-        val tmp = a.sortOrder
-        state.futures.find { it.id == a.id }?.sortOrder = b.sortOrder
-        state.futures.find { it.id == b.id }?.sortOrder = tmp
+        val movingId = items[modelRow].id
+        val targetId = items[targetIdx].id
+        state.mutation {
+            state.futures.sortedBy { it.sortOrder }.forEachIndexed { i, f -> f.sortOrder = i }
+            val fresh = state.getFuturesForGroup(currentGroupId)
+            val movingIdx = fresh.indexOfFirst { it.id == movingId }
+            val targetPos = fresh.indexOfFirst { it.id == targetId }
+            if (movingIdx < 0 || targetPos < 0) return@mutation
+            val a = fresh[movingIdx]; val b = fresh[targetPos]
+            val tmp = a.sortOrder
+            state.futures.find { it.id == a.id }?.sortOrder = b.sortOrder
+            state.futures.find { it.id == b.id }?.sortOrder = tmp
+            state.notifyDataChanged()
+        }
         (table.rowSorter as? TableRowSorter<*>)?.sortKeys = emptyList()
         loadRows()
         val newRow = targetIdx.coerceIn(0, tableModel.rowCount - 1)
@@ -371,16 +379,26 @@ class FuturePanel : JPanel(BorderLayout()),
     }
 
     private fun moveRowTo(fromModelRow: Int, toModelRow: Int) {
-        state.futures.sortedBy { it.sortOrder }.forEachIndexed { i, f -> f.sortOrder = i }
-        val groupItems = state.getFuturesForGroup(currentGroupId)
-        if (fromModelRow !in groupItems.indices || toModelRow !in groupItems.indices) return
-        val sortOrders = groupItems.map { g -> state.futures.find { it.id == g.id }!!.sortOrder }.sorted()
-        val mutable = groupItems.toMutableList()
-        mutable.add(toModelRow, mutable.removeAt(fromModelRow))
-        mutable.forEachIndexed { i, data -> state.futures.find { it.id == data.id }?.sortOrder = sortOrders[i] }
+        val items = state.getFuturesForGroup(currentGroupId)
+        if (fromModelRow !in items.indices || toModelRow !in items.indices) return
+        val fromId = items[fromModelRow].id
+        val toId   = items[toModelRow].id
+        state.mutation {
+            state.futures.sortedBy { it.sortOrder }.forEachIndexed { i, f -> f.sortOrder = i }
+            val groupItems = state.getFuturesForGroup(currentGroupId)
+            val fromIdx = groupItems.indexOfFirst { it.id == fromId }
+            val toIdx   = groupItems.indexOfFirst { it.id == toId }
+            if (fromIdx < 0 || toIdx < 0) return@mutation
+            val sortOrders = groupItems.map { g -> state.futures.find { it.id == g.id }!!.sortOrder }.sorted()
+            val mutable = groupItems.toMutableList()
+            mutable.add(toIdx, mutable.removeAt(fromIdx))
+            mutable.forEachIndexed { i, data -> state.futures.find { it.id == data.id }?.sortOrder = sortOrders[i] }
+            state.notifyDataChanged()
+        }
         loadRows()
-        table.setRowSelectionInterval(toModelRow, toModelRow)
-        table.scrollRectToVisible(table.getCellRect(toModelRow, 0, true))
+        val newRow = toModelRow.coerceIn(0, tableModel.rowCount - 1)
+        table.setRowSelectionInterval(newRow, newRow)
+        table.scrollRectToVisible(table.getCellRect(newRow, 0, true))
     }
 
     private fun groupIdList() = listOf(SystemGroups.ALL_FUTURE_ID) + state.futureGroups.map { it.id }

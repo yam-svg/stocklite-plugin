@@ -139,6 +139,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     override fun loadState(state: StockliteState) {
         XmlSerializerUtil.copyBean(state, this)
         hadPersistedConfig = true
+        // 共享文件优先于旧版 stocklite.xml；无共享文件时把当前数据迁移过去
+        ensureStorageAttached()
+        StockliteDataStore.getInstance().reloadFromShared(this)
     }
 
     // ── 列宽 CRUD ──
@@ -149,11 +152,13 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         val existing = columnWidths.find { it.key == key }
         if (existing != null) existing.width = width
         else columnWidths.add(ColumnWidthEntry().also { it.key = key; it.width = width })
+        // 拖动列宽会连续触发，不做同步事务，交给后台合并落盘
+        StockliteDataStore.getInstance().markDirty()
     }
 
     // ── 价格提醒 CRUD ──
 
-    fun createAlert(symbol: String, name: String, targetPrice: Double, alertType: String): PriceAlertData {
+    fun createAlert(symbol: String, name: String, targetPrice: Double, alertType: String): PriceAlertData = mutation {
         val a = PriceAlertData().apply {
             id = UUID.randomUUID().toString()
             this.symbol = symbol
@@ -163,10 +168,10 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             this.createdAt = System.currentTimeMillis()
         }
         priceAlerts.add(a)
-        return a
+        a
     }
 
-    fun deleteAlert(id: String) = priceAlerts.removeIf { it.id == id }
+    fun deleteAlert(id: String): Boolean = mutation { priceAlerts.removeIf { it.id == id } }
 
     fun getAlertsForSymbol(symbol: String) = priceAlerts.filter { it.symbol == symbol }
 
@@ -183,46 +188,133 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     @Transient private val columnListeners = mutableListOf<ColumnSettingsListener>()
     fun addColumnListener(l: ColumnSettingsListener) { columnListeners.add(l) }
     fun removeColumnListener(l: ColumnSettingsListener) { columnListeners.remove(l) }
-    fun notifyColumnSettingsChanged() = columnListeners.forEach { it.onColumnSettingsChanged() }
+    fun notifyColumnSettingsChanged() {
+        StockliteDataStore.getInstance().markDirty()
+        dispatch { columnListeners.forEach { it.onColumnSettingsChanged() } }
+    }
 
     // ── 隐秘模式变更通知（表格/图表/状态栏随之重绘） ──
     interface StealthListener { fun onStealthChanged() }
     @Transient private val stealthListeners = mutableListOf<StealthListener>()
     fun addStealthListener(l: StealthListener) { stealthListeners.add(l) }
     fun removeStealthListener(l: StealthListener) { stealthListeners.remove(l) }
-    fun notifyStealthChanged() = stealthListeners.forEach { it.onStealthChanged() }
+    fun notifyStealthChanged() {
+        StockliteDataStore.getInstance().markDirty()
+        dispatch { stealthListeners.forEach { it.onStealthChanged() } }
+    }
 
     // ── 语言变更通知 ──
     interface LanguageListener { fun onLanguageChanged() }
     @Transient private val languageListeners = mutableListOf<LanguageListener>()
     fun addLanguageListener(l: LanguageListener) { languageListeners.add(l) }
     fun removeLanguageListener(l: LanguageListener) { languageListeners.remove(l) }
-    fun notifyLanguageChanged() = languageListeners.forEach { it.onLanguageChanged() }
+    fun notifyLanguageChanged() {
+        StockliteDataStore.getInstance().markDirty()
+        dispatch { languageListeners.forEach { it.onLanguageChanged() } }
+    }
 
     // ── 刷新间隔变更通知 ──
     interface RefreshIntervalListener { fun onRefreshIntervalChanged() }
     @Transient private val refreshIntervalListeners = mutableListOf<RefreshIntervalListener>()
     fun addRefreshIntervalListener(l: RefreshIntervalListener) { refreshIntervalListeners.add(l) }
     fun removeRefreshIntervalListener(l: RefreshIntervalListener) { refreshIntervalListeners.remove(l) }
-    fun notifyRefreshIntervalChanged() = refreshIntervalListeners.forEach { it.onRefreshIntervalChanged() }
+    fun notifyRefreshIntervalChanged() {
+        StockliteDataStore.getInstance().markDirty()
+        dispatch { refreshIntervalListeners.forEach { it.onRefreshIntervalChanged() } }
+    }
 
     // ── 功能开关变更通知（美股板块 Tab 显隐） ──
     interface FeatureToggleListener { fun onFeatureToggleChanged() }
     @Transient private val featureToggleListeners = mutableListOf<FeatureToggleListener>()
     fun addFeatureToggleListener(l: FeatureToggleListener) { featureToggleListeners.add(l) }
     fun removeFeatureToggleListener(l: FeatureToggleListener) { featureToggleListeners.remove(l) }
-    fun notifyFeatureToggleChanged() = featureToggleListeners.forEach { it.onFeatureToggleChanged() }
+    fun notifyFeatureToggleChanged() {
+        StockliteDataStore.getInstance().markDirty()
+        dispatch { featureToggleListeners.forEach { it.onFeatureToggleChanged() } }
+    }
 
     // ── 数据变更通知（股票/基金/期货增删改，用于跨 IDE 窗口同步） ──
     interface DataChangeListener { fun onDataChanged() }
     @Transient private val dataChangeListeners = mutableListOf<DataChangeListener>()
     fun addDataChangeListener(l: DataChangeListener) { dataChangeListeners.add(l) }
     fun removeDataChangeListener(l: DataChangeListener) { dataChangeListeners.remove(l) }
-    fun notifyDataChanged() = dataChangeListeners.forEach { it.onDataChanged() }
+    fun notifyDataChanged() = dispatch { dataChangeListeners.forEach { it.onDataChanged() } }
+
+    // ── 跨进程持久化事务（见 StockliteDataStore）──
+
+    /** 事务嵌套深度：只有最外层负责加锁、同步其他进程与落盘 */
+    @Transient private val mutationDepth = ThreadLocal.withInitial { 0 }
+    // 每线程独立收集：后台行情线程的写入与 EDT 上的操作可能同时处于事务中
+    @Transient private val pendingNotifications = ThreadLocal<MutableList<() -> Unit>?>()
+    @Volatile @Transient private var storageAttached = false
+
+    /**
+     * 所有改动持久化数据的入口都必须经过这里：文件锁内先合并其他窗口的最新内容，
+     * 再执行修改并立即写回，最后统一广播 UI 通知。
+     */
+    fun <T> mutation(block: () -> T): T {
+        if (mutationDepth.get() > 0) return block()
+        mutationDepth.set(1)
+        var remoteApplied = false
+        try {
+            val (result, remote) = StockliteDataStore.getInstance().transaction(this, block)
+            remoteApplied = remote
+            return result
+        } finally {
+            mutationDepth.set(0)
+            drainPendingNotifications()
+            if (remoteApplied) onEdt { notifyAllChanged() }
+        }
+    }
+
+    /** 供后台轮询 / 窗口重新激活时拉取其他进程的更新；无变化时不写盘。 */
+    fun syncExternalChanges() { mutation { } }
+
+    /** 事务执行期间到达的通知延迟到落盘后再派发，避免 UI 刷新占用跨进程文件锁。 */
+    private fun dispatch(notification: () -> Unit) {
+        if (mutationDepth.get() > 0) {
+            val list = pendingNotifications.get()
+                ?: ArrayList<() -> Unit>().also { pendingNotifications.set(it) }
+            list.add(notification)
+        } else {
+            notification()
+        }
+    }
+
+    private fun drainPendingNotifications() {
+        val pending = pendingNotifications.get() ?: return
+        pendingNotifications.set(null)
+        onEdt { pending.forEach { runCatching { it() } } }
+    }
+
+    /** 后台行情线程也会发起写入，UI 回调必须切回 EDT。 */
+    private fun onEdt(block: () -> Unit) {
+        val app = ApplicationManager.getApplication()
+        if (app.isDispatchThread) block() else app.invokeLater { block() }
+    }
+
+    private fun ensureStorageAttached() {
+        if (storageAttached) return
+        synchronized(this) {
+            if (storageAttached) return
+            storageAttached = true
+            StockliteDataStore.getInstance().attach(this)
+        }
+    }
+
+    /** 其他进程改动了状态后，把全部变更类型广播给已注册的面板。 */
+    internal fun notifyAllChanged() {
+        notifyColumnSettingsChanged()
+        notifyLanguageChanged()
+        notifyRefreshIntervalChanged()
+        notifyFeatureToggleChanged()
+        notifyStealthChanged()
+        notifyDataChanged()
+    }
 
     // ── 股票分组 CRUD ──
 
-    fun createStockGroup(name: String): StockGroupData {
+    fun createStockGroup(name: String): StockGroupData = mutation {
         val g = StockGroupData().apply {
             id = UUID.randomUUID().toString()
             this.name = name
@@ -230,24 +322,27 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         }
         stockGroups.add(g)
         notifyDataChanged()
-        return g
+        g
     }
 
-    fun updateStockGroup(id: String, name: String) {
+    fun updateStockGroup(id: String, name: String) = mutation {
         stockGroups.find { it.id == id }?.name = name
         notifyDataChanged()
     }
 
-    fun deleteStockGroup(id: String) {
+    fun deleteStockGroup(id: String) = mutation {
         stockGroups.removeIf { it.id == id }
-        val fallback = stockGroups.firstOrNull()?.id ?: return
-        stocks.filter { it.groupId == id }.forEach { it.groupId = fallback }
+        stockGroups.firstOrNull()?.id?.let { fallback ->
+            stocks.filter { it.groupId == id }.forEach { it.groupId = fallback }
+        }
         notifyDataChanged()
     }
 
     // ── 股票 CRUD ──
 
-    fun createStock(symbol: String, name: String, groupId: String, costPrice: Double, quantity: Double): StockData {
+    fun createStock(symbol: String, name: String, groupId: String, costPrice: Double, quantity: Double): StockData = mutation {
+        // 同一代码不允许重复添加，直接返回已有项，避免重复行与重复初始建仓记录
+        stocks.find { it.symbol.equals(symbol, ignoreCase = true) }?.let { return@mutation it }
         val now = System.currentTimeMillis()
         val s = StockData().apply {
             id = UUID.randomUUID().toString()
@@ -269,10 +364,10 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             addTradeRecord(s.id, symbol, name, "BUY", costPrice, quantity, now, "初始建仓")
         }
         notifyDataChanged()
-        return s
+        s
     }
 
-    fun updateStock(id: String, costPrice: Double, quantity: Double, groupId: String) {
+    fun updateStock(id: String, costPrice: Double, quantity: Double, groupId: String) = mutation {
         val now = System.currentTimeMillis()
         val shZone = java.time.ZoneId.of("Asia/Shanghai")
         val today = java.time.LocalDate.now(shZone)
@@ -304,13 +399,18 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         notifyDataChanged()
     }
 
-    fun deleteStocks(ids: Collection<String>) {
-        if (ids.isEmpty()) return
+    fun deleteStocks(ids: Collection<String>) = mutation {
+        if (ids.isEmpty()) return@mutation
         val idSet = ids.toHashSet()
         if (stocks.removeIf { it.id in idSet }) notifyDataChanged()
     }
 
     fun deleteStock(id: String) = deleteStocks(listOf(id))
+
+    fun setStockAlias(id: String, alias: String) = mutation {
+        stocks.find { it.id == id }?.alias = alias
+        notifyDataChanged()
+    }
 
     fun getStocksForGroup(groupId: String): List<StockData> = when (groupId) {
         SystemGroups.ALL_STOCK_ID -> stocks.sortedBy { it.sortOrder }
@@ -320,7 +420,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     // ── 基金分组 CRUD ──
 
-    fun createFundGroup(name: String): FundGroupData {
+    fun createFundGroup(name: String): FundGroupData = mutation {
         val g = FundGroupData().apply {
             id = UUID.randomUUID().toString()
             this.name = name
@@ -328,24 +428,25 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         }
         fundGroups.add(g)
         notifyDataChanged()
-        return g
+        g
     }
 
-    fun updateFundGroup(id: String, name: String) {
+    fun updateFundGroup(id: String, name: String) = mutation {
         fundGroups.find { it.id == id }?.name = name
         notifyDataChanged()
     }
 
-    fun deleteFundGroup(id: String) {
+    fun deleteFundGroup(id: String) = mutation {
         fundGroups.removeIf { it.id == id }
-        val fallback = fundGroups.firstOrNull()?.id ?: return
-        funds.filter { it.groupId == id }.forEach { it.groupId = fallback }
+        fundGroups.firstOrNull()?.id?.let { fallback ->
+            funds.filter { it.groupId == id }.forEach { it.groupId = fallback }
+        }
         notifyDataChanged()
     }
 
     // ── 基金 CRUD ──
 
-    fun createFund(code: String, name: String, groupId: String, costNav: Double, shares: Double): FundData {
+    fun createFund(code: String, name: String, groupId: String, costNav: Double, shares: Double): FundData = mutation {
         val f = FundData().apply {
             id = UUID.randomUUID().toString()
             this.code = code
@@ -358,10 +459,10 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         }
         funds.add(f)
         notifyDataChanged()
-        return f
+        f
     }
 
-    fun updateFund(id: String, costNav: Double, shares: Double, groupId: String) {
+    fun updateFund(id: String, costNav: Double, shares: Double, groupId: String) = mutation {
         funds.find { it.id == id }?.apply {
             this.costNav = costNav
             this.shares = shares
@@ -370,8 +471,13 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         notifyDataChanged()
     }
 
-    fun deleteFund(id: String) {
+    fun deleteFund(id: String) = mutation {
         funds.removeIf { it.id == id }
+        notifyDataChanged()
+    }
+
+    fun setFundAlias(id: String, alias: String) = mutation {
+        funds.find { it.id == id }?.alias = alias
         notifyDataChanged()
     }
 
@@ -383,7 +489,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     // ── 期货分组 CRUD ──
 
-    fun createFutureGroup(name: String): FutureGroupData {
+    fun createFutureGroup(name: String): FutureGroupData = mutation {
         val g = FutureGroupData().apply {
             id = UUID.randomUUID().toString()
             this.name = name
@@ -391,24 +497,25 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         }
         futureGroups.add(g)
         notifyDataChanged()
-        return g
+        g
     }
 
-    fun updateFutureGroup(id: String, name: String) {
+    fun updateFutureGroup(id: String, name: String) = mutation {
         futureGroups.find { it.id == id }?.name = name
         notifyDataChanged()
     }
 
-    fun deleteFutureGroup(id: String) {
+    fun deleteFutureGroup(id: String) = mutation {
         futureGroups.removeIf { it.id == id }
-        val fallback = futureGroups.firstOrNull()?.id ?: return
-        futures.filter { it.groupId == id }.forEach { it.groupId = fallback }
+        futureGroups.firstOrNull()?.id?.let { fallback ->
+            futures.filter { it.groupId == id }.forEach { it.groupId = fallback }
+        }
         notifyDataChanged()
     }
 
     // ── 期货 CRUD ──
 
-    fun createFuture(symbol: String, name: String, groupId: String): FutureData {
+    fun createFuture(symbol: String, name: String, groupId: String): FutureData = mutation {
         val f = FutureData().apply {
             id = UUID.randomUUID().toString()
             this.symbol = symbol
@@ -419,16 +526,21 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         }
         futures.add(f)
         notifyDataChanged()
-        return f
+        f
     }
 
-    fun updateFuture(id: String, groupId: String) {
+    fun updateFuture(id: String, groupId: String) = mutation {
         futures.find { it.id == id }?.groupId = groupId
         notifyDataChanged()
     }
 
-    fun deleteFuture(id: String) {
+    fun deleteFuture(id: String) = mutation {
         futures.removeIf { it.id == id }
+        notifyDataChanged()
+    }
+
+    fun setFutureAlias(id: String, alias: String) = mutation {
+        futures.find { it.id == id }?.alias = alias
         notifyDataChanged()
     }
 
@@ -439,7 +551,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     // ── 加密分组 CRUD ──
 
-    fun createCryptoGroup(name: String): CryptoGroupData {
+    fun createCryptoGroup(name: String): CryptoGroupData = mutation {
         val g = CryptoGroupData().apply {
             id = UUID.randomUUID().toString()
             this.name = name
@@ -447,24 +559,25 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         }
         cryptoGroups.add(g)
         notifyDataChanged()
-        return g
+        g
     }
 
-    fun updateCryptoGroup(id: String, name: String) {
+    fun updateCryptoGroup(id: String, name: String) = mutation {
         cryptoGroups.find { it.id == id }?.name = name
         notifyDataChanged()
     }
 
-    fun deleteCryptoGroup(id: String) {
+    fun deleteCryptoGroup(id: String) = mutation {
         cryptoGroups.removeIf { it.id == id }
-        val fallback = cryptoGroups.firstOrNull()?.id ?: return
-        cryptos.filter { it.groupId == id }.forEach { it.groupId = fallback }
+        cryptoGroups.firstOrNull()?.id?.let { fallback ->
+            cryptos.filter { it.groupId == id }.forEach { it.groupId = fallback }
+        }
         notifyDataChanged()
     }
 
     // ── 加密 CRUD ──
 
-    fun createCrypto(symbol: String, name: String, groupId: String): CryptoData {
+    fun createCrypto(symbol: String, name: String, groupId: String): CryptoData = mutation {
         val c = CryptoData().apply {
             id = UUID.randomUUID().toString()
             this.symbol = symbol
@@ -475,16 +588,21 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         }
         cryptos.add(c)
         notifyDataChanged()
-        return c
+        c
     }
 
-    fun updateCrypto(id: String, groupId: String) {
+    fun updateCrypto(id: String, groupId: String) = mutation {
         cryptos.find { it.id == id }?.groupId = groupId
         notifyDataChanged()
     }
 
-    fun deleteCrypto(id: String) {
+    fun deleteCrypto(id: String) = mutation {
         cryptos.removeIf { it.id == id }
+        notifyDataChanged()
+    }
+
+    fun setCryptoAlias(id: String, alias: String) = mutation {
+        cryptos.find { it.id == id }?.alias = alias
         notifyDataChanged()
     }
 
@@ -505,7 +623,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         stockId: String, symbol: String, stockName: String,
         tradeType: String, price: Double, quantity: Double,
         tradeAt: Long, note: String = ""
-    ): TradeRecordData {
+    ): TradeRecordData = mutation {
         val record = addTradeRecord(stockId, symbol, stockName, tradeType, price, quantity, tradeAt, note)
         val now = System.currentTimeMillis()
         val shZone = java.time.ZoneId.of("Asia/Shanghai")
@@ -541,14 +659,14 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             this.updatedAt = now
         }
         notifyDataChanged()
-        return record
+        record
     }
 
     fun addTradeRecord(
         stockId: String, symbol: String, stockName: String,
         tradeType: String, price: Double, quantity: Double,
         tradeAt: Long, note: String = ""
-    ): TradeRecordData {
+    ): TradeRecordData = mutation {
         val now = System.currentTimeMillis()
         val r = TradeRecordData().apply {
             id = UUID.randomUUID().toString()
@@ -563,7 +681,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             this.createdAt = now
         }
         tradeRecords.add(r)
-        return r
+        r
     }
 
     /**
@@ -571,8 +689,8 @@ class StockliteState : PersistentStateComponent<StockliteState> {
      * 删除后按 tradeAt 升序重放所有 BUY/SELL/ADJUST 记录，
      * 确保 StockData 与历史记录始终一致。
      */
-    fun deleteTradeRecord(id: String) {
-        val rec = tradeRecords.find { it.id == id } ?: return
+    fun deleteTradeRecord(id: String) = mutation {
+        val rec = tradeRecords.find { it.id == id } ?: return@mutation
         tradeRecords.removeIf { it.id == id }
         recalcStockFromRecords(rec.stockId)
         notifyDataChanged()
@@ -626,6 +744,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         }
 
         fun getInstance(): StockliteState =
-            ApplicationManager.getApplication().getService(StockliteState::class.java)
+            ApplicationManager.getApplication().getService(StockliteState::class.java).also {
+                // 平台在没有 xml 的新装环境下不会回调 loadState，首次访问时兜底接入共享存储
+                it.ensureStorageAttached()
+            }
     }
 }
