@@ -5,6 +5,7 @@ import com.stocklite.plugin.service.ChartDataService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.CefChartBrowser
 import com.stocklite.plugin.ui.common.Fmt
+import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StealthName
 import com.stocklite.plugin.util.TradeMarkerUtil
@@ -288,8 +289,18 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
     private fun pctHexColor(pct: Double, scheme: String) = when {
         scheme == "NONE" || StealthName.active() -> "#888888"   // 隐秘模式抹平头部涨跌色
-        pct >= 0 -> when (scheme) { "RED_DOWN" -> "#26a69a"; "BLACK_UP" -> "#e6e6e6"; else -> "#ef5350" }
-        else     -> when (scheme) { "RED_DOWN" -> "#ef5350"; "BLACK_UP" -> "#9c9c9c"; else -> "#26a69a" }
+        pct >= 0 -> when (scheme) {
+            "RED_DOWN" -> "#26a69a"
+            "BLACK_UP" -> "#e6e6e6"
+            "CUSTOM"   -> QuoteRenderer.customUpHex()
+            else       -> "#ef5350"
+        }
+        else -> when (scheme) {
+            "RED_DOWN" -> "#ef5350"
+            "BLACK_UP" -> "#9c9c9c"
+            "CUSTOM"   -> QuoteRenderer.customDownHex()
+            else       -> "#26a69a"
+        }
     }
 
     private fun loadingHtml() = minPage("<div>${L10n.chartLoading}</div>", "#cdd6f4")
@@ -323,6 +334,12 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                               "#9c9c9c","rgba(156,156,156,.05)","rgba(156,156,156,.30)")
             "NONE"     -> Pal("#4e9af1","rgba(78,154,241,.30)","rgba(78,154,241,.05)",
                               "#4e9af1","rgba(78,154,241,.05)","rgba(78,154,241,.30)")
+            "CUSTOM"   -> {
+                val u = QuoteRenderer.customUpHex()
+                val d = QuoteRenderer.customDownHex()
+                Pal(u, QuoteRenderer.rgba(u, 0.30), QuoteRenderer.rgba(u, 0.05),
+                    d, QuoteRenderer.rgba(d, 0.05), QuoteRenderer.rgba(d, 0.30))
+            }
             else       -> Pal("#ef5350","rgba(239,83,80,.30)","rgba(239,83,80,.05)",
                               "#26a69a","rgba(38,166,154,.05)","rgba(38,166,154,.30)")
         }

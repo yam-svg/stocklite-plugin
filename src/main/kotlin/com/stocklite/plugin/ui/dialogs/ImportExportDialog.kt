@@ -156,6 +156,8 @@ class ImportExportDialog : DialogWrapper(true) {
         // ── 设置（不含 API Key 等敏感字段）──
         root.put("settings", JSONObject().apply {
             put("colorScheme",            state.colorScheme)
+            put("customUpColor",          state.customUpColor)
+            put("customDownColor",        state.customDownColor)
             put("language",               state.language)
             put("refreshIntervalStock",   state.refreshIntervalStock)
             put("refreshIntervalFund",    state.refreshIntervalFund)
@@ -334,6 +336,8 @@ class ImportExportDialog : DialogWrapper(true) {
         // ── 设置 ──
         root.optJSONObject("settings")?.let { s ->
             if (s.has("colorScheme"))              state.colorScheme              = s.getString("colorScheme")
+            if (s.has("customUpColor"))            state.customUpColor            = s.getString("customUpColor")
+            if (s.has("customDownColor"))          state.customDownColor          = s.getString("customDownColor")
             if (s.has("language"))                 state.language                 = s.getString("language")
             if (s.has("refreshIntervalStock"))     state.refreshIntervalStock     = s.getInt("refreshIntervalStock")
             if (s.has("refreshIntervalFund"))      state.refreshIntervalFund      = s.getInt("refreshIntervalFund")

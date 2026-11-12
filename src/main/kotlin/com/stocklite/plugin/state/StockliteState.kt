@@ -30,8 +30,12 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     // ── 列宽记忆 ──
     var columnWidths: MutableList<ColumnWidthEntry> = ArrayList()
 
-    // ── 涨跌幅颜色方案 ──
+    // ── 涨跌幅颜色方案（RED_UP / RED_DOWN / BLACK_UP / NONE / CUSTOM）──
     var colorScheme: String = "RED_UP"
+
+    // ── 自定义配色：一对涨/跌色，浅色与深色主题共用 ──
+    var customUpColor: String = CUSTOM_UP_DEFAULT
+    var customDownColor: String = CUSTOM_DOWN_DEFAULT
 
     // ── 隐秘模式（OFF=关闭 / FULL=名称全拼 / ABBR=拼音首字母；开启时涨跌配色抹平，见 StealthName）──
     var stealthMode: String = "OFF"
@@ -602,6 +606,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         tradeRecords.filter { it.stockId == stockId }.sortedByDescending { it.tradeAt }
 
     companion object {
+        const val CUSTOM_UP_DEFAULT   = "#E53935"
+        const val CUSTOM_DOWN_DEFAULT = "#2E9D4F"
+
         /**
          * 将均价 round 到与价格显示一致的精度（与 Fmt.price() 相同规则）：
          * - 差值 < 5e-4 时认为 2 位精度足够 → round 到 2 位

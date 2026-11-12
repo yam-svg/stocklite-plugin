@@ -23,21 +23,53 @@ open class QuoteRenderer(private val colType: QuoteColumnType = QuoteColumnType.
         val MONO_DOWN = JBColor(Color(0x6E6E6E), Color(0x9C9C9C))
 
         /** 根据当前颜色设置返回"正值"颜色；隐秘模式下强制不着色（抹平涨跌色，同 mns 做法） */
-        fun positiveColor(scheme: String) = when {
+        fun positiveColor(scheme: String): Color? = when {
             com.stocklite.plugin.util.StealthName.active() -> null
             scheme == "RED_UP"   -> RED
             scheme == "RED_DOWN" -> GREEN
             scheme == "BLACK_UP" -> MONO_UP
+            scheme == "CUSTOM"   -> customUpColor()
             else       -> null   // NONE：不着色
         }
 
         /** 根据当前颜色设置返回"负值"颜色；隐秘模式下强制不着色 */
-        fun negativeColor(scheme: String) = when {
+        fun negativeColor(scheme: String): Color? = when {
             com.stocklite.plugin.util.StealthName.active() -> null
             scheme == "RED_UP"   -> GREEN
             scheme == "RED_DOWN" -> RED
             scheme == "BLACK_UP" -> MONO_DOWN
+            scheme == "CUSTOM"   -> customDownColor()
             else       -> null   // NONE：不着色
+        }
+
+        // ── 自定义配色：一对涨/跌色，浅色与深色主题共用；图表统一取其 hex ──
+        fun customUpColor(): Color = customColor(up = true)
+        fun customDownColor(): Color = customColor(up = false)
+        fun customUpHex(): String = hex(customUpColor())
+        fun customDownHex(): String = hex(customDownColor())
+
+        private fun customColor(up: Boolean): Color {
+            val st = StockliteState.getInstance()
+            return parseHex(
+                if (up) st.customUpColor else st.customDownColor,
+                if (up) Color(0xE53935) else Color(0x2E9D4F)
+            )
+        }
+
+        fun hex(color: Color): String =
+            String.format(java.util.Locale.ROOT, "#%02X%02X%02X", color.red, color.green, color.blue)
+
+        /** 图表的半透明填充色：#RRGGBB → rgba(r,g,b,a) */
+        fun rgba(hex: String, alpha: Double): String {
+            val c = parseHex(hex, Color.BLACK)
+            return String.format(java.util.Locale.ROOT, "rgba(%d,%d,%d,%.2f)", c.red, c.green, c.blue, alpha)
+        }
+
+        /** 解析 #RRGGBB（也接受不带 #），非法值回退到 fallback，避免导入脏数据导致渲染异常 */
+        fun parseHex(raw: String, fallback: Color): Color {
+            val s = raw.trim().removePrefix("#")
+            if (s.length != 6) return fallback
+            return try { Color(Integer.parseInt(s, 16)) } catch (_: Exception) { fallback }
         }
     }
 

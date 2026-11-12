@@ -308,6 +308,13 @@ object L10n {
     val settingsBlackUp     get() = s("黑涨灰跌（单色）",     "Black=Up / Gray=Down (mono)")
     val settingsBlackUpTip  get() = s("单色方案：浅色主题黑涨灰跌，深色主题自动反白保证可见",
                                       "Mono scheme: black up on light themes, auto-inverted on dark themes")
+    val settingsColorCustom get() = s("自定义配色",          "Custom colors")
+    val settingsColorCustomTip get() = s("自定义涨跌色，浅色与深色主题共用，请选择两边都能看清的颜色",
+                                         "Custom up/down colors shared by light and dark themes; pick colors visible on both")
+    val settingsCustomUp    get() = s("上涨:",               "Up:")
+    val settingsCustomDown  get() = s("下跌:",               "Down:")
+    val settingsColorPreview get() = s("方案预览:",           "Preview:")
+    val btnResetDefault     get() = s("恢复默认",            "Reset")
     val settingsNoColor     get() = s("无颜色",              "No color")
     val settingsRefreshIntervals get() = s("刷新间隔",       "Refresh Intervals")
     val settingsStockInterval    get() = s("股票（秒）:",     "Stocks (sec):")

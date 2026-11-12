@@ -7,9 +7,11 @@ import com.intellij.ui.table.JBTable
 import com.stocklite.plugin.service.FeedbackService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.PortfolioStatusWidget
+import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.ui.dialogs.ImportExportDialog
 import com.stocklite.plugin.util.HttpUtil
 import com.stocklite.plugin.util.L10n
+import java.awt.Color
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
@@ -35,9 +37,33 @@ class StockliteConfigurable : Configurable {
         "RED_UP"   to JRadioButton(L10n.settingsRedUp),
         "RED_DOWN" to JRadioButton(L10n.settingsRedDown),
         "BLACK_UP" to JRadioButton(L10n.settingsBlackUp).apply { toolTipText = L10n.settingsBlackUpTip },
+        "CUSTOM"   to JRadioButton(L10n.settingsColorCustom).apply { toolTipText = L10n.settingsColorCustomTip },
         "NONE"     to JRadioButton(L10n.settingsNoColor)
     )
     private val colorGroup = ButtonGroup().also { g -> colorRadios.values.forEach { g.add(it) } }
+
+    // 自定义配色（一对涨/跌色，浅色与深色主题共用；点色块自动选中"自定义"）
+    private val customUpButton = JButton().apply {
+        preferredSize = java.awt.Dimension(96, 24)
+        iconTextGap = 6
+        addActionListener { pickCustomColor(up = true) }
+    }
+    private val customDownButton = JButton().apply {
+        preferredSize = java.awt.Dimension(96, 24)
+        iconTextGap = 6
+        addActionListener { pickCustomColor(up = false) }
+    }
+    private val customPreview  = JLabel()
+    private val resetCustomBtn = JButton(L10n.btnResetDefault).apply {
+        addActionListener { resetCustomColors() }
+    }
+    private var pendingCustomUp  : Color = QuoteRenderer.parseHex(StockliteState.CUSTOM_UP_DEFAULT, Color(0xE53935))
+    private var pendingCustomDown: Color = QuoteRenderer.parseHex(StockliteState.CUSTOM_DOWN_DEFAULT, Color(0x2E9D4F))
+
+    init {
+        // 切换配色方案时同步预览，并启用/禁用自定义取色控件
+        colorRadios.values.forEach { rb -> rb.addItemListener { updateCustomColorUI() } }
+    }
 
     // 隐秘模式（防偷窥）：关闭 / 全拼 / 拼音首字母
     private val stealthRadios = linkedMapOf(
@@ -253,7 +279,27 @@ class StockliteConfigurable : Configurable {
 
         // ── 颜色方案 ──
         sep(L10n.settingsColorScheme, row); row += 2
-        colorRadios.values.forEach { rb -> gbc.gridy = row++; panel.add(rb, gbc) }
+        colorRadios.values.forEach { rb ->
+            gbc.gridy = row++; gbc.insets = Insets(2, 8, 2, 8)
+            panel.add(rb, gbc)
+            if (rb === colorRadios["CUSTOM"]) {
+                // 自定义配色的取色控件：仅选中"自定义"时可用
+                gbc.gridy = row++; gbc.insets = Insets(2, 44, 2, 8)
+                panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+                    add(JLabel(L10n.settingsCustomUp)); add(customUpButton)
+                    add(Box.createHorizontalStrut(14))
+                    add(JLabel(L10n.settingsCustomDown)); add(customDownButton)
+                    add(Box.createHorizontalStrut(14))
+                    add(resetCustomBtn)
+                }, gbc)
+            }
+        }
+        // 方案预览：颜色随当前选中的方案（含自定义）变化
+        gbc.gridy = row++; gbc.insets = Insets(2, 24, 2, 8)
+        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsColorPreview)); add(customPreview)
+        }, gbc)
+        gbc.insets = Insets(2, 8, 2, 8)  // 恢复后续区块的默认缩进
 
         // ── 刷新间隔 ──
         sep(L10n.settingsRefreshIntervals, row); row += 2
@@ -456,6 +502,70 @@ class StockliteConfigurable : Configurable {
         return JBScrollPane(panel).apply { border = null }
     }
 
+    /** 打开系统取色器；选完自动勾选"自定义"并即时刷新色块/预览 */
+    private fun pickCustomColor(up: Boolean) {
+        val chosen = javax.swing.JColorChooser.showDialog(
+            if (up) customUpButton else customDownButton,
+            if (up) L10n.settingsCustomUp else L10n.settingsCustomDown,
+            if (up) pendingCustomUp else pendingCustomDown
+        ) ?: return
+        if (up) pendingCustomUp = chosen else pendingCustomDown = chosen
+        updateCustomColorUI()
+    }
+
+    private fun resetCustomColors() {
+        pendingCustomUp   = QuoteRenderer.parseHex(StockliteState.CUSTOM_UP_DEFAULT, Color(0xE53935))
+        pendingCustomDown = QuoteRenderer.parseHex(StockliteState.CUSTOM_DOWN_DEFAULT, Color(0x2E9D4F))
+        updateCustomColorUI()
+    }
+
+    private fun updateCustomColorUI() {
+        val scheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
+        val customActive = scheme == "CUSTOM"
+        // 只有选中"自定义"时才开放取色交互
+        customUpButton.isEnabled = customActive
+        customDownButton.isEnabled = customActive
+        resetCustomBtn.isEnabled = customActive
+
+        fun style(btn: JButton, c: Color) {
+            btn.background = c
+            btn.text = colorToHex(c)
+            // 色块图标保证在 IntelliJ 主题下也可见（部分 LAF 会覆盖按钮背景色）
+            btn.icon = object : javax.swing.Icon {
+                override fun getIconWidth() = 16
+                override fun getIconHeight() = 16
+                override fun paintIcon(comp: java.awt.Component?, g: java.awt.Graphics, x: Int, y: Int) {
+                    g.color = c
+                    g.fillRect(x, y, 16, 16)
+                    g.color = Color.GRAY
+                    g.drawRect(x, y, 15, 15)
+                }
+            }
+            // 按亮度切换文字黑白，任何底色下 hex 都清晰可读
+            val lum = 0.299 * c.red + 0.587 * c.green + 0.114 * c.blue
+            btn.foreground = if (lum > 140) Color.BLACK else Color.WHITE
+            btn.isOpaque = true
+            btn.isContentAreaFilled = true
+        }
+        style(customUpButton, pendingCustomUp)
+        style(customDownButton, pendingCustomDown)
+
+        // 预览跟随当前方案：预置方案用其真实配色，无颜色时用默认文字色
+        val neutral = customPreview.foreground ?: Color.GRAY
+        val (up, down) = when (scheme) {
+            "RED_UP"   -> QuoteRenderer.RED to QuoteRenderer.GREEN
+            "RED_DOWN" -> QuoteRenderer.GREEN to QuoteRenderer.RED
+            "BLACK_UP" -> QuoteRenderer.MONO_UP to QuoteRenderer.MONO_DOWN
+            "CUSTOM"   -> pendingCustomUp to pendingCustomDown
+            else       -> neutral to neutral
+        }
+        customPreview.text = "<html><span style='color:${QuoteRenderer.hex(up)}'><b>▲ +1.23%</b></span>" +
+            "&nbsp;&nbsp;<span style='color:${QuoteRenderer.hex(down)}'><b>▼ -1.23%</b></span></html>"
+    }
+
+    private fun colorToHex(c: Color): String =
+        String.format(java.util.Locale.ROOT, "#%02X%02X%02X", c.red, c.green, c.blue)
+
     /** 按钮文案：选择显示指数… (可见数/总数)，可见性规则与 visibleGlobalIndexes 一致 */
     private fun updateGlobalIndexPickerText() {
         val all = com.stocklite.plugin.service.MarketDataService.GLOBAL_INDEXES
@@ -473,9 +583,13 @@ class StockliteConfigurable : Configurable {
         val selectedScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
         val selectedLang   = langRadios.entries.firstOrNull  { it.value.isSelected }?.key ?: "ZH"
         val selectedStealth = stealthRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "OFF"
+        val stateUpColor    = QuoteRenderer.parseHex(state.customUpColor, Color(0xE53935))
+        val stateDownColor  = QuoteRenderer.parseHex(state.customDownColor, Color(0x2E9D4F))
         return stockBoxes.any { (k, cb) -> cb.isSelected != sv.contains(k) } ||
                fundBoxes.any  { (k, cb) -> cb.isSelected != fv.contains(k) } ||
                selectedScheme != state.colorScheme ||
+               pendingCustomUp != stateUpColor ||
+               pendingCustomDown != stateDownColor ||
                selectedLang   != state.language ||
                selectedStealth != state.stealthMode ||
                stealthUiCheckBox.isSelected != state.stealthUiText ||
@@ -521,6 +635,8 @@ class StockliteConfigurable : Configurable {
         state.stockVisibleColumns = ArrayList(stockBoxes.filter { it.value.isSelected }.keys.sorted())
         state.fundVisibleColumns  = ArrayList(fundBoxes.filter  { it.value.isSelected }.keys.sorted())
         state.colorScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
+        state.customUpColor   = colorToHex(pendingCustomUp)
+        state.customDownColor = colorToHex(pendingCustomDown)
         state.language    = langRadios.entries.firstOrNull  { it.value.isSelected }?.key ?: "ZH"
         state.stealthMode = stealthRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "OFF"
         state.stealthUiText = stealthUiCheckBox.isSelected
@@ -572,7 +688,10 @@ class StockliteConfigurable : Configurable {
         val fv = state.fundVisibleColumns.toSet()
         stockBoxes.forEach { (k, cb) -> cb.isSelected = k in sv }
         fundBoxes.forEach  { (k, cb) -> cb.isSelected = k in fv }
+        pendingCustomUp   = QuoteRenderer.parseHex(state.customUpColor, Color(0xE53935))
+        pendingCustomDown = QuoteRenderer.parseHex(state.customDownColor, Color(0x2E9D4F))
         (colorRadios[state.colorScheme] ?: colorRadios["RED_UP"])?.isSelected = true
+        updateCustomColorUI()
         (langRadios[state.language]     ?: langRadios["ZH"])?.isSelected = true
         (stealthRadios[state.stealthMode] ?: stealthRadios["OFF"])?.isSelected = true
         stealthUiCheckBox.isSelected = state.stealthUiText

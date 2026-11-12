@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.ui.DialogWrapper
 import com.stocklite.plugin.service.ChartDataService
 import com.stocklite.plugin.ui.common.CefChartBrowser
+import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StealthName
@@ -104,6 +105,14 @@ class ChartDialog(
                 "#4e9af1", "rgba(78,154,241,0.30)", "rgba(78,154,241,0.05)",
                 "#4e9af1", "rgba(78,154,241,0.05)", "rgba(78,154,241,0.30)"
             )
+            "CUSTOM"   -> {
+                val u = QuoteRenderer.customUpHex()
+                val d = QuoteRenderer.customDownHex()
+                Palette(
+                    u, QuoteRenderer.rgba(u, 0.30), QuoteRenderer.rgba(u, 0.05),
+                    d, QuoteRenderer.rgba(d, 0.05), QuoteRenderer.rgba(d, 0.30)
+                )
+            }
             else       -> Palette(   // RED_UP（默认，中国习惯）
                 "#ef5350", "rgba(239,83,80,0.30)",  "rgba(239,83,80,0.05)",
                 "#26a69a", "rgba(38,166,154,0.05)", "rgba(38,166,154,0.30)"
