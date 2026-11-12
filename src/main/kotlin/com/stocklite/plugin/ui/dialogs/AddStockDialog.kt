@@ -49,12 +49,11 @@ class AddStockDialog(
     private val costField    = JTextField("0.00", 12)
     private val qtyField     = JTextField("0", 12)
     private val groupChecks  = linkedMapOf<String, JCheckBox>()
-    private val groupListPanel = JPanel().apply {
-        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+    private val groupListPanel = JPanel(GridLayout(0, 2, 8, 2)).apply {
         border = BorderFactory.createEmptyBorder(2, 2, 2, 2)
     }
     private val groupScroll  = JBScrollPane(groupListPanel).apply {
-        preferredSize = Dimension(320, 96)
+        preferredSize = Dimension(320, 30)
         verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
         horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
     }
@@ -83,7 +82,8 @@ class AddStockDialog(
 
     override fun createCenterPanel(): JComponent {
         val panel = JPanel(BorderLayout(8, 8))
-        panel.preferredSize = Dimension(600, 740)
+        // 编辑页没有搜索区，窗口可以更紧凑
+        panel.preferredSize = if (existingStock == null) Dimension(620, 700) else Dimension(620, 620)
 
         // 搜索栏（编辑模式下隐藏）
         if (existingStock == null) {
@@ -142,8 +142,9 @@ class AddStockDialog(
         val form = buildForm()
 
         val center = JPanel(BorderLayout(0, 6))
-        center.add(quoteAndChart, BorderLayout.NORTH)
-        center.add(form,          BorderLayout.CENTER)
+        // 表单固定在底部，剩余高度全部交给图表，避免表单下方出现大片空白
+        center.add(quoteAndChart, BorderLayout.CENTER)
+        center.add(form,          BorderLayout.SOUTH)
 
         panel.add(center, BorderLayout.CENTER)
         return panel
@@ -155,18 +156,38 @@ class AddStockDialog(
             insets = Insets(4, 4, 4, 4); anchor = GridBagConstraints.WEST
         }
 
-        fun row(label: String, comp: JComponent, r: Int) {
-            gbc.gridx = 0; gbc.gridy = r; gbc.fill = GridBagConstraints.NONE
-            form.add(JLabel(label), gbc)
-            gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1.0
-            form.add(comp, gbc)
-            gbc.weightx = 0.0
+        fun label(text: String, x: Int, y: Int, anchor: Int = GridBagConstraints.WEST) {
+            gbc.gridx = x; gbc.gridy = y; gbc.gridwidth = 1
+            gbc.weightx = 0.0; gbc.fill = GridBagConstraints.NONE
+            gbc.anchor = anchor
+            form.add(JLabel(text), gbc)
+            gbc.anchor = GridBagConstraints.WEST
         }
 
-        row(L10n.dlgSymbolLbl, symbolLabel, 0)
-        row(L10n.dlgNameLbl,   nameLabel,   1)
-        if (existingStock != null) row(L10n.dlgAliasLbl, aliasField, 2)
+        fun comp(component: JComponent, x: Int, y: Int, span: Int = 1, weight: Double = 0.0,
+                 fill: Int = GridBagConstraints.HORIZONTAL) {
+            gbc.gridx = x; gbc.gridy = y; gbc.gridwidth = span
+            gbc.weightx = weight; gbc.fill = fill
+            form.add(component, gbc)
+            gbc.gridwidth = 1; gbc.weightx = 0.0
+        }
 
+        // 代码 / 名称并排，节省一行高度
+        label(L10n.dlgSymbolLbl, 0, 0)
+        comp(symbolLabel, 1, 0, fill = GridBagConstraints.NONE)
+        label(L10n.dlgNameLbl, 2, 0)
+        comp(nameLabel, 3, 0, weight = 1.0, fill = GridBagConstraints.NONE)
+
+        var row = 1
+        if (existingStock != null) {
+            label(L10n.dlgAliasLbl, 0, row)
+            comp(aliasField, 1, row, span = 3)
+            row++
+        }
+
+        // 成本价 / 持仓数量并排，充分利用横向空间
+        val costComp: JComponent
+        val qtyComp: JComponent
         if (isEditMode) {
             val s = existingStock!!
             val costValueLbl = JLabel(s.costPrice.toString())
@@ -183,31 +204,27 @@ class AddStockDialog(
                     }.show()
                 }
             }
-            gbc.gridx = 0; gbc.gridy = 3; gbc.fill = GridBagConstraints.NONE; gbc.weightx = 0.0
-            form.add(JLabel(L10n.dlgCostLbl), gbc)
-            val costRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0)).apply {
+            costComp = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0)).apply {
                 add(costValueLbl); add(tradeLink)
             }
-            gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1.0
-            form.add(costRow, gbc); gbc.weightx = 0.0
-
-            gbc.gridx = 0; gbc.gridy = 4; gbc.fill = GridBagConstraints.NONE
-            form.add(JLabel(L10n.dlgQtyLbl), gbc)
-            val qtyRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0)).apply {
+            qtyComp = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0)).apply {
                 add(qtyValueLbl)
                 add(JLabel("<html><span style='color:#888aaa'>${L10n.tradeEditHint}</span></html>").apply {
                     font = font.deriveFont(10.5f)
                 })
             }
-            gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1.0
-            form.add(qtyRow, gbc); gbc.weightx = 0.0
-
-            row(L10n.dlgGroupMultiLbl, groupScroll, 5)
         } else {
-            row(L10n.dlgCostLbl,  costField,  3)
-            row(L10n.dlgQtyLbl,   qtyField,   4)
-            row(L10n.dlgGroupMultiLbl, groupScroll, 5)
+            costComp = costField
+            qtyComp  = qtyField
         }
+        label(L10n.dlgCostLbl, 0, row)
+        comp(costComp, 1, row, weight = 1.0)
+        label(L10n.dlgQtyLbl, 2, row)
+        comp(qtyComp, 3, row, weight = 1.0)
+        row++
+
+        label(L10n.dlgGroupMultiLbl, 0, row, GridBagConstraints.NORTHWEST)
+        comp(groupScroll, 1, row, span = 3, weight = 1.0)
 
         return form
     }
@@ -343,9 +360,12 @@ class AddStockDialog(
                 groupListPanel.add(cb)
             }
         }
-        groupListPanel.add(Box.createVerticalGlue())
+        // 两列布局，高度按行数自适应；分组过多时滚动
+        val rows = if (groups.isEmpty()) 1 else (groups.size + 1) / 2
+        groupScroll.preferredSize = Dimension(320, (rows * 24 + 6).coerceAtMost(120))
         groupListPanel.revalidate()
-        groupListPanel.repaint()
+        groupScroll.revalidate()
+        groupScroll.repaint()
     }
 
     private fun selectedGroupIds(): List<String> =

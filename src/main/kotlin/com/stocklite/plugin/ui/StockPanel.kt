@@ -660,11 +660,15 @@ class StockPanel : JPanel(BorderLayout()),
         downBtn.isVisible = false
 
         toolbar.add(groupLbl);  toolbar.add(groupCombo)
-        toolbar.add(refreshBtn); toolbar.add(pauseBtn)
-        toolbar.add(manageBtn); toolbar.add(addBtn); toolbar.add(batchBtn)
+        toolbar.add(addBtn);    toolbar.add(refreshBtn); toolbar.add(pauseBtn)
+        toolbar.add(manageBtn); toolbar.add(batchBtn)
         toolbar.add(deleteBtn)
         toolbar.add(upBtn);     toolbar.add(downBtn)
-        toolbar.add(JLabel(L10n.lblFilter)); toolbar.add(filterField)
+        // FlowLayout 顶部对齐：标签比输入框矮会显得偏上，拉齐到输入框高度让文字垂直居中
+        val filterLbl = JLabel(L10n.lblFilter).apply {
+            preferredSize = Dimension(preferredSize.width, filterField.preferredSize.height)
+        }
+        toolbar.add(filterLbl); toolbar.add(filterField)
 
         val bottomBar = JPanel(FlowLayout(FlowLayout.LEFT, 12, 2))
         bottomBar.add(summaryLabel)
