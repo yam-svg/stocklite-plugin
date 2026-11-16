@@ -10,6 +10,8 @@ import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StealthName
 import com.stocklite.plugin.util.TradeMarkerUtil
 import java.awt.*
+import java.time.Instant
+import java.time.ZoneId
 import javax.swing.*
 
 class InlineChartPanel : JPanel(BorderLayout()) {
@@ -232,6 +234,12 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                 else            -> fetchIntraday?.invoke() ?: emptyList()
             }
             val usePrevClose = period == PERIOD_INTRADAY  // only intraday uses prevClose baseline
+            // 领涨股等入口不直接提供昨收：用最新分时价与涨跌幅反推，保证昨收基准线可用
+            val baseline = if (usePrevClose && market == "CN" && prevClose <= 0.0 &&
+                changePercent != 0.0 && points.isNotEmpty()) {
+                val derived = points.last().value / (1.0 + changePercent / 100.0)
+                if (derived.isFinite() && derived > 0.0) derived else prevClose
+            } else prevClose
             // 日内无成交时刻信息，用价格反查曲线定位；K 线按交易日对齐
             val tradeMarkers =
                 if (period == PERIOD_INTRADAY) TradeMarkerUtil.matchIntraday(tradesSnapshot, points.map { it.time to it.value })
@@ -240,7 +248,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                 if (loadId != id) return@invokeLater
                 b.loadHtml(
                     if (points.isEmpty()) errorHtml()
-                    else buildChartHtml(points, if (usePrevClose) prevClose else 0.0, changePercent, isIntraday = period == PERIOD_INTRADAY, period = period, market = market, tradeMarkers = tradeMarkers),
+                    else buildChartHtml(points, if (usePrevClose) baseline else 0.0, changePercent, isIntraday = period == PERIOD_INTRADAY, period = period, market = market, tradeMarkers = tradeMarkers),
                     "http://stocklite.local/"
                 )
             }
@@ -346,6 +354,17 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
         val hasPrev = isIntraday && prevClose > 0.0
         val prevJs  = "%.6f".format(prevClose)
+        // A 股日内：同花顺式固定交易日轴（9:30–15:00，午休压缩）+ 昨收居中的对称纵轴
+        val cnIntraday = isIntraday && market == "CN" && points.isNotEmpty()
+        val sessionStart = if (cnIntraday) {
+            val shZone = ZoneId.of("Asia/Shanghai")
+            Instant.ofEpochSecond(points.first().time).atZone(shZone)
+                .toLocalDate().atTime(9, 30).atZone(shZone).toEpochSecond()
+        } else 0L
+        // 虚拟轴基准对齐整点，让库的自动刻度落在整 30/60 分钟
+        val sessionBase = if (cnIntraday) sessionStart - sessionStart % 3600 else 0L
+        // 昨收居中的对称纵轴：区间由 JS 侧 symProvider 计算（需按成交量占用的底部留白反推）
+        val symOpt = if (cnIntraday && prevClose > 0.0) ",autoscaleInfoProvider:symProvider" else ""
         // 蜡烛图仅用于日/周/月K线；日内走势保持折线/面积图。
         // 且只有当绝大多数数据点都带真实开高低收时才画蜡烛图，否则保留折线/面积图（不伪造K线）
         val ohlcCount = points.count { it.hasOhlc }
@@ -424,6 +443,8 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
 (function(){
   var PREV=$prevJs, HAS=${if (hasPrev) "true" else "false"}, HAS_OHLC=${if (hasOhlc) "true" else "false"};
   var HAS_VOL=${if (hasVol) "true" else "false"};
+  // 右侧价格区上下留白：底部留给成交量柱
+  var MT=HAS_VOL?0.08:0.08, MB=HAS_VOL?0.28:0.08;
   var IS_CN=${if (isCnHk) "true" else "false"};
   var ISINTRADAY=${if (isIntraday) "true" else "false"};
   var UP='${pal.upL}', DN='${pal.dnL}';
@@ -431,6 +452,55 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   var MARKERS=[$markersJs];
   var TM_BUY='$BUY_COL', TM_SELL='$SELL_COL';
   var TRADE_TIPS={$tradeTipsJs};
+  // ── A 股日内：压缩午休的固定交易日轴（9:30–15:00）──
+  var COMPRESS=${if (cnIntraday) "true" else "false"};
+  var S0=$sessionStart, SB=$sessionBase, LUNCH=90, SESSION_END=241;
+  function synth(t){
+    if(!COMPRESS) return t;
+    var off=Math.round((t-S0)/60);
+    return SB+(off<=120?off:off-LUNCH+1)*60;
+  }
+  function synthOff(t){return Math.round((t-SB)/60);}
+  function realMins(off){return off<=120?(9*60+30+off):(13*60+(off-121));}
+  function clockOf(t){
+    var m=realMins(synthOff(t));
+    return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+  }
+  function sessionLabel(t){
+    var off=synthOff(t);
+    if(off===120) return '11:30/13:00';
+    var m=Math.round(realMins(off)/5)*5;
+    return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+  }
+  if(COMPRESS){
+    // 只保留真实交易分钟（剔除集合竞价与午休时段）；虚拟轴上不出现重复时间点
+    raw=raw.filter(function(d){var o=Math.round((d.time-S0)/60);return o>=0&&(o<=120||(o>=210&&o<=330));});
+    raw.forEach(function(d){d.time=synth(d.time);});
+    MARKERS.forEach(function(m){m.time=synth(m.time);});
+    var tt={};Object.keys(TRADE_TIPS).forEach(function(k){tt[synth(Number(k))]=TRADE_TIPS[k];});
+    TRADE_TIPS=tt;
+  }
+  // 昨收居中：右侧留白底部更大（成交量），返回的自动缩放区间也取不对称值，
+  // 经边距缩放后的可见区间对称于 ±V、0% 恰好落在价格区中线
+  function symProvider(){
+    if(!COMPRESS||!(PREV>0)) return null;
+    var up=0, dn=0;
+    for(var si=0;si<raw.length;si++){
+      var sp=(raw[si].price-PREV)/PREV*100;
+      if(sp>up) up=sp;
+      if(-sp>dn) dn=-sp;
+    }
+    var v=Math.max(up/(1-2*MT), dn/(1-2*MB), 0.1)*1.05;
+    return {priceRange:{minValue:-v*(1-2*MB), maxValue:v*(1-2*MT)}};
+  }
+  // 盘中把轴补到 15:00（whitespace），右侧留白，走势随时间向右生长
+  function tailWhitespace(){
+    var out=[];
+    if(!COMPRESS) return out;
+    var from=raw.length?(synthOff(raw[raw.length-1].time)+1):0;
+    for(var o=from;o<=SESSION_END;o++) out.push({time:SB+o*60});
+    return out;
+  }
   var barByTime={};raw.forEach(function(d){barByTime[d.time]=d;});
   var priceMap={};raw.forEach(function(d){priceMap[d.time]=d.price;});
   var volMap={};raw.forEach(function(d){if(d.vol!=null&&d.vol>0) volMap[d.time]=d.vol;});
@@ -449,6 +519,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     crosshair:{mode:LightweightCharts.CrosshairMode.Normal},
     timeScale:{timeVisible:$timeVisible,secondsVisible:false,borderColor:'#3a3a5a',
       tickMarkFormatter:function(t,type){
+        if(COMPRESS) return sessionLabel(t);
         var d=new Date(t*1000);
         var TM=LightweightCharts.TickMarkType;
         if(type===TM.Year) return d.getFullYear()+'年';
@@ -457,12 +528,13 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
       }},
     rightPriceScale:{borderColor:'#3a3a5a',
-      scaleMargins:HAS_VOL?{top:0.08,bottom:0.28}:{top:0.08,bottom:0.08}},
+      scaleMargins:{top:MT,bottom:MB}},
     localization:{
       priceFormatter:(HAS&&!HAS_OHLC)
         ?function(p){return(p>=0?'+':'')+p.toFixed(2)+'%';}
         :function(p){return p.toFixed(3);},
       timeFormatter:function(t){
+        if(COMPRESS) return clockOf(t);
         var d=new Date(t*1000);
         if(ISINTRADAY) return d.getFullYear()+'/'+(d.getMonth()+1)+'/'+d.getDate()
           +' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
@@ -506,16 +578,18 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     });
   } else if(HAS){
     var data=raw.map(function(d){return{time:d.time,value:(d.price-PREV)/PREV*100};});
+    if(COMPRESS) data=data.concat(tailWhitespace());
     series=chart.addBaselineSeries({
       baseValue:{type:'price',price:0},
       topLineColor:UP, topFillColor1:'${pal.upF1}', topFillColor2:'${pal.upF2}',
       bottomLineColor:DN, bottomFillColor1:'${pal.dnF1}', bottomFillColor2:'${pal.dnF2}',
-      lineWidth:2, priceLineVisible:false, lastValueVisible:true,
+      lineWidth:2, priceLineVisible:false, lastValueVisible:true$symOpt,
     });
     $zeroLineJs
     series.setData(data);
   } else {
     var data=raw.map(function(d){return{time:d.time,value:d.price};});
+    if(COMPRESS) data=data.concat(tailWhitespace());
     series=chart.addAreaSeries({lineColor:UP,topColor:'${pal.upF1}',bottomColor:'${pal.upF2}',
       lineWidth:2,priceLineVisible:false,lastValueVisible:true});
     series.setData(data);
@@ -590,9 +664,11 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     var sd=p.seriesData&&p.seriesData.get(series);
     if(!sd){tip.innerHTML='';return;}
     var dt=new Date(p.time*1000);
-    var ts=ISINTRADAY
-      ?(String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0'))
-      :(dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0'));
+    var ts=COMPRESS
+      ?clockOf(p.time)
+      :(ISINTRADAY
+        ?(String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0'))
+        :(dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0')));
     if(HAS_OHLC){
       var pct=pctMap[p.time];
       var col=sd.close>sd.open?CU:(sd.close<sd.open?CD:(pct!=null&&pct<0?CD:CU));

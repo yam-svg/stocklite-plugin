@@ -385,7 +385,8 @@ class StockPanel : JPanel(BorderLayout()),
                         displaySymbol = s.symbol,
                         changePercent = q?.changePercent ?: 0.0,
                         prevClose     = q?.prevClose ?: 0.0,
-                        fetchData     = { ChartDataService.getStockIntraday(s.symbol) }
+                        fetchData     = { ChartDataService.getStockIntraday(s.symbol) },
+                        market        = "CN"
                     )
                     L10n.colName -> if (isEtfLike(s.symbol, s.name)) {
                         FundHoldingsDialog(

@@ -300,7 +300,8 @@ class IpoPanel : JPanel(BorderLayout()),
                     displaySymbol = it.sinaSymbol,
                     changePercent = q?.changePercent ?: 0.0,
                     prevClose     = q?.prevClose ?: 0.0,
-                    fetchData     = { ChartDataService.getStockIntraday(it.sinaSymbol) }
+                    fetchData     = { ChartDataService.getStockIntraday(it.sinaSymbol) },
+                    market        = "CN"
                 )
             }
             override fun mousePressed(e: MouseEvent)  { if (SwingUtilities.isRightMouseButton(e)) showRecMenu(e) }

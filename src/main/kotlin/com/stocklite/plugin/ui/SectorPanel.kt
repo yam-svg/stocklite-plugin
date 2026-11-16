@@ -238,7 +238,8 @@ class SectorPanel : JPanel(BorderLayout()),
                     displaySymbol = symbol,
                     changePercent = if (sec.leaderPct.isFinite()) sec.leaderPct else 0.0,
                     prevClose     = 0.0,
-                    fetchData     = { ChartDataService.getStockIntraday(symbol) }
+                    fetchData     = { ChartDataService.getStockIntraday(symbol) },
+                    market        = "CN"
                 )
             }
             override fun mousePressed(e: MouseEvent)  { if (SwingUtilities.isRightMouseButton(e)) showRowMenu(e) }
