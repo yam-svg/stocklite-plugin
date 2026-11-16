@@ -364,6 +364,10 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         val lblLow   = L10n.chartLow.replace("'", "\\'")
         val lblClose = L10n.chartClose.replace("'", "\\'")
         val lblVol   = L10n.chartVol.replace("'", "\\'")
+        // 日内百分比图的零轴线（0% = 昨收基准），可在设置中关闭
+        val zeroLineJs = if (StockliteState.getInstance().enableChartZeroLine)
+            "series.createPriceLine({price:0,color:'#666688',lineWidth:1,lineStyle:LightweightCharts.LineStyle.Solid,axisLabelVisible:true,title:'$prevCloseLabel'});"
+        else ""
         val timeVisible = if (isIntraday) "true" else "false"
 
         // ── 买卖点标记（B/S）：字母标签 + 竖直短线指向 K 线（同主流软件），+ 悬浮明细 ──
@@ -505,8 +509,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
       bottomLineColor:DN, bottomFillColor1:'${pal.dnF1}', bottomFillColor2:'${pal.dnF2}',
       lineWidth:2, priceLineVisible:false, lastValueVisible:true,
     });
-    series.createPriceLine({price:0,color:'#666688',lineWidth:1,
-      lineStyle:LightweightCharts.LineStyle.Dashed,axisLabelVisible:true,title:'$prevCloseLabel'});
+    $zeroLineJs
     series.setData(data);
   } else {
     var data=raw.map(function(d){return{time:d.time,value:d.price};});

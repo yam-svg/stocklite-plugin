@@ -73,7 +73,7 @@ class StockliteConfigurable : Configurable {
     )
     private val stealthGroup = ButtonGroup().also { g -> stealthRadios.values.forEach { g.add(it) } }
     // 隐秘模式子选项：标签页/表头/按钮等静态界面文字也转拼音（StealthChrome）
-    private val stealthUiCheckBox = JCheckBox(L10n.settingsStealthUi)
+    private val stealthUiCheckBox = JBCheckBox(L10n.settingsStealthUi)
 
     // 刷新间隔 spinners
     private val stockIntervalSpinner  = JSpinner(SpinnerNumberModel(5, 3, 60, 1))
@@ -100,6 +100,7 @@ class StockliteConfigurable : Configurable {
     private val stockShowCodeCheckBox   = JBCheckBox(L10n.settingsStockShowCode)
     private val chartMACheckBox         = JBCheckBox(L10n.settingsChartMA)
     private val chartVolumeCheckBox     = JBCheckBox(L10n.settingsChartVolume)
+    private val chartZeroLineCheckBox   = JBCheckBox(L10n.settingsChartZeroLine)
     private val tradeMarkerCheckBox     = JBCheckBox(L10n.settingsChartTradeMarkers)
     private val sealLotsCheckBox        = JBCheckBox(L10n.settingsSealLots)
     private val sealShrinkCheckBox      = JBCheckBox(L10n.settingsSealShrinkAlert)
@@ -350,16 +351,15 @@ class StockliteConfigurable : Configurable {
         gbc.gridy = row; gbc.insets = Insets(2, 44, 2, 8)
         panel.add(sealHoldingOnlyCheckBox, gbc); row++
         row = group(L10n.settingsGroupDisplay, row)
-        listOf(chartMACheckBox, chartVolumeCheckBox, tradeMarkerCheckBox, sealLotsCheckBox, portfolioBarCheckBox).forEach { cb -> row = cbRow(cb, row) }
-        // 隐秘模式三态单选（与复选框同缩进层级；说明文字里点明涨跌色抹平的联动行为）
-        gbc.gridy = row; gbc.insets = Insets(6, 24, 2, 8)
-        panel.add(JLabel(L10n.settingsStealth), gbc); row++
+        listOf(chartMACheckBox, chartVolumeCheckBox, chartZeroLineCheckBox, tradeMarkerCheckBox, sealLotsCheckBox, portfolioBarCheckBox).forEach { cb -> row = cbRow(cb, row) }
+        // 隐秘模式三态单选：灰体小标题 + 与复选框同缩进，保持与其他分组一致的视觉层级
+        row = group(L10n.settingsStealth, row)
         stealthRadios.values.forEach { rb ->
-            gbc.gridy = row; gbc.insets = Insets(2, 44, 2, 8)
+            gbc.gridy = row; gbc.insets = Insets(2, 24, 2, 8)
             panel.add(rb, gbc); row++
         }
         // 隐秘模式子选项：与三态单选对齐
-        gbc.gridy = row; gbc.insets = Insets(2, 44, 2, 8)
+        gbc.gridy = row; gbc.insets = Insets(2, 24, 2, 8)
         panel.add(stealthUiCheckBox, gbc); row++
         gbc.insets = Insets(2, 8, 2, 8)  // 恢复后续区块的默认缩进
 
@@ -617,6 +617,7 @@ class StockliteConfigurable : Configurable {
                portfolioBarCheckBox.isSelected != state.enablePortfolioStatusBar ||
                chartMACheckBox.isSelected      != state.enableChartMA ||
                chartVolumeCheckBox.isSelected  != state.enableChartVolume ||
+               chartZeroLineCheckBox.isSelected != state.enableChartZeroLine ||
                tradeMarkerCheckBox.isSelected  != state.showTradeMarkers ||
                sealLotsCheckBox.isSelected     != state.enableSealLots ||
                sealShrinkCheckBox.isSelected   != state.enableSealShrinkAlert ||
@@ -666,6 +667,7 @@ class StockliteConfigurable : Configurable {
         if (!state.enablePortfolioStatusBar) PortfolioStatusWidget.update(0.0, 0.0, 0.0, emptyList())
         state.enableChartMA = chartMACheckBox.isSelected
         state.enableChartVolume = chartVolumeCheckBox.isSelected
+        state.enableChartZeroLine = chartZeroLineCheckBox.isSelected
         state.showTradeMarkers = tradeMarkerCheckBox.isSelected
         state.enableSealLots = sealLotsCheckBox.isSelected
         state.enableSealShrinkAlert = sealShrinkCheckBox.isSelected
@@ -722,6 +724,7 @@ class StockliteConfigurable : Configurable {
         portfolioBarCheckBox.isSelected = state.enablePortfolioStatusBar
         chartMACheckBox.isSelected      = state.enableChartMA
         chartVolumeCheckBox.isSelected  = state.enableChartVolume
+        chartZeroLineCheckBox.isSelected = state.enableChartZeroLine
         tradeMarkerCheckBox.isSelected  = state.showTradeMarkers
         sealLotsCheckBox.isSelected     = state.enableSealLots
         sealShrinkCheckBox.isSelected   = state.enableSealShrinkAlert

@@ -137,6 +137,13 @@ class ChartDialog(
         // 成交量柱（设置开启且有数据时绘制）
         val hasVol = StockliteState.getInstance().enableChartVolume && points.any { it.hasVolume }
         val lblVol = L10n.chartVol.replace("'", "\\'")
+        val zeroLineJs = if (StockliteState.getInstance().enableChartZeroLine)
+            """series.createPriceLine({
+      price: 0, color: '#666688', lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Solid,
+      axisLabelVisible: true, title: '${L10n.chartPrevClose}',
+    });"""
+        else ""
 
         return """<!DOCTYPE html>
 <html>
@@ -223,12 +230,8 @@ body { background:#1e1e2e; color:#cdd6f4; font-family:system-ui,sans-serif; over
       priceLineVisible: false,
       lastValueVisible: true,
     });
-    // 昨收基准虚线（始终在 0%）
-    series.createPriceLine({
-      price: 0, color: '#666688', lineWidth: 1,
-      lineStyle: LightweightCharts.LineStyle.Dashed,
-      axisLabelVisible: true, title: '昨收',
-    });
+    // 零轴线（0% = 昨收基准，可在设置中关闭）
+    $zeroLineJs
   } else {
     series = chart.addAreaSeries({
       lineColor:   UP_COLOR,

@@ -93,6 +93,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     var hadPersistedConfig: Boolean = false  // loadState 时置位：本机曾持久化过配置=老用户。新安装不走 loadState，据此判定新装（不受播种时序影响）
     var enableChartMA: Boolean = false       // K线图均线（MA5/10/20），默认关闭
     var enableChartVolume: Boolean = true    // K线图底部成交量（红绿柱），默认开启
+    var enableChartZeroLine: Boolean = true  // 日内走势图零轴线（昨收基准线），默认开启
     var showTradeMarkers: Boolean = true     // K线图标注买卖点（B/S），默认开启
     var enableAiAnalysisBar: Boolean = true  // 各行情面板底部 AI 分析栏，默认开启；关闭后不占用面板空间
     var enableAiDeepAnalysis: Boolean = true // 右键菜单「AI 深度分析」入口，默认开启
