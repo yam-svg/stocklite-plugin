@@ -16,14 +16,17 @@ object ChartDataService {
      * @param value 收盘价（历史遗留字段名，各处仍按“最新价”语义使用）
      * @param open/high/low 真实开高低价；数据源不提供时为 NaN，前端据此回退为折线/面积图，不伪造K线
      * @param volume 成交量；数据源不提供时为 NaN，前端按 hasVolume 判断是否绘制底部成交量柱
+     * @param avg 日内均价（VWAP = 累计成交额 / 累计成交量）；无成交额字段的源用收盘价按量加权近似
      */
     data class ChartPoint(
         val time: Long, val value: Double,
         val open: Double = Double.NaN, val high: Double = Double.NaN, val low: Double = Double.NaN,
-        val volume: Double = Double.NaN
+        val volume: Double = Double.NaN,
+        val avg: Double = Double.NaN
     ) {
         val hasOhlc: Boolean get() = open.isFinite() && high.isFinite() && low.isFinite()
         val hasVolume: Boolean get() = volume.isFinite() && volume > 0
+        val hasAvg: Boolean get() = avg.isFinite() && avg > 0
     }
 
     private val CN_SINA_MAP = mapOf(
@@ -41,6 +44,34 @@ object ChartDataService {
      */
     private val TC_GLOBAL_KLINE = mapOf("^IXIC" to "usIXIC")
 
+    /**
+     * 分时备用源：腾讯 us* 分钟线（大陆可达）。东财 push2 与企业出口白名单/部分宽带
+     * 网络整体不通时，Yahoo 同样被墙，用它补上美股三大与纳指100。
+     */
+    private val TC_GLOBAL_MINUTE = mapOf(
+        "^GSPC" to "usINX", "^DJI" to "usDJI", "^NDX" to "usNDX", "^IXIC" to "usIXIC",
+    )
+
+    /**
+     * 分时备用源：新浪环球指数分钟线（symbol → 新浪代码）。东财 push2 与 Yahoo 同时
+     * 不可达时兜底；接口返回北京时间 "HH:mm" 行，覆盖欧/亚/美主要指数。
+     * 未收录（新浪无分钟线）：^MERV ^NSEI ^KLSE ^SET.BK ^VNINDEX.VN ^TASI.SR
+     * ^TA125.TA ^J203.JO ^OMXSPI，这些仍走东财/Yahoo。
+     */
+    private val SINA_GI_MINUTE = mapOf(
+        "^FTSE" to "UKX",     "^GDAXI" to "DAX",   "^FCHI" to "CAC",
+        "^N225" to "NKY",     "^KS11" to "KOSPI",  "^TWII" to "TWJQ",
+        "^BSESN" to "SENSEX", "^BVSP" to "IBOV",   "^GSPTSE" to "GSPTSE",
+        "^STOXX50E" to "SX5E", "^SSMI" to "SWI20", "^AEX" to "AEX",
+        "^IBEX" to "IBEX",    "^STI" to "STI",     "^JKSE" to "JCI",
+        "^EGX30.CA" to "CASE",
+    )
+
+    /** 分时备用源：新浪美股指数 5 分钟线（大陆可达，仅取最后一个交易日） */
+    private val SINA_US_MINUTE = mapOf(
+        "^GSPC" to ".INX", "^DJI" to ".DJI", "^IXIC" to ".IXIC", "^NDX" to ".NDX",
+    )
+
     private val sdfShanghai: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss").also { it.timeZone = TimeZone.getTimeZone("Asia/Shanghai") }
     }
@@ -56,53 +87,71 @@ object ChartDataService {
         if (symbol.startsWith("hk", ignoreCase = true)) {
             val hkCode = symbol.removePrefix("hk").removePrefix("HK")
             val pts = fetchHkIntraday(hkCode)
-            if (pts.isNotEmpty()) return pts
+            if (pts.isNotEmpty()) return withApproxAvg(pts)
             // 腾讯失败时 fallback 到 Yahoo Finance
-            return fetchYahooIntraday("$hkCode.HK")
+            return withApproxAvg(fetchYahooIntraday("$hkCode.HK"))
         }
         val oneMin = fetchSinaKline(symbol, scale = 1, datalen = 600)
-        if (oneMin.isNotEmpty()) return oneMin
-        return fetchSinaKline(symbol, scale = 5, datalen = 288)
+        if (oneMin.isNotEmpty()) return withApproxAvg(oneMin)
+        return withApproxAvg(fetchSinaKline(symbol, scale = 5, datalen = 288))
     }
 
     fun getFutureIntraday(symbol: String): List<ChartPoint> {
         val normalized = normalizeFuture(symbol)
-        return if (normalized.startsWith("nf_")) {
+        val pts = if (normalized.startsWith("nf_")) {
+            // 新浪期货分时不带成交额，withApproxAvg 用收盘价按量加权近似均价
             fetchDomesticFutureMinLine(normalized.removePrefix("nf_"))
         } else {
             fetchGlobalFutureMinLine(normalized.removePrefix("hf_"))
         }
+        return withApproxAvg(pts)
     }
 
     fun getGlobalIntraday(yahooSymbol: String): List<ChartPoint> {
         val sinaSymbol = CN_SINA_MAP[yahooSymbol]
         if (sinaSymbol != null) {
             val pts = fetchSinaKline(sinaSymbol, scale = 1, datalen = 600)
-            return if (pts.isNotEmpty()) pts else fetchSinaKline(sinaSymbol, scale = 5, datalen = 288)
+            return withApproxAvg(if (pts.isNotEmpty()) pts else fetchSinaKline(sinaSymbol, scale = 5, datalen = 288))
         }
         // 恒生科技：Yahoo 图表接口对 ^HSTECH 直接报 Not Found，HSTECH.HK 全天仅约十几个点，
         // 改走腾讯港股分时源（与港股 ETF 同接口），失败再回退 Yahoo
         if (yahooSymbol == "^HSTECH") {
             val pts = fetchHkIntraday("HSTECH")
-            if (pts.isNotEmpty()) return pts
+            if (pts.isNotEmpty()) return withApproxAvg(pts)
         }
-        // ^VIX：CBOE 官方分时（东财无代码，Yahoo 大陆不可达，腾讯 usVIX 是冻结死数据）
+        // 恒生指数：东财无指数码、Yahoo 大陆不可达，腾讯 hkHSI 全程有数（实测 1 分钟粒度）
+        if (yahooSymbol == "^HSI") {
+            val pts = fetchHkIntraday("HSI")
+            if (pts.isNotEmpty()) return withApproxAvg(pts)
+        }
+        // ^VIX：CBOE 官方分时（东财无代码，Yahoo 大陆不可达，腾讯 usVIX 是冻结死数据）。
+        // 该源的 volume 是期权成交张数，与指数均价无关，不参与均价线
         if (yahooSymbol == "^VIX") {
             val pts = fetchCboeVixIntraday()
             if (pts.size >= 2) return pts
         }
-        // ^IXIC 纳斯达克综合分时 → 腾讯美指源（休市仅回 1 个点，<2 视为不可用继续落 Yahoo，
-        // 避免可达环境反而丢掉 Yahoo 全时段曲线）；大陆 Yahoo 不可达时盘至少盘中有图
-        TC_GLOBAL_KLINE[yahooSymbol]?.let { code ->
+        // 美股三大/纳指100：腾讯美指分钟线（大陆可达）。休市仅回 1 个点，<2 视为不可用继续落
+        // 东财，避免可达环境反而丢掉全时段曲线；东财也不可用时仍可看到上一交易日或盘中曲线
+        TC_GLOBAL_MINUTE[yahooSymbol]?.let { code ->
             val pts = fetchTencentGlobalIndexIntraday(code)
-            if (pts.size >= 2) return pts
+            if (pts.size >= 2) return withApproxAvg(pts)
         }
-        // 全球指数东财主源（大陆网络 Yahoo 不可达）；东财无代码或失败仍落 Yahoo
+        // 全球指数东财主源（大陆网络 Yahoo 不可达）；东财无代码或失败仍落备用源
         MarketDataService.emIndexChartCode(yahooSymbol)?.let { code ->
             val pts = fetchEmIndexIntraday(code)
             if (pts.isNotEmpty()) return pts
         }
-        return fetchYahooIntraday(yahooSymbol)
+        // 分时兜底：新浪环球指数分钟线（大陆可达，1 分钟粒度，东财/Yahoo 同时不可用时的主用备源）
+        SINA_GI_MINUTE[yahooSymbol]?.let { code ->
+            val pts = fetchSinaGlobalMinute(code)
+            if (pts.isNotEmpty()) return withApproxAvg(pts)
+        }
+        // 分时兜底：新浪美股指数 5 分钟线（仅取最后一个交易日；休市时仍能看到上一交易日全程）
+        SINA_US_MINUTE[yahooSymbol]?.let { code ->
+            val pts = fetchSinaUsIndexMinute(code)
+            if (pts.isNotEmpty()) return withApproxAvg(pts)
+        }
+        return withApproxAvg(fetchYahooIntraday(yahooSymbol))
     }
 
     /** 加密日内分时：Bitget 1 分钟 K → 备源 Gate.io，返回当日 UTC 分钟点 */
@@ -216,6 +265,8 @@ object ChartDataService {
             val arr = JSONArray(raw)
             val today = todayKey()
             val list = mutableListOf<ChartPoint>()
+            var cumAmount = 0.0
+            var cumVol = 0.0
             for (i in 0 until arr.length()) {
                 val obj   = arr.getJSONObject(i)
                 val dayStr = obj.optString("day", "")
@@ -226,7 +277,14 @@ object ChartDataService {
                 val high = obj.optString("high", "").toDoubleOrNull() ?: Double.NaN
                 val low  = obj.optString("low", "").toDoubleOrNull() ?: Double.NaN
                 val vol  = obj.optString("volume", "").toDoubleOrNull() ?: Double.NaN
-                list.add(ChartPoint(t, close, open, high, low, vol))
+                val amount = obj.optString("amount", "").toDoubleOrNull() ?: Double.NaN
+                // 新浪分钟K自带每分钟成交额，累计相除即精确均价（VWAP）
+                if (amount.isFinite() && vol.isFinite() && vol > 0) {
+                    cumAmount += amount
+                    cumVol += vol
+                }
+                val avg = if (cumVol > 0) cumAmount / cumVol else Double.NaN
+                list.add(ChartPoint(t, close, open, high, low, vol, avg))
             }
             list
         } catch (_: Exception) { emptyList() }
@@ -603,33 +661,129 @@ object ChartDataService {
         } catch (_: Exception) { emptyList() }
     }
 
-    /** 分钟分时：trends2 按北京时间返回 "yyyy-MM-dd HH:mm,价" */
+    /** 分钟分时：trends2 按北京时间返回 "时间,价,量,额,均价"；f58 均价缺失时用累计额/量兜底 */
     private fun fetchEmIndexIntraday(code: String): List<ChartPoint> {
-        val url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=100.$code" +
-                  "&fields1=f1&fields2=f51,f53&ndays=1&iscr=0&ut=$EM_UT"
-        val raw = emGet(url, "全球指数分时-东财($code)") ?: return emptyList()
+        fun requestTrends(fields: String): JSONArray? {
+            val url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=100.$code" +
+                      "&fields1=f1&fields2=$fields&ndays=1&iscr=0&ut=$EM_UT"
+            val raw = emGet(url, "全球指数分时-东财($code)") ?: return null
+            return runCatching {
+                JSONObject(raw).optJSONObject("data")?.optJSONArray("trends")
+            }.getOrNull()?.takeIf { it.length() > 0 }
+        }
+        // f56 量 / f57 额 / f58 均价：个别外盘代码不支持扩展字段时回退旧字段组合，保证分时图不空
+        val trends = requestTrends("f51,f53,f56,f57,f58")
+            ?: requestTrends("f51,f53")
+            ?: return emptyList()
         return try {
-            val trends = JSONObject(raw).optJSONObject("data")?.optJSONArray("trends") ?: return emptyList()
             val shZone = ZoneId.of("Asia/Shanghai")
             val list = mutableListOf<ChartPoint>()
+            var cumAmount = 0.0
+            var cumVol = 0.0
             for (i in 0 until trends.length()) {
-                val row   = trends.optString(i, "")
-                val comma = row.indexOf(',')
-                if (comma < 16) continue
-                val price = row.substringAfter(",").toDoubleOrNull() ?: continue
+                val f = trends.optString(i, "").split(",")
+                if (f.size < 2 || f[0].length < 16) continue
+                val price = f[1].toDoubleOrNull() ?: continue
                 if (price <= 0) continue
-                val ts = java.time.LocalDateTime.parse(row.substring(0, comma),
+                val vol    = f.getOrNull(2)?.toDoubleOrNull() ?: Double.NaN
+                val amount = f.getOrNull(3)?.toDoubleOrNull() ?: Double.NaN
+                val emAvg  = f.getOrNull(4)?.toDoubleOrNull() ?: Double.NaN
+                if (vol.isFinite() && vol > 0 && amount.isFinite()) {
+                    cumVol += vol
+                    cumAmount += amount
+                }
+                val avg = when {
+                    emAvg.isFinite() && emAvg > 0 -> emAvg
+                    cumVol > 0 -> cumAmount / cumVol
+                    else -> Double.NaN
+                }
+                val ts = java.time.LocalDateTime.parse(f[0],
                         java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
                     .atZone(shZone).toInstant().epochSecond
-                list.add(ChartPoint(ts, price))
+                list.add(ChartPoint(ts, price, avg = avg))
+            }
+            list
+        } catch (_: Exception) { emptyList() }
+    }
+
+    /**
+     * 新浪环球指数分钟线：返回北京时间 "HH:mm" 行，格式
+     * ["HH:mm","price","avg","vol",(首行)"date","prevClose"]。欧美盘北京时间会跨零点，
+     * 时刻回退即视为进入次日；同一分钟多条 tick 保留最后一条（图表要求时间严格递增）。
+     */
+    private fun fetchSinaGlobalMinute(code: String): List<ChartPoint> {
+        val url = "https://gi.finance.sina.com.cn/hq/min?symbol=$code"
+        val raw = HttpUtil.get(url, referer = "https://finance.sina.com.cn/",
+            label = "全球指数分时-新浪($code)") ?: return emptyList()
+        return try {
+            val arr = JSONObject(raw).optJSONObject("result")?.optJSONArray("data")
+                ?: return emptyList()
+            val first = arr.optJSONArray(0) ?: return emptyList()
+            val shZone = ZoneId.of("Asia/Shanghai")
+            val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+            var date = first.optString(4, "").takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
+                ?: java.time.LocalDate.now(shZone).toString()
+            var prevMinute = -1
+            val byMinute = LinkedHashMap<Long, ChartPoint>()
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONArray(i) ?: continue
+                val hm = row.optString(0, "")
+                if (hm.length != 5 || hm[2] != ':') continue
+                val hh = hm.take(2).toIntOrNull() ?: continue
+                val mm = hm.takeLast(2).toIntOrNull() ?: continue
+                val price = row.optString(1, "").toDoubleOrNull() ?: continue
+                if (price <= 0) continue
+                val minuteOfDay = hh * 60 + mm
+                if (prevMinute >= 0 && minuteOfDay < prevMinute) {
+                    date = java.time.LocalDate.parse(date).plusDays(1).toString()
+                }
+                prevMinute = minuteOfDay
+                val ts = java.time.LocalDateTime.parse("$date $hm", fmt)
+                    .atZone(shZone).toInstant().epochSecond
+                byMinute[ts] = ChartPoint(ts, price)
+            }
+            byMinute.values.toList()
+        } catch (_: Exception) { emptyList() }
+    }
+
+    /**
+     * 新浪美股指数 5 分钟线：只取最后一个交易日（接口返回约两周历史，日内图不能混入多日）。
+     * 行字段 d=美东时间、c=收盘；成交量 v 为当日真实股数，参与均价近似。
+     */
+    private fun fetchSinaUsIndexMinute(code: String): List<ChartPoint> {
+        val url = "https://stock.finance.sina.com.cn/usstock/api/json_v2.php/" +
+                  "US_MinKService.getMinK?symbol=$code&type=5"
+        val raw = HttpUtil.get(url, referer = "https://finance.sina.com.cn/",
+            label = "全球指数分时-新浪美股($code)") ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) return emptyList()
+            var lastDate = ""
+            for (i in 0 until arr.length()) {
+                val d = arr.optJSONObject(i)?.optString("d", "") ?: continue
+                if (d.length >= 10 && d.substring(0, 10) > lastDate) lastDate = d.substring(0, 10)
+            }
+            if (lastDate.isEmpty()) return emptyList()
+            val nyZone = ZoneId.of("America/New_York")
+            val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+            val list = mutableListOf<ChartPoint>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val d = obj.optString("d", "")
+                if (d.length < 19 || !d.startsWith(lastDate)) continue
+                val close = obj.optString("c", "").toDoubleOrNull() ?: continue
+                if (close <= 0) continue
+                val ts = java.time.LocalDateTime.parse(d.substring(0, 19), fmt)
+                    .atZone(nyZone).toInstant().epochSecond
+                list.add(ChartPoint(ts, close,
+                    volume = obj.optString("v", "").toDoubleOrNull()?.takeIf { it > 0 } ?: Double.NaN))
             }
             list
         } catch (_: Exception) { emptyList() }
     }
 
     /** 日(101)/周(102)/月(103)K，东财原生周期。行格式 "日期,开,收,高,低,量" */
-    private fun fetchEmIndexHistory(code: String, period: String, count: Int): List<ChartPoint> {
-        val klt = when (period) { "weekly" -> "102"; "monthly" -> "103"; else -> "101" }
+    private fun fetchEmIndexHistory(code: String, period: String, count: Int): List<ChartPoint> {        val klt = when (period) { "weekly" -> "102"; "monthly" -> "103"; else -> "101" }
         val url = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=100.$code" +
                   "&klt=$klt&fqt=0&end=20500101&lmt=$count&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56&ut=$EM_UT"
         val raw = emGet(url, "全球指数K线-东财($code)") ?: return emptyList()
@@ -681,15 +835,18 @@ object ChartDataService {
                 val timeStr   = parts[0]           // "HHMM"
                 val price     = parts[1].toDoubleOrNull() ?: continue
                 val cumVol    = parts.getOrNull(2)?.toDoubleOrNull() ?: 0.0
+                val cumAmount = parts.getOrNull(3)?.toDoubleOrNull() ?: Double.NaN
                 val vol       = (cumVol - prevCumVol).coerceAtLeast(0.0)
                 prevCumVol    = cumVol
                 if (price <= 0) continue
+                // 该接口给出累计成交量/成交额，直接相除即精确均价
+                val avg = if (cumAmount.isFinite() && cumVol > 0) cumAmount / cumVol else Double.NaN
                 val hh = timeStr.take(2).toIntOrNull() ?: continue
                 val mm = timeStr.takeLast(2).toIntOrNull() ?: continue
                 val ts = java.time.LocalDateTime.of(
                     java.time.LocalDate.now(shZone), java.time.LocalTime.of(hh, mm)
                 ).atZone(shZone).toInstant().epochSecond
-                list.add(ChartPoint(ts, price, volume = vol))
+                list.add(ChartPoint(ts, price, volume = vol, avg = avg))
             }
             list
         } catch (_: Exception) { emptyList() }
@@ -853,13 +1010,15 @@ object ChartDataService {
                 val price  = parts[1].toDoubleOrNull() ?: continue
                 if (price <= 0) continue
                 val cumVol = parts.getOrNull(2)?.toDoubleOrNull() ?: 0.0
+                val cumAmount = parts.getOrNull(3)?.toDoubleOrNull() ?: Double.NaN
                 val vol    = (cumVol - prevCumVol).coerceAtLeast(0.0)
                 prevCumVol = cumVol
+                val avg = if (cumAmount.isFinite() && cumVol > 0) cumAmount / cumVol else Double.NaN
                 val hh = parts[0].take(2).toIntOrNull() ?: continue
                 val mm = parts[0].takeLast(2).toIntOrNull() ?: continue
                 val ts = java.time.LocalDateTime.of(today, java.time.LocalTime.of(hh, mm))
                     .atZone(usZone).toInstant().epochSecond
-                list.add(ChartPoint(ts, price, volume = vol))
+                list.add(ChartPoint(ts, price, volume = vol, avg = avg))
             }
             list
         } catch (_: Exception) { emptyList() }
@@ -887,6 +1046,22 @@ object ChartDataService {
     }
 
     // ── Utilities ────────────────────────────────────────────────────────
+
+    /**
+     * 无成交额字段的源（新浪期货分时、Yahoo 兜底）：用分钟收盘价按成交量加权近似均价。
+     * 已带精确均价的点保持不变，但仍计入累计量，保证后续点的权重完整。
+     */
+    private fun withApproxAvg(points: List<ChartPoint>): List<ChartPoint> {
+        var cumPv = 0.0
+        var cumV = 0.0
+        return points.map { p ->
+            if (p.hasVolume) {
+                cumPv += p.value * p.volume
+                cumV += p.volume
+            }
+            if (p.hasAvg || cumV <= 0) p else p.copy(avg = cumPv / cumV)
+        }
+    }
 
     private fun normalizeFuture(raw: String): String {
         val v = raw.trim()

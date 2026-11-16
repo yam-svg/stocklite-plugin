@@ -101,6 +101,7 @@ class StockliteConfigurable : Configurable {
     private val chartMACheckBox         = JBCheckBox(L10n.settingsChartMA)
     private val chartVolumeCheckBox     = JBCheckBox(L10n.settingsChartVolume)
     private val chartZeroLineCheckBox   = JBCheckBox(L10n.settingsChartZeroLine)
+    private val chartIntradayAvgCheckBox = JBCheckBox(L10n.settingsChartIntradayAvg)
     private val tradeMarkerCheckBox     = JBCheckBox(L10n.settingsChartTradeMarkers)
     private val sealLotsCheckBox        = JBCheckBox(L10n.settingsSealLots)
     private val sealShrinkCheckBox      = JBCheckBox(L10n.settingsSealShrinkAlert)
@@ -351,7 +352,7 @@ class StockliteConfigurable : Configurable {
         gbc.gridy = row; gbc.insets = Insets(2, 44, 2, 8)
         panel.add(sealHoldingOnlyCheckBox, gbc); row++
         row = group(L10n.settingsGroupDisplay, row)
-        listOf(chartMACheckBox, chartVolumeCheckBox, chartZeroLineCheckBox, tradeMarkerCheckBox, sealLotsCheckBox, portfolioBarCheckBox).forEach { cb -> row = cbRow(cb, row) }
+        listOf(chartMACheckBox, chartVolumeCheckBox, chartZeroLineCheckBox, chartIntradayAvgCheckBox, tradeMarkerCheckBox, sealLotsCheckBox, portfolioBarCheckBox).forEach { cb -> row = cbRow(cb, row) }
         // 隐秘模式三态单选：灰体小标题 + 与复选框同缩进，保持与其他分组一致的视觉层级
         row = group(L10n.settingsStealth, row)
         stealthRadios.values.forEach { rb ->
@@ -618,6 +619,7 @@ class StockliteConfigurable : Configurable {
                chartMACheckBox.isSelected      != state.enableChartMA ||
                chartVolumeCheckBox.isSelected  != state.enableChartVolume ||
                chartZeroLineCheckBox.isSelected != state.enableChartZeroLine ||
+               chartIntradayAvgCheckBox.isSelected != state.enableChartIntradayAvg ||
                tradeMarkerCheckBox.isSelected  != state.showTradeMarkers ||
                sealLotsCheckBox.isSelected     != state.enableSealLots ||
                sealShrinkCheckBox.isSelected   != state.enableSealShrinkAlert ||
@@ -668,6 +670,7 @@ class StockliteConfigurable : Configurable {
         state.enableChartMA = chartMACheckBox.isSelected
         state.enableChartVolume = chartVolumeCheckBox.isSelected
         state.enableChartZeroLine = chartZeroLineCheckBox.isSelected
+        state.enableChartIntradayAvg = chartIntradayAvgCheckBox.isSelected
         state.showTradeMarkers = tradeMarkerCheckBox.isSelected
         state.enableSealLots = sealLotsCheckBox.isSelected
         state.enableSealShrinkAlert = sealShrinkCheckBox.isSelected
@@ -725,6 +728,7 @@ class StockliteConfigurable : Configurable {
         chartMACheckBox.isSelected      = state.enableChartMA
         chartVolumeCheckBox.isSelected  = state.enableChartVolume
         chartZeroLineCheckBox.isSelected = state.enableChartZeroLine
+        chartIntradayAvgCheckBox.isSelected = state.enableChartIntradayAvg
         tradeMarkerCheckBox.isSelected  = state.showTradeMarkers
         sealLotsCheckBox.isSelected     = state.enableSealLots
         sealShrinkCheckBox.isSelected   = state.enableSealShrinkAlert

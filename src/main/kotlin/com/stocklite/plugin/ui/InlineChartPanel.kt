@@ -354,9 +354,11 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         val isCnHk = market.isEmpty() || market == "CN" || market == "HK"
         val suppressVol = market in setOf("KR", "TW", "IN")
         val hasVol = StockliteState.getInstance().enableChartVolume && !suppressVol && points.any { it.hasVolume }
+        // 日内均价线（VWAP）：仅日内图、设置开启、且源提供均价（或可由量近似）时绘制
+        val hasAvg = isIntraday && StockliteState.getInstance().enableChartIntradayAvg && points.any { it.hasAvg }
         fun num(d: Double) = if (d.isFinite()) "%.6f".format(d) else "null"
         val rawJs = points.joinToString(",") {
-            """{"time":${it.time},"price":${it.value},"open":${num(it.open)},"high":${num(it.high)},"low":${num(it.low)},"vol":${num(it.volume)}}"""
+            """{"time":${it.time},"price":${it.value},"open":${num(it.open)},"high":${num(it.high)},"low":${num(it.low)},"vol":${num(it.volume)},"avg":${num(it.avg)}}"""
         }
         val prevCloseLabel = L10n.chartPrevClose.replace("'", "\\'")
         val lblOpen  = L10n.chartOpen.replace("'", "\\'")
@@ -364,6 +366,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         val lblLow   = L10n.chartLow.replace("'", "\\'")
         val lblClose = L10n.chartClose.replace("'", "\\'")
         val lblVol   = L10n.chartVol.replace("'", "\\'")
+        val lblAvg   = L10n.chartAvg.replace("'", "\\'")
         // 日内百分比图的零轴线（0% = 昨收基准），可在设置中关闭
         val zeroLineJs = if (StockliteState.getInstance().enableChartZeroLine)
             "series.createPriceLine({price:0,color:'#666688',lineWidth:1,lineStyle:LightweightCharts.LineStyle.Solid,axisLabelVisible:true,title:'$prevCloseLabel'});"
@@ -518,6 +521,19 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     series.setData(data);
   }
 
+  // ── 日内均价线（VWAP）：与主图共用坐标（有昨收时为相对昨收的百分比）──
+  var HAS_AVG=${if (hasAvg) "true" else "false"};
+  var AVG_COL='#e8c547';
+  var avgMap={};
+  if(HAS_AVG){
+    var avgSeries=chart.addLineSeries({color:AVG_COL,lineWidth:1,priceLineVisible:false,
+      lastValueVisible:false,crosshairMarkerVisible:false});
+    avgSeries.setData(raw.filter(function(d){return d.avg!=null;}).map(function(d){
+      avgMap[d.time]=d.avg;
+      return {time:d.time,value:HAS?((d.avg-PREV)/PREV*100):d.avg};
+    }));
+  }
+
   // ── 成交量柱（底部叠加层，红绿与主图涨跌色一致）──
   var volSeries=null;
   function fmtVol(v){
@@ -609,9 +625,11 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     var col=chgPct!=null?(chgPct>=0?UP:DN):'#cdd6f4';
     var sign=chgPct!=null&&chgPct>=0?'+':'';
     var priceTxt=price!=null?(HAS_OHLC||HAS?price.toFixed(3):((price>=0?'+':'')+price.toFixed(2))):null;
+    var avgTxt=avgMap[p.time]!=null?'&nbsp;&nbsp;<span style="color:'+AVG_COL+'">$lblAvg <b>'+avgMap[p.time].toFixed(3)+'</b></span>':'';
     tip.innerHTML='<span style="color:#888aaa">'+ts+'</span>'
       +(chgPct!=null?'&nbsp;&nbsp;<b style="color:'+col+'">'+sign+chgPct.toFixed(2)+'%</b>':'')
       +(priceTxt!=null?'&nbsp;&nbsp;<b style="color:'+col+'">'+priceTxt+'</b>':'')
+      +avgTxt
       +(HAS_VOL&&volMap[p.time]?'&nbsp;&nbsp;<span style="color:#888aaa">$lblVol <b style="color:'+col+'">'+fmtVol(volMap[p.time])+'</b></span>':'')
       +(TRADE_TIPS[p.time]?'&nbsp;&nbsp;'+TRADE_TIPS[p.time]:'');
   });

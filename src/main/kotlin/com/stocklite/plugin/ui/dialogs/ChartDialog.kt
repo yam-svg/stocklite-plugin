@@ -126,9 +126,9 @@ class ChartDialog(
         }
         val pctStr = (if (changePercent >= 0) "+" else "") + "%.2f".format(changePercent) + "%"
 
-        // rawData 包含原始价格+成交量，供 tooltip 展示
+        // rawData 包含原始价格+成交量+均价，供 tooltip 展示
         val rawDataJs = points.joinToString(",") {
-            """{"time":${it.time},"price":${it.value},"vol":${if (it.volume.isFinite()) "%.6f".format(it.volume) else "null"}}"""
+            """{"time":${it.time},"price":${it.value},"vol":${if (it.volume.isFinite()) "%.6f".format(it.volume) else "null"},"avg":${if (it.avg.isFinite()) "%.6f".format(it.avg) else "null"}}"""
         }
 
         // prevClose > 0 时：Y 轴显示相对昨收的涨跌幅 %；否则显示绝对价格
@@ -136,7 +136,9 @@ class ChartDialog(
         val prevCloseJs = "%.6f".format(prevClose)
         // 成交量柱（设置开启且有数据时绘制）
         val hasVol = StockliteState.getInstance().enableChartVolume && points.any { it.hasVolume }
+        val hasAvg = StockliteState.getInstance().enableChartIntradayAvg && points.any { it.hasAvg }
         val lblVol = L10n.chartVol.replace("'", "\\'")
+        val lblAvg = L10n.chartAvg.replace("'", "\\'")
         val zeroLineJs = if (StockliteState.getInstance().enableChartZeroLine)
             """series.createPriceLine({
       price: 0, color: '#666688', lineWidth: 1,
@@ -179,6 +181,7 @@ body { background:#1e1e2e; color:#cdd6f4; font-family:system-ui,sans-serif; over
   const PREV_CLOSE = $prevCloseJs;
   const HAS_PREV   = ${ if (hasPrev) "true" else "false" };
   const HAS_VOL    = ${ if (hasVol) "true" else "false" };
+  const HAS_AVG    = ${ if (hasAvg) "true" else "false" };
   const UP_COLOR   = '${pal.upLine}';
   const DN_COLOR   = '${pal.dnLine}';
 
@@ -244,6 +247,19 @@ body { background:#1e1e2e; color:#cdd6f4; font-family:system-ui,sans-serif; over
   }
 
   series.setData(chartData.map(function(d) { return {time: d.time, value: d.value}; }));
+
+  // ── 日内均价线（VWAP），与主图共用坐标（有昨收时为相对昨收的百分比）──
+  var avgByTime = {};
+  if (HAS_AVG) {
+    var avgSeries = chart.addLineSeries({
+      color: '#e8c547', lineWidth: 1,
+      priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+    });
+    avgSeries.setData(rawData.filter(function(d) { return d.avg != null; }).map(function(d) {
+      avgByTime[d.time] = d.avg;
+      return { time: d.time, value: HAS_PREV ? ((d.avg - PREV_CLOSE) / PREV_CLOSE * 100) : d.avg };
+    }));
+  }
 
   // ── 成交量柱（底部叠加层，红绿与分时涨跌色一致）──
   function fmtVol(v){
@@ -312,10 +328,13 @@ body { background:#1e1e2e; color:#cdd6f4; font-family:system-ui,sans-serif; over
     var volLine = (HAS_VOL && volByTime[param.time])
       ? '<div style="font-size:12px;color:#888aaa">$lblVol <b style="color:' + color + '">' + fmtVol(volByTime[param.time]) + '</b></div>'
       : '';
+    var avgLine = (avgByTime[param.time] != null)
+      ? '<div style="font-size:12px;color:#e8c547">$lblAvg ' + avgByTime[param.time].toFixed(3) + '</div>'
+      : '';
 
     tip.innerHTML =
       '<div style="color:#888aaa;font-size:11px">' + hh + ':' + mm + '</div>' +
-      pctLine + priceLine + volLine;
+      pctLine + priceLine + avgLine + volLine;
     tip.style.display = 'block';
   });
 
