@@ -20,6 +20,10 @@ object MarketDataService {
     // 常量（移植自 src/main/utils/constants.ts）
     // ══════════════════════════════════════════════════════════════
 
+    /** 同花顺情绪指数（THS 自有板块 883404）。只有同花顺行情源，无新浪/东财/Yahoo 对应代码 */
+    const val THS_SENTIMENT_SYMBOL = "883404.THS"
+    const val THS_SENTIMENT_URL = "https://d.10jqka.com.cn/v6/realhead/48_883404/last.js"
+
     data class GlobalIndexConfig(
         val symbol: String, val code: String,
         val nameEn: String, val nameCn: String,
@@ -49,6 +53,8 @@ object MarketDataService {
         GlobalIndexConfig("399006.SZ","CYB",    "ChiNext",         "创业板指",   "CN", "Asia/Shanghai"),
         GlobalIndexConfig("000300.SS","CSI300", "CSI 300",         "沪深300",    "CN", "Asia/Shanghai"),
         GlobalIndexConfig("000688.SS","STAR50", "STAR 50",         "科创50",     "CN", "Asia/Shanghai"),
+        // 同花顺自有指数：点位型情绪指标（基日 2022-08-10，基点 1000），编制规则未公开
+        GlobalIndexConfig(THS_SENTIMENT_SYMBOL, "THS情绪", "THS Sentiment", "同花顺情绪指数", "CN", "Asia/Shanghai"),
         // ── 以下为"更多指数"扩展条目（optional，默认关闭）。Yahoo 无源的市场勿加：
         // 实测无数据/已下架——意大利FTSE MIB、波兰WIG20、葡萄牙PSI20、菲律宾PSEi、土耳其BIST100、俄罗斯RTSI、墨西哥IPC ──
         GlobalIndexConfig("^STOXX50E","STOXX50","EURO STOXX 50",   "欧洲STOXX50", "EU", "Europe/Paris",     true),
@@ -878,7 +884,7 @@ object MarketDataService {
     // 用途：① 行情层跳过不可达源（Yahoo 循环整层短路）；② 候选源全不可达且持续缺值 → 面板自动隐藏该指数；
     //       ③ 设置页"选择显示指数"逐个标注网络状态。网络环境变化（换出口/挂代理）后源恢复，指数自动回来。
     const val SRC_TENCENT = "tencent"; const val SRC_SINA = "sina"; const val SRC_EM = "em"
-    const val SRC_YAHOO = "yahoo"; const val SRC_CBOE = "cboe"
+    const val SRC_YAHOO = "yahoo"; const val SRC_CBOE = "cboe"; const val SRC_THS = "ths"
     private val srcOkTs      = java.util.concurrent.ConcurrentHashMap<String, Long>()   // 最近一次真实成功
     private val srcDownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()   // 失败拉黑截止
     private val srcProbeTs   = java.util.concurrent.ConcurrentHashMap<String, Long>()   // 最近一次主动探测
@@ -924,6 +930,8 @@ object MarketDataService {
             val (code, _) = HttpUtil.getWithStatus(CBOE_VIX_URL, label = "源探测-CBOE")
             code in 200..399 || code == 429
         }
+        SRC_THS -> HttpUtil.get(THS_SENTIMENT_URL, referer = "https://q.10jqka.com.cn/",
+            label = "源探测-同花顺") != null
         else -> true
     }
 
@@ -956,6 +964,7 @@ object MarketDataService {
 
     /** 指数的候选数据源（与取数层优先级一致）：主源在前、Yahoo 兜底在最后 */
     fun indexSourceKeys(symbol: String): List<String> = when {
+        symbol == THS_SENTIMENT_SYMBOL     -> listOf(SRC_THS)
         symbol == "^VIX"                    -> listOf(SRC_CBOE, SRC_YAHOO)
         TENCENT_HK_MAP.containsKey(symbol)  -> listOf(SRC_TENCENT, SRC_SINA, SRC_YAHOO)
         SINA_SYMBOL_MAP.containsKey(symbol) -> listOf(SRC_SINA, SRC_YAHOO)
@@ -1028,6 +1037,13 @@ object MarketDataService {
             }
         }
 
+        // 1.5 同花顺情绪指数：THS 自有板块指数，无新浪/东财/Yahoo 对应代码，独立源；收盘后仍返回当日终值
+        if (visibleIndexes.any { it.symbol == THS_SENTIMENT_SYMBOL }) {
+            val ths = fetchThsSentimentQuote(now)
+            recordSourceResult(SRC_THS, ths != null)
+            ths?.let { quoteMap[THS_SENTIMENT_SYMBOL] = it; delayMap[THS_SENTIMENT_SYMBOL] = false }
+        }
+
         // 2. 新浪批量（A 股 / 美股粗行情 / 全球指数 b_ 兜底位）
         // 沪深（sh/sz）、港股新浪兜底（rt_hk）为实时行情；海外指数（gb_/b_）新浪标明"至少延时15分钟"
         // b_ 码与常规批量合并为同一请求，不增加接口调用次数；数值先入表，后面由东财批量覆盖，
@@ -1068,6 +1084,7 @@ object MarketDataService {
 
         // 3. Yahoo 兜底（东财没有代码的指数 + 东财失败时的后备）——免费接口，约15分钟延迟，本身没必要跟着5秒刷新
         for (item in visibleIndexes) {
+            if (item.symbol == THS_SENTIMENT_SYMBOL) continue   // THS 自有代码，Yahoo 必然无此标的
             val sinaKey = SINA_SYMBOL_MAP[item.symbol]
             if (sinaKey != null && quoteMap.containsKey(sinaKey)) continue
             if (quoteMap.containsKey(item.symbol)) continue  // 新浪 b_ / 东财批量层已有值
@@ -1138,6 +1155,37 @@ object MarketDataService {
         }
         return GlobalQuoteResult(visibleQuotes, yahooRateLimited, hiddenOffline)
     }
+
+    // ── 同花顺情绪指数 883404 ──────────────────────────────────────────
+    // THS 行情接口实测免鉴权（无需 Cookie / Hexin-V），实时快照在 15:00 收盘后仍返回当日终值。
+    // 字段：10=现价 6=昨收 199112=涨跌幅% 264648=涨跌额 updateTime=行情归属时刻。
+    private var thsSentimentCache: Pair<Double, Double>? = null
+    private var thsSentimentCacheAt = 0L
+    private val THS_QUOTE_FRESH_TTL = 10_000L
+
+    private fun fetchThsSentimentQuote(now: Long): Pair<Double, Double>? {
+        if (now - thsSentimentCacheAt < THS_QUOTE_FRESH_TTL) return thsSentimentCache
+        val raw = HttpUtil.get(THS_SENTIMENT_URL, referer = "https://q.10jqka.com.cn/",
+            label = "全球指数-同花顺情绪") ?: return thsSentimentCache
+        val parsed = try {
+            val items = JSONObject(thsJsonBody(raw)).optJSONObject("items")
+            val price = items?.optString("10")?.toDoubleOrNull() ?: Double.NaN
+            val prev  = items?.optString("6")?.toDoubleOrNull() ?: Double.NaN
+            if (!price.isFinite() || !prev.isFinite() || price <= 0 || prev <= 0) null
+            else {
+                // 涨跌幅以涨跌额/昨收 为准，缺失时用昨收自算
+                val pct = items?.optString("199112")?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                    ?: ((price - prev) / prev * 100)
+                price to pct
+            }
+        } catch (_: Exception) { null }
+        if (parsed != null) { thsSentimentCache = parsed; thsSentimentCacheAt = now }
+        // 旧值最多沿用 10 分钟（与 VIX 同口径）：再久宁可显示空值，也不展示冻结数据
+        return parsed ?: thsSentimentCache.takeIf { now - thsSentimentCacheAt < 600_000L }
+    }
+
+    /** 同花顺 JSONP 包装：quotebridge_xxx({...}) */
+    fun thsJsonBody(raw: String): String = raw.substringAfter('(').substringBeforeLast(')')
 
     /** CBOE 官方延迟 VIX 行情（约15分钟）：解析失败时复用最近一次缓存，避免 5 秒轮询打同一接口 */
     private fun fetchCboeVixQuote(now: Long): Pair<Double, Double>? {

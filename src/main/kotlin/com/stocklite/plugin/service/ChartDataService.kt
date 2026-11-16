@@ -120,6 +120,9 @@ object ChartDataService {
     }
 
     fun getGlobalIntraday(yahooSymbol: String): List<ChartPoint> {
+        // 同花顺情绪指数：THS 自有板块，只有同花顺分时源
+        if (yahooSymbol == MarketDataService.THS_SENTIMENT_SYMBOL)
+            return withApproxAvg(fetchThsSentimentIntraday())
         val sinaSymbol = CN_SINA_MAP[yahooSymbol]
         if (sinaSymbol != null) {
             val pts = fetchSinaKline(sinaSymbol, scale = 1, datalen = 600)
@@ -187,6 +190,9 @@ object ChartDataService {
      * @param count   数据点数量
      */
     fun getHistoryKLine(symbol: String, period: String, count: Int): List<ChartPoint> {
+        // 同花顺情绪指数：按年归档日线，周/月本地重采样
+        if (symbol == MarketDataService.THS_SENTIMENT_SYMBOL)
+            return resampleDaily(fetchThsSentimentDaily(), period, count)
         // 股票扩展周期单独分流，避免影响指数/期货/基金/加密的既有路径
         if (period in STOCK_EXTRA_PERIODS) return getStockHistoryKLine(symbol, period, count)
         // 期货（国内/外盘）→ 新浪期货日K接口；周/月无原生接口，本地重采样
@@ -1241,6 +1247,74 @@ object ChartDataService {
             }
             list
         } catch (_: Exception) { emptyList() }
+    }
+
+    // ── 同花顺情绪指数（883404）────────────────────────────────────────
+    // THS 自有板块指数，接口免鉴权；JSONP 包装由 MarketDataService.thsJsonBody 拆掉。
+    // 分时 data 行："HHMM,指数价,累计成交额,成分股均价,累计成交量"。
+    // 第 4 列是成分股算术均价（约 12 元），与指数点位不同量纲，不能直接当均价线；
+    // 均价线交给 withApproxAvg 用指数价按成交量增量加权重算。
+
+    private const val THS_SENTIMENT_BASE = "https://d.10jqka.com.cn/v6"
+    private const val THS_SENTIMENT_REFERER = "https://q.10jqka.com.cn/"
+
+    private fun fetchThsSentimentIntraday(): List<ChartPoint> {
+        val raw = HttpUtil.get("$THS_SENTIMENT_BASE/time/48_883404/last.js",
+            referer = THS_SENTIMENT_REFERER, label = "情绪指数-分时") ?: return emptyList()
+        return try {
+            val obj = JSONObject(MarketDataService.thsJsonBody(raw)).optJSONObject("48_883404")
+                ?: return emptyList()
+            val zone = ZoneId.of("Asia/Shanghai")
+            // 用响应自带日期而非本地今天：盘前/休市时接口回落的是上一交易日
+            val day = obj.optJSONArray("dates")?.optString(0).orEmpty()
+            val date = if (day.length == 8) java.time.LocalDate.parse(day, java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+                       else java.time.LocalDate.now(zone)
+            val list = mutableListOf<ChartPoint>()
+            var prevVol = 0.0
+            for (row in obj.optString("data").split(';')) {
+                val f = row.split(',')
+                if (f.size < 5 || f[0].length != 4) continue
+                val price = f[1].toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+                val cumVol = f[4].toDoubleOrNull() ?: 0.0
+                val vol = (cumVol - prevVol).coerceAtLeast(0.0)
+                prevVol = cumVol
+                val hh = f[0].take(2).toIntOrNull() ?: continue
+                val mm = f[0].takeLast(2).toIntOrNull() ?: continue
+                val ts = java.time.LocalDateTime.of(date, java.time.LocalTime.of(hh, mm))
+                    .atZone(zone).toInstant().epochSecond
+                list.add(ChartPoint(time = ts, value = price, volume = vol))
+            }
+            list
+        } catch (_: Exception) { emptyList() }
+    }
+
+    /** 日线按年归档（daily），合并自指数发布（2022-08-10）起的全部历史；单年失败跳过 */
+    private fun fetchThsSentimentDaily(): List<ChartPoint> {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val thisYear = java.time.LocalDate.now(zone).year
+        val list = mutableListOf<ChartPoint>()
+        for (year in 2022..thisYear) {
+            val raw = HttpUtil.get("$THS_SENTIMENT_BASE/line/48_883404/01/$year.js",
+                referer = THS_SENTIMENT_REFERER, label = "情绪指数-日线") ?: continue
+            try {
+                val data = JSONObject(MarketDataService.thsJsonBody(raw)).optString("data")
+                for (row in data.split(';')) {
+                    val f = row.split(',')
+                    if (f.size < 6 || f[0].length != 8) continue
+                    val close = f[4].toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+                    val ts = java.time.LocalDate.parse(f[0], java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+                        .atStartOfDay(zone).toInstant().epochSecond
+                    list.add(ChartPoint(
+                        time = ts, value = close,
+                        open = f[1].toDoubleOrNull() ?: Double.NaN,
+                        high = f[2].toDoubleOrNull() ?: Double.NaN,
+                        low  = f[3].toDoubleOrNull() ?: Double.NaN,
+                        volume = f[5].toDoubleOrNull() ?: Double.NaN
+                    ))
+                }
+            } catch (_: Exception) { /* 单年解析失败不影响其它年份 */ }
+        }
+        return list.sortedBy { it.time }
     }
 
     // ── Fund NAV history（天天基金 pingzhongdata）─────────────────────────

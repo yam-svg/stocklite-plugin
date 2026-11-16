@@ -305,6 +305,7 @@ class GlobalPanel : JPanel(BorderLayout()),
     }
 
     private fun buildIndexUrl(symbol: String): String = when {
+        symbol == MarketDataService.THS_SENTIMENT_SYMBOL -> "https://q.10jqka.com.cn/gn/detail/code/883404/"
         symbol == "000001.SS" -> "https://quote.eastmoney.com/zs000001.html"
         symbol == "399001.SZ" -> "https://quote.eastmoney.com/zs399001.html"
         symbol == "399006.SZ" -> "https://quote.eastmoney.com/zs399006.html"
