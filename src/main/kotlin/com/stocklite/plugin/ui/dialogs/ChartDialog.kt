@@ -143,7 +143,6 @@ class ChartDialog(
             """series.createPriceLine({
       price: 0, color: '#666688', lineWidth: 1,
       lineStyle: LightweightCharts.LineStyle.Solid,
-      axisLabelVisible: true, title: '${L10n.chartPrevClose}',
     });"""
         else ""
 

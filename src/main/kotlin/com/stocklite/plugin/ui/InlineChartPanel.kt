@@ -386,9 +386,9 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         val lblClose = L10n.chartClose.replace("'", "\\'")
         val lblVol   = L10n.chartVol.replace("'", "\\'")
         val lblAvg   = L10n.chartAvg.replace("'", "\\'")
-        // 日内百分比图的零轴线（0% = 昨收基准），可在设置中关闭
+        // 日内百分比图的零轴线（0% 基准），可在设置中关闭；只画线，右侧刻度已能读出数值
         val zeroLineJs = if (StockliteState.getInstance().enableChartZeroLine)
-            "series.createPriceLine({price:0,color:'#666688',lineWidth:1,lineStyle:LightweightCharts.LineStyle.Solid,axisLabelVisible:true,title:'$prevCloseLabel'});"
+            "series.createPriceLine({price:0,color:'#666688',lineWidth:1,lineStyle:LightweightCharts.LineStyle.Solid});"
         else ""
         val timeVisible = if (isIntraday) "true" else "false"
 
