@@ -55,7 +55,7 @@ object ChartDataService {
     /**
      * 分时备用源：新浪环球指数分钟线（symbol → 新浪代码）。东财 push2 与 Yahoo 同时
      * 不可达时兜底；接口返回北京时间 "HH:mm" 行，覆盖欧/亚/美主要指数。
-     * 未收录（新浪无分钟线）：^MERV ^NSEI ^KLSE ^SET.BK ^VNINDEX.VN ^TASI.SR
+     * 未收录（新浪无分钟线）：^MERV ^NSEI ^KLSE ^SET.BK ^TASI.SR
      * ^TA125.TA ^J203.JO ^OMXSPI，这些仍走东财/Yahoo。
      */
     private val SINA_GI_MINUTE = mapOf(
@@ -64,7 +64,7 @@ object ChartDataService {
         "^BSESN" to "SENSEX", "^BVSP" to "IBOV",   "^GSPTSE" to "GSPTSE",
         "^STOXX50E" to "SX5E", "^SSMI" to "SWI20", "^AEX" to "AEX",
         "^IBEX" to "IBEX",    "^STI" to "STI",     "^JKSE" to "JCI",
-        "^EGX30.CA" to "CASE",
+        "^EGX30.CA" to "CASE", "^VNINDEX.VN" to "VNI",
     )
 
     /** 分时备用源：新浪美股指数 5 分钟线（大陆可达，仅取最后一个交易日） */
@@ -137,9 +137,15 @@ object ChartDataService {
             if (pts.size >= 2) return withApproxAvg(pts)
         }
         // 全球指数东财主源（大陆网络 Yahoo 不可达）；东财无代码或失败仍落备用源
-        MarketDataService.emIndexChartCode(yahooSymbol)?.let { code ->
-            val pts = fetchEmIndexIntraday(code)
-            if (pts.isNotEmpty()) return pts
+        if (System.currentTimeMillis() >= emIntradayRetryAt) {
+            MarketDataService.emIndexChartCode(yahooSymbol)?.let { code ->
+                val pts = fetchEmIndexIntraday(code)
+                if (pts.isNotEmpty()) {
+                    emIntradayRetryAt = 0L
+                    return pts
+                }
+                emIntradayRetryAt = System.currentTimeMillis() + 60_000
+            }
         }
         // 分时兜底：新浪环球指数分钟线（大陆可达，1 分钟粒度，东财/Yahoo 同时不可用时的主用备源）
         SINA_GI_MINUTE[yahooSymbol]?.let { code ->
@@ -619,6 +625,12 @@ object ChartDataService {
     // 改以东财为主源（数值与 Yahoo 逐分不差，实测见 MarketDataService.EM_INDEX_CODE 注释），Yahoo 兜底。
 
     private val EM_UT = "bd1d9ddb04089700cf9c27f6f7426281"   // 与 MarketDataService 保持一致
+
+    /**
+     * 东财被整段封锁时单次拉取需 7~10s（3 次重试 + IPv6 兜底），失败后 60s 内直接跳过，
+     * 免得每次切图都先等一轮超时；成功后立即清除。
+     */
+    @Volatile private var emIntradayRetryAt = 0L
 
     /** push2 随机断连是常态，递增退避重试 */
     private fun emGet(url: String, label: String, attempts: Int = 3): String? {
