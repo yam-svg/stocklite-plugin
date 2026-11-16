@@ -20,10 +20,18 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         const val PANEL_HEIGHT = 280
 
         // Period constants
-        const val PERIOD_INTRADAY = "INTRADAY"
-        const val PERIOD_DAILY    = "DAILY"
-        const val PERIOD_WEEKLY   = "WEEKLY"
-        const val PERIOD_MONTHLY  = "MONTHLY"
+        const val PERIOD_INTRADAY  = "INTRADAY"
+        const val PERIOD_FIVE_DAY  = "FIVE_DAY"
+        const val PERIOD_DAILY     = "DAILY"
+        const val PERIOD_WEEKLY    = "WEEKLY"
+        const val PERIOD_MONTHLY   = "MONTHLY"
+        const val PERIOD_QUARTERLY = "QUARTERLY"
+        const val PERIOD_YEARLY    = "YEARLY"
+        const val PERIOD_MIN30     = "MIN30"
+        const val PERIOD_MIN60     = "MIN60"
+        const val PERIOD_MIN120    = "MIN120"
+
+        private val MINUTE_PERIODS = setOf(PERIOD_MIN30, PERIOD_MIN60, PERIOD_MIN120)
     }
 
     private var chartBrowser: CefChartBrowser? = null
@@ -38,17 +46,68 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     private var currentFetchIntraday: (() -> List<ChartDataService.ChartPoint>)? = null
     private var currentPeriod    = PERIOD_INTRADAY
 
+    private var stockChart   = false
+    private var syncingPeriod = false
+    private var minuteComboEnabled = false
+
     private val infoLabel     = JLabel("", SwingConstants.LEFT)
     private val closeBtn      = JButton("✕")
     private val browserHolder = JPanel(BorderLayout())
+    private val periodBar     = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
 
     // Period toggle buttons
     private val periodBtns = linkedMapOf(
-        PERIOD_INTRADAY to JButton(),
-        PERIOD_DAILY    to JButton(),
-        PERIOD_WEEKLY   to JButton(),
-        PERIOD_MONTHLY  to JButton()
+        PERIOD_INTRADAY  to JButton(),
+        PERIOD_FIVE_DAY  to JButton(),
+        PERIOD_DAILY     to JButton(),
+        PERIOD_WEEKLY    to JButton(),
+        PERIOD_MONTHLY   to JButton(),
+        PERIOD_QUARTERLY to JButton(),
+        PERIOD_YEARLY    to JButton()
     )
+
+    private data class MinuteItem(val period: String?) {
+        override fun toString(): String = when (period) {
+            null           -> L10n.chartPeriodMinute
+            PERIOD_MIN30   -> L10n.chartPeriodMin30
+            PERIOD_MIN60   -> L10n.chartPeriodMin60
+            else           -> L10n.chartPeriodMin120
+        }
+    }
+
+    private val minuteItems = listOf(
+        MinuteItem(null), MinuteItem(PERIOD_MIN30),
+        MinuteItem(PERIOD_MIN60), MinuteItem(PERIOD_MIN120)
+    )
+
+    private val minuteCombo: JComboBox<MinuteItem> = JComboBox(minuteItems.toTypedArray()).apply {
+        background = Color(0x1e1e2e)
+        foreground = Color(0xcdd6f4)
+        font = font.deriveFont(11f)
+        preferredSize = Dimension(74, 22)
+        maximumRowCount = 3
+        isFocusable = false
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        border = BorderFactory.createLineBorder(Color(0x3a3a5a))
+        renderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>?, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean
+            ): Component {
+                val lbl = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus) as JLabel
+                val placeholder = (value as? MinuteItem)?.period == null
+                lbl.font = lbl.font.deriveFont(11f)
+                lbl.isOpaque = true
+                lbl.background = if (isSelected) Color(0x3a3a5a) else Color(0x1e1e2e)
+                lbl.foreground = when {
+                    !minuteComboEnabled -> Color(0x555568)
+                    placeholder -> Color(0x888aaa)
+                    else -> Color(0xcdd6f4)
+                }
+                lbl.border = BorderFactory.createEmptyBorder(0, 4, 0, 2)
+                return lbl
+            }
+        }
+    }
 
     init {
         isVisible = false
@@ -73,10 +132,8 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         }
 
         // ── 周期切换栏 ──
-        val periodBar = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
-            background = Color(0x1e1e2e)
-            border = BorderFactory.createEmptyBorder(0, 6, 0, 6)
-        }
+        periodBar.background = Color(0x1e1e2e)
+        periodBar.border = BorderFactory.createEmptyBorder(0, 6, 0, 6)
         periodBtns.forEach { (key, btn) ->
             btn.apply {
                 isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
@@ -88,8 +145,20 @@ class InlineChartPanel : JPanel(BorderLayout()) {
             }
             periodBar.add(btn)
         }
+        minuteCombo.addActionListener {
+            if (syncingPeriod) return@addActionListener
+            val p = (minuteCombo.selectedItem as? MinuteItem)?.period
+            if (p == null) {
+                // 占位项只作标签；选中它不应让下拉与当前周期脱节
+                highlightPeriodBtn(currentPeriod)
+                return@addActionListener
+            }
+            selectPeriod(p)
+        }
+        periodBar.add(minuteCombo)
         updatePeriodButtonTexts()
         highlightPeriodBtn(PERIOD_INTRADAY)
+        updatePeriodControlsVisibility()
 
         header.add(infoLabel, BorderLayout.CENTER)
         header.add(closeBtn,  BorderLayout.EAST)
@@ -112,6 +181,8 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     ) {
         closeBtn.toolTipText = L10n.chartCloseTip
         updatePeriodButtonTexts()
+        stockChart = ChartDataService.isStockSymbol(displaySymbol)
+        updatePeriodControlsVisibility()
 
         currentName          = displayName   // 存原名，头部渲染时过隐秘模式（见 headerName）
         currentSymbol        = displaySymbol
@@ -132,6 +203,18 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         val hasIntraday = fetchData != null
         periodBtns[PERIOD_INTRADAY]?.isEnabled = hasIntraday
         periodBtns[PERIOD_INTRADAY]?.foreground = if (hasIntraday) Color(0x888aaa) else Color(0x555568)
+
+        // 新增周期仅对股票开放；港股无分钟K，美股本期三项均不开放
+        val fiveDayOk = stockChart && ChartDataService.stockSupportsFiveDay(displaySymbol)
+        val quarterOk = stockChart && ChartDataService.stockSupportsQuarterYear(displaySymbol)
+        val minuteOk  = stockChart && ChartDataService.stockSupportsMinuteK(displaySymbol)
+        setPeriodBtnEnabled(PERIOD_FIVE_DAY,  fiveDayOk,  L10n.chartPeriodFiveDayUnsupported)
+        setPeriodBtnEnabled(PERIOD_QUARTERLY, quarterOk,  L10n.chartPeriodQuarterYearUnsupported)
+        setPeriodBtnEnabled(PERIOD_YEARLY,    quarterOk,  L10n.chartPeriodQuarterYearUnsupported)
+        minuteCombo.isEnabled = minuteOk
+        minuteComboEnabled = minuteOk
+        minuteCombo.toolTipText = if (minuteOk) L10n.chartPeriodMinute else L10n.chartMinuteUnsupported
+
         val defaultPeriod = if (hasIntraday) PERIOD_INTRADAY else PERIOD_DAILY
         currentPeriod = defaultPeriod
         highlightPeriodBtn(defaultPeriod)
@@ -168,7 +251,13 @@ class InlineChartPanel : JPanel(BorderLayout()) {
             "<b style='color:$color'>$sign${Fmt.value(totalPnl)}</b></html>"
 
         // 隐藏周期切换栏
+        stockChart = false
+        updatePeriodControlsVisibility()
         periodBtns.values.forEach { it.isEnabled = false; it.foreground = Color(0x555568) }
+        minuteCombo.isEnabled = false
+        minuteComboEnabled = false
+        syncingPeriod = true
+        try { minuteCombo.selectedItem = minuteItems.first() } finally { syncingPeriod = false }
 
         preferredSize = Dimension(0, PANEL_HEIGHT)
         isVisible = true
@@ -200,6 +289,10 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     private fun selectPeriod(period: String) {
         if (currentSymbol.isEmpty()) return
         if (period == PERIOD_INTRADAY && currentFetchIntraday == null) return
+        if (period == PERIOD_FIVE_DAY && !ChartDataService.stockSupportsFiveDay(currentSymbol)) return
+        if (period in MINUTE_PERIODS && !ChartDataService.stockSupportsMinuteK(currentSymbol)) return
+        if ((period == PERIOD_QUARTERLY || period == PERIOD_YEARLY) &&
+            !ChartDataService.stockSupportsQuarterYear(currentSymbol)) return
         currentPeriod = period
         highlightPeriodBtn(period)
         loadCurrentPeriod()
@@ -211,6 +304,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         val id = ++loadId
         val sym = currentSymbol
         val market = currentMarket
+        val fiveDayMarket = ChartDataService.stockMarketOf(sym)
         val period = currentPeriod
         val fetchIntraday = currentFetchIntraday
         val prevClose = currentPrevClose
@@ -226,12 +320,40 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                 .map { TradeMarkerUtil.TradeLite(it.tradeAt, it.tradeType, it.price, it.quantity) }
 
         ApplicationManager.getApplication().executeOnPooledThread {
+            // 五日分时单独取数：5 日拼接、每日 prec，trade marker 仍需按交易日对齐
+            if (period == PERIOD_FIVE_DAY) {
+                val points = ChartDataService.getStockFiveDayIntraday(sym)
+                // 只保留五日窗口内的交易，避免更早的交易被 match 的“顺延到下一根 bar”误标到首日
+                val shZone = ZoneId.of("Asia/Shanghai")
+                val firstDay = points.firstOrNull()?.let {
+                    Instant.ofEpochSecond(it.time).atZone(shZone).toLocalDate()
+                }
+                val inRange = if (firstDay == null) emptyList() else tradesSnapshot.filter {
+                    Instant.ofEpochMilli(it.tradeAt).atZone(shZone).toLocalDate() >= firstDay
+                }
+                val tradeMarkers = TradeMarkerUtil.match(inRange, points.map { it.time })
+                SwingUtilities.invokeLater {
+                    if (loadId != id) return@invokeLater
+                    b.loadHtml(
+                        if (points.isEmpty()) errorHtml()
+                        else buildChartHtml(points, 0.0, 0.0, isIntraday = false, period = period,
+                            market = fiveDayMarket, tradeMarkers = tradeMarkers),
+                        "http://stocklite.local/"
+                    )
+                }
+                return@executeOnPooledThread
+            }
             val points = when (period) {
-                PERIOD_INTRADAY -> fetchIntraday?.invoke() ?: emptyList()
-                PERIOD_DAILY    -> ChartDataService.getHistoryKLine(sym, "daily",   2000)
-                PERIOD_WEEKLY   -> ChartDataService.getHistoryKLine(sym, "weekly",  1000)
-                PERIOD_MONTHLY  -> ChartDataService.getHistoryKLine(sym, "monthly", 300)
-                else            -> fetchIntraday?.invoke() ?: emptyList()
+                PERIOD_INTRADAY   -> fetchIntraday?.invoke() ?: emptyList()
+                PERIOD_DAILY      -> ChartDataService.getHistoryKLine(sym, "daily",   2000)
+                PERIOD_WEEKLY     -> ChartDataService.getHistoryKLine(sym, "weekly",  1000)
+                PERIOD_MONTHLY    -> ChartDataService.getHistoryKLine(sym, "monthly", 300)
+                PERIOD_QUARTERLY  -> ChartDataService.getHistoryKLine(sym, "quarterly", 80)
+                PERIOD_YEARLY     -> ChartDataService.getHistoryKLine(sym, "yearly", 40)
+                PERIOD_MIN30      -> ChartDataService.getHistoryKLine(sym, "m30", 1000)
+                PERIOD_MIN60      -> ChartDataService.getHistoryKLine(sym, "m60", 800)
+                PERIOD_MIN120     -> ChartDataService.getHistoryKLine(sym, "m120", 400)
+                else              -> fetchIntraday?.invoke() ?: emptyList()
             }
             val usePrevClose = period == PERIOD_INTRADAY  // only intraday uses prevClose baseline
             // 领涨股等入口不直接提供昨收：用最新分时价与涨跌幅反推，保证昨收基准线可用
@@ -240,10 +362,18 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                 val derived = points.last().value / (1.0 + changePercent / 100.0)
                 if (derived.isFinite() && derived > 0.0) derived else prevClose
             } else prevClose
+            // 分钟K只覆盖最近一段，先剔除窗口前的交易，避免误标到第一根 bar（日/周/月等长周期保持原逻辑）
+            val markerTrades = if (period in MINUTE_PERIODS && points.isNotEmpty()) {
+                val shZone = ZoneId.of("Asia/Shanghai")
+                val firstDay = Instant.ofEpochSecond(points.first().time).atZone(shZone).toLocalDate()
+                tradesSnapshot.filter {
+                    Instant.ofEpochMilli(it.tradeAt).atZone(shZone).toLocalDate() >= firstDay
+                }
+            } else tradesSnapshot
             // 日内无成交时刻信息，用价格反查曲线定位；K 线按交易日对齐
             val tradeMarkers =
                 if (period == PERIOD_INTRADAY) TradeMarkerUtil.matchIntraday(tradesSnapshot, points.map { it.time to it.value })
-                else TradeMarkerUtil.match(tradesSnapshot, points.map { it.time })
+                else TradeMarkerUtil.match(markerTrades, points.map { it.time })
             SwingUtilities.invokeLater {
                 if (loadId != id) return@invokeLater
                 b.loadHtml(
@@ -256,10 +386,31 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     }
 
     private fun updatePeriodButtonTexts() {
-        periodBtns[PERIOD_INTRADAY]?.text = L10n.chartPeriodIntraday
-        periodBtns[PERIOD_DAILY]?.text    = L10n.chartPeriodDaily
-        periodBtns[PERIOD_WEEKLY]?.text   = L10n.chartPeriodWeekly
-        periodBtns[PERIOD_MONTHLY]?.text  = L10n.chartPeriodMonthly
+        periodBtns[PERIOD_INTRADAY]?.text  = L10n.chartPeriodIntraday
+        periodBtns[PERIOD_FIVE_DAY]?.text  = L10n.chartPeriodFiveDay
+        periodBtns[PERIOD_DAILY]?.text     = L10n.chartPeriodDaily
+        periodBtns[PERIOD_WEEKLY]?.text    = L10n.chartPeriodWeekly
+        periodBtns[PERIOD_MONTHLY]?.text   = L10n.chartPeriodMonthly
+        periodBtns[PERIOD_QUARTERLY]?.text = L10n.chartPeriodQuarterly
+        periodBtns[PERIOD_YEARLY]?.text    = L10n.chartPeriodYearly
+        minuteCombo.repaint()
+    }
+
+    private fun setPeriodBtnEnabled(period: String, enabled: Boolean, disabledTip: String) {
+        val btn = periodBtns[period] ?: return
+        btn.isEnabled = enabled
+        btn.foreground = if (enabled) Color(0x888aaa) else Color(0x555568)
+        btn.toolTipText = if (enabled) null else disabledTip
+    }
+
+    /** 新增周期控件只对股票展示；盈亏/指数/期货/基金/加密只保留原四个周期 */
+    private fun updatePeriodControlsVisibility() {
+        periodBtns[PERIOD_FIVE_DAY]?.isVisible  = stockChart
+        periodBtns[PERIOD_QUARTERLY]?.isVisible = stockChart
+        periodBtns[PERIOD_YEARLY]?.isVisible    = stockChart
+        minuteCombo.isVisible = stockChart
+        periodBar.revalidate()
+        periodBar.repaint()
     }
 
     private fun highlightPeriodBtn(selected: String) {
@@ -272,6 +423,13 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                 if (btn.isEnabled) btn.foreground = Color(0x888aaa)
                 btn.font = btn.font.deriveFont(Font.PLAIN, 11f)
             }
+        }
+        // 分钟周期没有独立按钮，用下拉框同步；其它周期回到“分钟K”占位
+        val minuteKey = selected.takeIf { it in MINUTE_PERIODS }
+        val target = minuteItems.first { it.period == minuteKey }
+        if (minuteCombo.selectedItem != target) {
+            syncingPeriod = true
+            try { minuteCombo.selectedItem = target } finally { syncingPeriod = false }
         }
     }
 
@@ -352,6 +510,8 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                               "#26a69a","rgba(38,166,154,.05)","rgba(38,166,154,.30)")
         }
 
+        val isFiveDay = period == PERIOD_FIVE_DAY
+        val isMinute  = period in MINUTE_PERIODS
         val hasPrev = isIntraday && prevClose > 0.0
         val prevJs  = "%.6f".format(prevClose)
         // A 股日内：同花顺式固定交易日轴（9:30–15:00，午休压缩）+ 昨收居中的对称纵轴
@@ -368,16 +528,17 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         // 蜡烛图仅用于日/周/月K线；日内走势保持折线/面积图。
         // 且只有当绝大多数数据点都带真实开高低收时才画蜡烛图，否则保留折线/面积图（不伪造K线）
         val ohlcCount = points.count { it.hasOhlc }
-        val hasOhlc = !isIntraday && points.isNotEmpty() && ohlcCount >= points.size * 0.8
+        val hasOhlc = !isIntraday && !isFiveDay && points.isNotEmpty() && ohlcCount >= points.size * 0.8
         // 成交量：CN/HK 用新浪/腾讯数据（可靠）；KR/TW/IN Yahoo 返回的是合约数或未知单位，屏蔽。
         val isCnHk = market.isEmpty() || market == "CN" || market == "HK"
         val suppressVol = market in setOf("KR", "TW", "IN")
         val hasVol = StockliteState.getInstance().enableChartVolume && !suppressVol && points.any { it.hasVolume }
-        // 日内均价线（VWAP）：仅日内图、设置开启、且源提供均价（或可由量近似）时绘制
-        val hasAvg = isIntraday && StockliteState.getInstance().enableChartIntradayAvg && points.any { it.hasAvg }
+        // 日内均价线（VWAP）：日内与五日分时、设置开启、且源提供均价（或可由量近似）时绘制
+        val hasAvg = (isIntraday || isFiveDay) &&
+            StockliteState.getInstance().enableChartIntradayAvg && points.any { it.hasAvg }
         fun num(d: Double) = if (d.isFinite()) "%.6f".format(d) else "null"
         val rawJs = points.joinToString(",") {
-            """{"time":${it.time},"price":${it.value},"open":${num(it.open)},"high":${num(it.high)},"low":${num(it.low)},"vol":${num(it.volume)},"avg":${num(it.avg)}}"""
+            """{"time":${it.time},"price":${it.value},"open":${num(it.open)},"high":${num(it.high)},"low":${num(it.low)},"vol":${num(it.volume)},"avg":${num(it.avg)},"prec":${num(it.prec)}}"""
         }
         val prevCloseLabel = L10n.chartPrevClose.replace("'", "\\'")
         val lblOpen  = L10n.chartOpen.replace("'", "\\'")
@@ -390,7 +551,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         val zeroLineJs = if (StockliteState.getInstance().enableChartZeroLine)
             "series.createPriceLine({price:0,color:'#666688',lineWidth:1,lineStyle:LightweightCharts.LineStyle.Solid});"
         else ""
-        val timeVisible = if (isIntraday) "true" else "false"
+        val timeVisible = if (isIntraday || isFiveDay || isMinute) "true" else "false"
 
         // ── 买卖点标记（B/S）：字母标签 + 竖直短线指向 K 线（同主流软件），+ 悬浮明细 ──
         val BUY_COL  = "#ff5b5b"   // 买入：红色标签，置于柱下方
@@ -415,10 +576,14 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
         // 初始可见 K 线根数（滚动查看历史；日K显示半年，周K显示2年，月K显示5年）
         val initBars = when (period) {
-            PERIOD_DAILY   -> 120
-            PERIOD_WEEKLY  -> 104
-            PERIOD_MONTHLY -> 60
-            else           -> 0   // 日内：fitContent
+            PERIOD_DAILY     -> 120
+            PERIOD_WEEKLY    -> 104
+            PERIOD_MONTHLY   -> 60
+            PERIOD_QUARTERLY -> 40
+            PERIOD_MIN30     -> 160
+            PERIOD_MIN60     -> 120
+            PERIOD_MIN120    -> 80
+            else             -> 0   // 日内/五日/年K：fitContent
         }
 
         return """<!DOCTYPE html><html><head><meta charset="UTF-8">
@@ -435,6 +600,9 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
 .tm-lbl{position:absolute;font:bold 10px/14px system-ui,sans-serif;white-space:nowrap;
   padding:0 3px;border-radius:2px;pointer-events:none;z-index:6;display:none;color:#fff;}
 .tm-line{position:absolute;width:1px;pointer-events:none;z-index:6;display:none;}
+.day-line{position:absolute;top:0;bottom:0;width:1px;background:#3a3a5a;pointer-events:none;z-index:4;display:none;}
+.day-lbl{position:absolute;top:2px;font:10px/1.2 system-ui,sans-serif;color:#888aaa;
+  background:rgba(30,30,46,.78);padding:0 3px;border-radius:2px;pointer-events:none;z-index:4;display:none;}
 </style>
 </head><body>
 <div id="infobar"></div><div id="chart"><div id="hi" class="hl-lbl"></div><div id="lo" class="hl-lbl"></div></div>
@@ -447,6 +615,8 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   var MT=HAS_VOL?0.08:0.08, MB=HAS_VOL?0.28:0.08;
   var IS_CN=${if (isCnHk) "true" else "false"};
   var ISINTRADAY=${if (isIntraday) "true" else "false"};
+  var IS5D=${if (isFiveDay) "true" else "false"};
+  var ISMINUTE=${if (isMinute) "true" else "false"};
   var UP='${pal.upL}', DN='${pal.dnL}';
   var raw=[$rawJs];
   var MARKERS=[$markersJs];
@@ -511,6 +681,27 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     if(prevC>0) pctMap[raw[pi].time]=(raw[pi].price-prevC)/prevC*100;
   }
 
+  // 五日分时：按自然日切分，记录起止时间与每日昨收，用于日期标签/分隔线/昨收虚线
+  var DAYS=[];
+  if(IS5D&&raw.length){
+    var cur=null;
+    for(var di=0;di<raw.length;di++){
+      var d5=raw[di];
+      var d5t=new Date(d5.time*1000);
+      var d5key=d5t.getFullYear()+'-'+(d5t.getMonth()+1)+'-'+d5t.getDate();
+      if(!cur||cur.key!==d5key){
+        cur={key:d5key,
+             label:String(d5t.getMonth()+1).padStart(2,'0')+'-'+String(d5t.getDate()).padStart(2,'0'),
+             startTime:d5.time,endTime:d5.time,firstIndex:di,lastIndex:di,
+             prec:(d5.prec!=null?d5.prec:null)};
+        DAYS.push(cur);
+      }else{
+        cur.endTime=d5.time;cur.lastIndex=di;
+        if(cur.prec==null&&d5.prec!=null) cur.prec=d5.prec;
+      }
+    }
+  }
+
   var el=document.getElementById('chart'), tip=document.getElementById('infobar');
   var chart=LightweightCharts.createChart(el,{
     width:el.clientWidth, height:el.clientHeight,
@@ -521,6 +712,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
       tickMarkFormatter:function(t,type){
         if(COMPRESS) return sessionLabel(t);
         var d=new Date(t*1000);
+        if(IS5D) return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
         var TM=LightweightCharts.TickMarkType;
         if(type===TM.Year) return d.getFullYear()+'年';
         if(type===TM.Month) return (d.getMonth()+1)+'月';
@@ -536,7 +728,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
       timeFormatter:function(t){
         if(COMPRESS) return clockOf(t);
         var d=new Date(t*1000);
-        if(ISINTRADAY) return d.getFullYear()+'/'+(d.getMonth()+1)+'/'+d.getDate()
+        if(ISINTRADAY||IS5D||ISMINUTE) return d.getFullYear()+'/'+(d.getMonth()+1)+'/'+d.getDate()
           +' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
         return d.getFullYear()+'/'+(d.getMonth()+1)+'/'+d.getDate();
       }},
@@ -590,9 +782,25 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   } else {
     var data=raw.map(function(d){return{time:d.time,value:d.price};});
     if(COMPRESS) data=data.concat(tailWhitespace());
-    series=chart.addAreaSeries({lineColor:UP,topColor:'${pal.upF1}',bottomColor:'${pal.upF2}',
+    // 五日分时用中性蓝，避免整条五日曲线被单日涨跌色误导
+    var lineCol=IS5D?'#4e9af1':UP;
+    var topCol=IS5D?'rgba(78,154,241,.18)':'${pal.upF1}';
+    var botCol=IS5D?'rgba(78,154,241,.02)':'${pal.upF2}';
+    series=chart.addAreaSeries({lineColor:lineCol,topColor:topCol,bottomColor:botCol,
       lineWidth:2,priceLineVisible:false,lastValueVisible:true});
     series.setData(data);
+  }
+
+  // 五日分时：每日昨收虚线（画在主图之后，避免被面积填充遮住）
+  if(IS5D){
+    DAYS.forEach(function(day){
+      if(day.prec!=null&&day.prec>0&&day.startTime!==day.endTime){
+        var ps=chart.addLineSeries({color:'#666688',lineWidth:1,
+          lineStyle:LightweightCharts.LineStyle.Dashed,priceLineVisible:false,
+          lastValueVisible:false,crosshairMarkerVisible:false});
+        ps.setData([{time:day.startTime,value:day.prec},{time:day.endTime,value:day.prec}]);
+      }
+    });
   }
 
   // ── 日内均价线（VWAP）：与主图共用坐标（有昨收时为相对昨收的百分比）──
@@ -600,12 +808,31 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   var AVG_COL='#e8c547';
   var avgMap={};
   if(HAS_AVG){
-    var avgSeries=chart.addLineSeries({color:AVG_COL,lineWidth:1,priceLineVisible:false,
-      lastValueVisible:false,crosshairMarkerVisible:false});
-    avgSeries.setData(raw.filter(function(d){return d.avg!=null;}).map(function(d){
-      avgMap[d.time]=d.avg;
-      return {time:d.time,value:HAS?((d.avg-PREV)/PREV*100):d.avg};
-    }));
+    if(IS5D){
+      // 五日分时：每日单独一条均价线，避免跨日把两天的 VWAP 连成一条斜线
+      DAYS.forEach(function(day){
+        var arr=[];
+        for(var ai=day.firstIndex;ai<=day.lastIndex;ai++){
+          var d=raw[ai];
+          if(d.avg!=null){
+            avgMap[d.time]=d.avg;
+            arr.push({time:d.time,value:d.avg});
+          }
+        }
+        if(arr.length){
+          var s=chart.addLineSeries({color:AVG_COL,lineWidth:1,priceLineVisible:false,
+            lastValueVisible:false,crosshairMarkerVisible:false});
+          s.setData(arr);
+        }
+      });
+    }else{
+      var avgSeries=chart.addLineSeries({color:AVG_COL,lineWidth:1,priceLineVisible:false,
+        lastValueVisible:false,crosshairMarkerVisible:false});
+      avgSeries.setData(raw.filter(function(d){return d.avg!=null;}).map(function(d){
+        avgMap[d.time]=d.avg;
+        return {time:d.time,value:HAS?((d.avg-PREV)/PREV*100):d.avg};
+      }));
+    }
   }
 
   // ── 成交量柱（底部叠加层，红绿与主图涨跌色一致）──
@@ -638,6 +865,9 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
       if(HAS_OHLC){
         var o=d.open!=null?d.open:d.price;
         col=d.price>=o?'#ef5350':'#26a69a';
+      } else if(IS5D){
+        col=(d.prec!=null&&d.prec>0)?(d.price>=d.prec?UP:DN)
+          :((i>0&&d.price<raw[i-1].price)?DN:UP);
       } else if(HAS){
         col=d.price>=PREV?UP:DN;
       } else {
@@ -645,6 +875,40 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
       }
       return {time:d.time,value:v,color:col};
     }));
+  }
+
+  // ── 五日分时：每日分隔线与顶部日期标签 ──
+  var dayLines=[], dayLabels=[];
+  if(IS5D){
+    DAYS.forEach(function(day){
+      var ln=document.createElement('div'); ln.className='day-line';
+      var lb=document.createElement('div'); lb.className='day-lbl'; lb.textContent=day.label;
+      el.appendChild(ln); el.appendChild(lb);
+      dayLines.push(ln); dayLabels.push(lb);
+    });
+  }
+  function updateDayDecor(){
+    if(!IS5D) return;
+    var priceAxisW=62;
+    for(var i=0;i<DAYS.length;i++){
+      var day=DAYS[i], line=dayLines[i], label=dayLabels[i];
+      var x=chart.timeScale().timeToCoordinate(day.startTime);
+      if(x==null||x<0||x>el.clientWidth-priceAxisW){
+        line.style.display='none'; label.style.display='none'; continue;
+      }
+      if(i>0){ line.style.display='block'; line.style.left=Math.round(x)+'px'; }
+      else line.style.display='none';
+      var nextX=(i+1<DAYS.length)?chart.timeScale().timeToCoordinate(DAYS[i+1].startTime):null;
+      var right=(nextX==null||nextX>el.clientWidth-priceAxisW)?(el.clientWidth-priceAxisW):nextX;
+      label.style.display='block';
+      var lw=label.offsetWidth||34;
+      var cx=(x+right)/2-lw/2;
+      if(cx<2||cx+lw>el.clientWidth-priceAxisW-2){
+        label.style.display='none';
+      }else{
+        label.style.left=Math.round(cx)+'px';
+      }
+    }
   }
 
   (function(){
@@ -659,16 +923,24 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     }
   })();
 
+  chart.timeScale().subscribeVisibleLogicalRangeChange(updateDayDecor);
+  updateDayDecor();
+
   chart.subscribeCrosshairMove(function(p){
     if(!p.point||!p.time){tip.innerHTML='';return;}
     var sd=p.seriesData&&p.seriesData.get(series);
     if(!sd){tip.innerHTML='';return;}
     var dt=new Date(p.time*1000);
+    var hm=String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0');
+    var dateFull=dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
+    var dateShort=String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
     var ts=COMPRESS
       ?clockOf(p.time)
       :(ISINTRADAY
-        ?(String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0'))
-        :(dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0')));
+        ?hm
+        :(IS5D
+          ?(dateShort+' '+hm)
+          :(ISMINUTE?(dateFull+' '+hm):dateFull)));
     if(HAS_OHLC){
       var pct=pctMap[p.time];
       var col=sd.close>sd.open?CU:(sd.close<sd.open?CD:(pct!=null&&pct<0?CD:CU));
@@ -696,11 +968,14 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     if(val===null){tip.innerHTML='';return;}
     var price=priceMap[p.time];
     var pct=pctMap[p.time];
-    // 日内 baseline：val 已是相对昨收的涨跌幅；其他折线图：用 pctMap 计算逐 bar 涨跌幅
-    var chgPct=HAS?val:pct;
+    var bar=barByTime[p.time];
+    // 五日：按当日昨收算涨跌幅；日内 baseline：val 已是相对昨收的涨跌幅；其他折线图：逐 bar
+    var chgPct=IS5D
+      ?((bar&&bar.prec!=null&&bar.prec>0&&price!=null)?((price-bar.prec)/bar.prec*100):null)
+      :(HAS?val:pct);
     var col=chgPct!=null?(chgPct>=0?UP:DN):'#cdd6f4';
     var sign=chgPct!=null&&chgPct>=0?'+':'';
-    var priceTxt=price!=null?(HAS_OHLC||HAS?price.toFixed(3):((price>=0?'+':'')+price.toFixed(2))):null;
+    var priceTxt=price!=null?((HAS_OHLC||HAS||IS5D)?price.toFixed(3):((price>=0?'+':'')+price.toFixed(2))):null;
     var avgTxt=avgMap[p.time]!=null?'&nbsp;&nbsp;<span style="color:'+AVG_COL+'">$lblAvg <b>'+avgMap[p.time].toFixed(3)+'</b></span>':'';
     tip.innerHTML='<span style="color:#888aaa">'+ts+'</span>'
       +(chgPct!=null?'&nbsp;&nbsp;<b style="color:'+col+'">'+sign+chgPct.toFixed(2)+'%</b>':'')
@@ -794,12 +1069,13 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   updateTradeMarkers();
   // 结算兜底：加载初期的 range 事件可能落在布局过渡态（宽度未定/fitContent 前后），
   // 若最后一个事件恰好把标记误判为视口外且再无后续事件，标记会一直隐藏；延迟重算一次消除该竞态
-  setTimeout(function(){ updateHiLo(); updateTradeMarkers(); }, 400);
+  setTimeout(function(){ updateHiLo(); updateTradeMarkers(); updateDayDecor(); }, 400);
 
   new ResizeObserver(function(){
     chart.applyOptions({width:el.clientWidth,height:el.clientHeight});
     updateHiLo();
     updateTradeMarkers();
+    updateDayDecor();
   }).observe(el);
 })();
 </script></body></html>"""

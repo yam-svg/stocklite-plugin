@@ -6,7 +6,11 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.temporal.WeekFields
 import java.util.TimeZone
 
@@ -22,12 +26,20 @@ object ChartDataService {
         val time: Long, val value: Double,
         val open: Double = Double.NaN, val high: Double = Double.NaN, val low: Double = Double.NaN,
         val volume: Double = Double.NaN,
-        val avg: Double = Double.NaN
+        val avg: Double = Double.NaN,
+        /** 五日分时：该分钟所属交易日的昨收，用于当日涨跌幅与昨收虚线 */
+        val prec: Double = Double.NaN
     ) {
         val hasOhlc: Boolean get() = open.isFinite() && high.isFinite() && low.isFinite()
         val hasVolume: Boolean get() = volume.isFinite() && volume > 0
         val hasAvg: Boolean get() = avg.isFinite() && avg > 0
     }
+
+    private val STOCK_EXTRA_PERIODS = setOf("m30", "m60", "m120", "quarterly", "yearly")
+
+    /** 五日分时 30s 缓存：切换周期/窗口重绘时避免重复拉取 */
+    private val fiveDayCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<ChartPoint>>>()
+    private const val FIVE_DAY_CACHE_MS = 30_000L
 
     private val CN_SINA_MAP = mapOf(
         "000001.SS" to "sh000001",
@@ -169,12 +181,14 @@ object ChartDataService {
     }
 
     /**
-     * 历史 K 线（日/周/月），供图表面板切换周期使用。
+     * 历史 K 线（日/周/月，股票另支持 30/60/120 分钟与季/年），供图表面板切换周期使用。
      * @param symbol  A 股 "sh600519"，全球指数 "^GSPC"，期货 "nf_IF0"/"hf_NQ"，基金 "fund_161725"（暂不支持）
-     * @param period  "daily" | "weekly" | "monthly"
+     * @param period  "daily" | "weekly" | "monthly" | "m30" | "m60" | "m120" | "quarterly" | "yearly"
      * @param count   数据点数量
      */
     fun getHistoryKLine(symbol: String, period: String, count: Int): List<ChartPoint> {
+        // 股票扩展周期单独分流，避免影响指数/期货/基金/加密的既有路径
+        if (period in STOCK_EXTRA_PERIODS) return getStockHistoryKLine(symbol, period, count)
         // 期货（国内/外盘）→ 新浪期货日K接口；周/月无原生接口，本地重采样
         if (symbol.startsWith("nf_", true) || symbol.startsWith("hf_", true)) {
             val normalized = normalizeFuture(symbol)
@@ -259,6 +273,192 @@ object ChartDataService {
             else      -> "1d"
         }
         return fetchYahooHistory(symbol, yahooInterval, yahooRange, count)
+    }
+
+    // ── 股票扩展周期 / 五日分时 ─────────────────────────────────────────
+
+    /** 是否为股票（A 股/北交所/港股/美股），用于隔离非股票图表的周期控件 */
+    fun isStockSymbol(symbol: String): Boolean {
+        val s = symbol.trim()
+        if (s.isEmpty() || s.startsWith("^") || s.contains("_")) return false
+        if (s.startsWith("fund_", ignoreCase = true) || s.equals("__pnl__", ignoreCase = true)) return false
+        if (s.matches(Regex("""^(sh|sz|bj)\d{6}$""", RegexOption.IGNORE_CASE))) return true
+        if (s.matches(Regex("""^hk\d{4,5}$""", RegexOption.IGNORE_CASE))) return true
+        return s == s.uppercase() && s.matches(Regex("""^[A-Z][A-Z0-9.-]{0,9}$"""))
+    }
+
+    /** 股票所属市场：CN（沪深北）、HK、US */
+    fun stockMarketOf(symbol: String): String {
+        val s = symbol.trim()
+        return when {
+            s.startsWith("hk", ignoreCase = true) && s.length > 2 -> "HK"
+            s.startsWith("sh", ignoreCase = true) ||
+                s.startsWith("sz", ignoreCase = true) ||
+                s.startsWith("bj", ignoreCase = true) -> "CN"
+            else -> "US"
+        }
+    }
+
+    /** 五日分时仅支持 A 股与港股（美股本期不做） */
+    fun stockSupportsFiveDay(symbol: String): Boolean =
+        isStockSymbol(symbol) && stockMarketOf(symbol) != "US"
+
+    /** 分钟 K 本期仅支持 A 股（港股分钟源未稳定验证，美股本期不做） */
+    fun stockSupportsMinuteK(symbol: String): Boolean =
+        isStockSymbol(symbol) && stockMarketOf(symbol) == "CN"
+
+    /** 季 K / 年 K 仅支持 A 股与港股（美股本期不做） */
+    fun stockSupportsQuarterYear(symbol: String): Boolean =
+        isStockSymbol(symbol) && stockMarketOf(symbol) != "US"
+
+    /**
+     * 五日分时：最近 5 个交易日的 1 分钟曲线拼接。
+     * 主源腾讯 day/query（一次拿到 5 日、每日 prec 与累计量额），A 股失败时用新浪 5 分钟线兜底。
+     */
+    fun getStockFiveDayIntraday(symbol: String): List<ChartPoint> {
+        if (!stockSupportsFiveDay(symbol)) return emptyList()
+        val now = System.currentTimeMillis()
+        fiveDayCache[symbol]?.let { (at, pts) ->
+            if (now - at <= FIVE_DAY_CACHE_MS) return pts
+        }
+        val market = stockMarketOf(symbol)
+        val pts = fetchTencentFiveDay(symbol, market).ifEmpty {
+            if (market == "CN") fetchSinaFiveDay(symbol) else emptyList()
+        }
+        if (pts.isNotEmpty()) fiveDayCache[symbol] = now to pts
+        return pts
+    }
+
+    private fun getStockHistoryKLine(symbol: String, period: String, count: Int): List<ChartPoint> {
+        if (!isStockSymbol(symbol)) return emptyList()
+        return when (stockMarketOf(symbol)) {
+            "CN" -> when (period) {
+                // 新浪分钟量是股，统一成 A 股 K 线常用的“手”，与腾讯日/周/月/季/年口径一致
+                "m30"  -> fetchSinaKlineHistory(symbol, 30, 1000).toLots()
+                "m60"  -> fetchSinaKlineHistory(symbol, 60, 800).toLots()
+                "m120" -> fetchSinaKlineHistory(symbol, 120, 400).toLots()
+                "quarterly" -> fetchTencentAShareHistory(symbol, "quarterly", count).ifEmpty {
+                    resampleDaily(fetchSinaKlineHistory(symbol, 240, 2000), "quarterly", count)
+                }
+                "yearly" -> fetchTencentAShareHistory(symbol, "yearly", count).ifEmpty {
+                    resampleDaily(fetchSinaKlineHistory(symbol, 240, 2000), "yearly", count)
+                }
+                else -> emptyList()
+            }
+            "HK" -> {
+                val code = symbol.removePrefix("hk").removePrefix("HK")
+                when (period) {
+                    "quarterly", "yearly" -> {
+                        val native = fetchHkHistory(code, period, count)
+                        if (native.isNotEmpty()) native
+                        else if (period == "quarterly") {
+                            fetchYahooHistory("$code.HK", "3mo", "10y", count).takeLast(count)
+                        } else {
+                            resampleDaily(
+                                fetchYahooHistory("$code.HK", "1mo", "10y", 300),
+                                "yearly", count
+                            )
+                        }
+                    }
+                    else -> emptyList()
+                }
+            }
+            else -> emptyList()
+        }
+    }
+
+    /**
+     * 腾讯五日分时。data 数组按“新→旧”返回；每日 rows 为 "HHMM price 累计量 累计额"。
+     * A 股需过滤 15:00–15:30 盘后行并裁掉午休；港股按 09:30–12:00 / 13:00–16:00。
+     */
+    private fun fetchTencentFiveDay(symbol: String, market: String): List<ChartPoint> {
+        val raw = HttpUtil.get(
+            "https://web.ifzq.gtimg.cn/appstock/app/day/query?code=$symbol",
+            referer = "https://gu.qq.com",
+            label = "五日分时"
+        ) ?: return emptyList()
+        return try {
+            val days = JSONObject(raw).optJSONObject("data")
+                ?.optJSONObject(symbol)?.optJSONArray("data") ?: return emptyList()
+            val zone = if (market == "HK") ZoneId.of("Asia/Hong_Kong") else ZoneId.of("Asia/Shanghai")
+            val out = mutableListOf<ChartPoint>()
+            var prevClose = Double.NaN
+            for (i in days.length() - 1 downTo 0) {
+                val day = days.optJSONObject(i) ?: continue
+                val dateStr = day.optString("date", "")
+                val date = runCatching {
+                    LocalDate.parse(dateStr, DateTimeFormatter.BASIC_ISO_DATE)
+                }.getOrNull() ?: continue
+                val dayPrec = day.optString("prec", "").toDoubleOrNull()
+                    ?.takeIf { it > 0 } ?: prevClose
+                val rows = day.optJSONArray("data") ?: continue
+                val dayPoints = mutableListOf<ChartPoint>()
+                var prevCumVol = 0.0
+                for (j in 0 until rows.length()) {
+                    val parts = rows.optString(j, "").trim().split(Regex("\\s+"))
+                    if (parts.size < 2) continue
+                    val hm = parts[0]
+                    if (hm.length != 4) continue
+                    val hh = hm.take(2).toIntOrNull() ?: continue
+                    val mm = hm.takeLast(2).toIntOrNull() ?: continue
+                    val minute = hh * 60 + mm
+                    val inSession = if (market == "HK") {
+                        (minute in 570..720) || (minute in 780..960)
+                    } else {
+                        (minute in 570..690) || (minute in 780..900)
+                    }
+                    if (!inSession) continue
+                    val price = parts[1].toDoubleOrNull() ?: continue
+                    if (price <= 0) continue
+                    val cumVol = parts.getOrNull(2)?.toDoubleOrNull() ?: Double.NaN
+                    val cumAmount = parts.getOrNull(3)?.toDoubleOrNull() ?: Double.NaN
+                    val vol = if (cumVol.isFinite()) {
+                        (cumVol - prevCumVol).coerceAtLeast(0.0)
+                    } else Double.NaN
+                    if (cumVol.isFinite()) prevCumVol = cumVol
+                    // A 股累计量单位是“手”（×100 股），港股是股，均价需按实际股数换算
+                    val avg = if (cumVol.isFinite() && cumVol > 0 && cumAmount.isFinite()) {
+                        cumAmount / (if (market == "CN") cumVol * 100.0 else cumVol)
+                    } else Double.NaN
+                    val ts = LocalDateTime.of(date, LocalTime.of(hh, mm))
+                        .atZone(zone).toInstant().epochSecond
+                    dayPoints.add(ChartPoint(ts, price, volume = vol, avg = avg, prec = dayPrec))
+                }
+                if (dayPoints.isNotEmpty()) {
+                    out.addAll(dayPoints)
+                    prevClose = dayPoints.last().value
+                }
+            }
+            out.sortedBy { it.time }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    /** 新浪 A 股分钟量由股换算为手，避免与腾讯日/周/月/季/年 K 线量口径相差 100 倍 */
+    private fun List<ChartPoint>.toLots(): List<ChartPoint> = map { p ->
+        if (p.volume.isFinite()) p.copy(volume = p.volume / 100.0) else p
+    }
+
+    /** 五日分时兜底：新浪 5 分钟线取最近 6 日，前一日最后收盘作为首日昨收（仅 A 股） */
+    private fun fetchSinaFiveDay(symbol: String): List<ChartPoint> {
+        val bars = fetchSinaKlineHistory(symbol, 5, 800)
+        if (bars.isEmpty()) return emptyList()
+        val zone = ZoneId.of("Asia/Shanghai")
+        val byDay = bars.groupBy { Instant.ofEpochSecond(it.time).atZone(zone).toLocalDate() }
+        val days = byDay.keys.sorted().takeLast(6)
+        if (days.size < 2) return emptyList()
+        val out = mutableListOf<ChartPoint>()
+        for (i in 1 until days.size) {
+            val dayBars = byDay[days[i]] ?: continue
+            val prec = byDay[days[i - 1]]?.lastOrNull()?.value ?: Double.NaN
+            for (p in dayBars) {
+                // 新浪 volume 为股，统一成 A 股常用的“手”，与腾讯五日源口径一致
+                out.add(p.copy(
+                    volume = if (p.volume.isFinite()) p.volume / 100.0 else Double.NaN,
+                    prec = prec
+                ))
+            }
+        }
+        return out.sortedBy { it.time }
     }
 
     // ── Sina A-share intraday KLine ─────────────────────────────────────
@@ -510,16 +710,19 @@ object ChartDataService {
     }
 
     private fun resampleDaily(daily: List<ChartPoint>, period: String, count: Int): List<ChartPoint> {
-        if (period != "weekly" && period != "monthly") return daily.takeLast(count)
+        if (period !in setOf("weekly", "monthly", "quarterly", "yearly")) return daily.takeLast(count)
         val zone = ZoneId.of("Asia/Shanghai")
         val buckets = linkedMapOf<String, MutableList<ChartPoint>>()
         for (p in daily) {
             val date = Instant.ofEpochSecond(p.time).atZone(zone).toLocalDate()
-            val key = if (period == "weekly") {
-                val wf = WeekFields.ISO
-                "${date.get(wf.weekBasedYear())}-W${date.get(wf.weekOfWeekBasedYear())}"
-            } else {
-                "${date.year}-${date.monthValue}"
+            val key = when (period) {
+                "weekly" -> {
+                    val wf = WeekFields.ISO
+                    "${date.get(wf.weekBasedYear())}-W${date.get(wf.weekOfWeekBasedYear())}"
+                }
+                "monthly" -> "${date.year}-${date.monthValue}"
+                "quarterly" -> "${date.year}-Q${(date.monthValue - 1) / 3 + 1}"
+                else -> "${date.year}"
             }
             buckets.getOrPut(key) { mutableListOf() }.add(p)
         }
@@ -870,9 +1073,11 @@ object ChartDataService {
      */
     private fun fetchTencentAShareHistory(symbol: String, period: String, @Suppress("UNUSED_PARAMETER") count: Int): List<ChartPoint> {
         val periodParam = when (period) {
-            "weekly"  -> "week"
-            "monthly" -> "month"
-            else      -> "day"
+            "weekly"    -> "week"
+            "monthly"   -> "month"
+            "quarterly" -> "season"
+            "yearly"    -> "year"
+            else        -> "day"
         }
         val shZone  = ZoneId.of("Asia/Shanghai")
         val PAGE    = 300
@@ -929,9 +1134,11 @@ object ChartDataService {
      */
     private fun fetchHkHistory(code: String, period: String, count: Int): List<ChartPoint> {
         val periodParam = when (period) {
-            "weekly"  -> "week"
-            "monthly" -> "month"
-            else      -> "day"
+            "weekly"    -> "week"
+            "monthly"   -> "month"
+            "quarterly" -> "season"
+            "yearly"    -> "year"
+            else        -> "day"
         }
         val url = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get" +
                   "?param=hk$code,$periodParam,,,$count,qfq&_var=kline_${periodParam}qfq"
