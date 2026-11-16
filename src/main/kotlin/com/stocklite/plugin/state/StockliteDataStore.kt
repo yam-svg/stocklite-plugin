@@ -5,6 +5,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.util.xmlb.XmlSerializer
+import org.jdom.Element
 import java.beans.Introspector
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
@@ -71,6 +72,10 @@ class StockliteDataStore : Disposable {
 
     @Volatile private var state: StockliteState? = null
     @Volatile private var lastContent: String? = null
+    /** 本进程当前内存状态最后被认可时的序列化文本：与它相同说明本地没有新改动，不需要回写 */
+    @Volatile private var lastLocalText: String? = null
+    /** 最近一次读到的远端文档：回写时把本版本不认识的 option 原样带上，避免跨版本互相抹字段 */
+    @Volatile private var remoteRoot: Element? = null
     @Volatile private var lastMeta: Pair<Long, Long>? = null
     @Volatile private var dirty = false
     @Volatile private var ticks = 0
@@ -95,6 +100,7 @@ class StockliteDataStore : Disposable {
                         applyBeanProps(remote, s)
                         s.hadPersistedConfig = true
                         lastContent = text
+                        lastLocalText = runCatching { serialize(s) }.getOrNull()
                         lastMeta = readMeta()
                     }
                 }
@@ -169,11 +175,15 @@ class StockliteDataStore : Disposable {
             // 无法解析：保留当前内存状态，下次本地写入会覆盖；避免每轮重复解析
             LOG.warn("共享状态文件内容无法解析，保留当前内存状态")
             lastContent = text
+            lastLocalText = null   // 强制下次 writeLocked 用可解析的内容覆盖坏文件
             return false
         }
+        val before = serializeKnown(s)
         applyBeanProps(remote, s)
         lastContent = text
-        return true
+        // 只看已知字段是否真的变了：另一版本写了本版本不认识的 option 不算远端更新，
+        // 否则双方会互相视为"有变化"并无限回写，UI 也会被广播反复重建
+        return serializeKnown(s) != before
     }
 
     private fun writeLocked(s: StockliteState) {
@@ -184,7 +194,14 @@ class StockliteDataStore : Disposable {
             dirty = true
             return
         }
-        if (text == lastContent) {
+        // 本地状态与上次已认可的内容一致且文件仍在：不回写。远端文本只多/少本版本不认识的字段时，
+        // 回写会把对方版本的字段再抹掉，形成每秒级的跨版本乒乓
+        if (text == lastLocalText && Files.isRegularFile(file)) {
+            dirty = false
+            return
+        }
+        if (text == lastContent && Files.isRegularFile(file)) {
+            lastLocalText = text
             dirty = false
             return
         }
@@ -200,6 +217,7 @@ class StockliteDataStore : Disposable {
                 Files.move(tmpFile, file, StandardCopyOption.REPLACE_EXISTING)
             }
             lastContent = text
+            lastLocalText = text
             lastMeta = readMeta()
             dirty = false
         } catch (t: Throwable) {
@@ -236,10 +254,34 @@ class StockliteDataStore : Disposable {
         }
     }
 
-    private fun serialize(s: StockliteState): String = JDOMUtil.write(XmlSerializer.serialize(s))
+    private fun serialize(s: StockliteState): String {
+        val root = XmlSerializer.serialize(s)
+        mergeUnknownOptions(root, remoteRoot)
+        return JDOMUtil.write(root)
+    }
+
+    /** 仅序列化本进程认识的字段：用于判断远端是否真的带来了已知字段的变化 */
+    private fun serializeKnown(s: StockliteState): String =
+        try { JDOMUtil.write(XmlSerializer.serialize(s)) } catch (_: Throwable) { "" }
+
+    /**
+     * 把远端文档里本版本不认识的 option 原样并入待写入文档：
+     * 两个版本共用一个状态文件时，旧版本不会因为"不认识新字段"而把它们抹掉。
+     */
+    private fun mergeUnknownOptions(localRoot: Element, remote: Element?) {
+        remote ?: return
+        val known = localRoot.children.mapNotNullTo(HashSet()) { (it as? Element)?.getAttributeValue("name") }
+        for (child in remote.children) {
+            val option = child as? Element ?: continue
+            val name = option.getAttributeValue("name") ?: continue
+            if (name !in known) localRoot.addContent(option.clone() as Element)
+        }
+    }
 
     private fun deserialize(text: String): StockliteState? = try {
-        XmlSerializer.deserialize(JDOMUtil.load(text), StockliteState::class.java)
+        val root = JDOMUtil.load(text)
+        remoteRoot = root
+        XmlSerializer.deserialize(root, StockliteState::class.java)
     } catch (t: Throwable) {
         LOG.warn("解析共享状态失败", t)
         null

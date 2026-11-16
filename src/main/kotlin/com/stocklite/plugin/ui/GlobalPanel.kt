@@ -49,6 +49,10 @@ class GlobalPanel : JPanel(BorderLayout()),
     private var windowVisible = true
 
     private var quotes: List<GlobalIndexQuote> = emptyList()
+    // 状态栏各组件的状态：语言切换/跨进程广播时按这些字段整体重建，避免截断文本丢提示
+    private var lastQuoteClock: String? = null
+    private var lastOfflineCount = 0
+    private var lastRateLimited = false
 
     private val colTypes = arrayOf(
         QuoteColumnType.PLAIN, QuoteColumnType.PRICE, QuoteColumnType.PCT,
@@ -174,17 +178,17 @@ class GlobalPanel : JPanel(BorderLayout()),
         lastBreadth?.let { updateBreadthUI(it) }
         updateForecastUI(lastForecast)
         updateSentimentUI(lastSentiment)
-        val cur = statusLabel.text
-        val updatedPrefix = cur.substringBefore("   ").takeIf { it.isNotBlank() }
-        statusLabel.text = if (updatedPrefix != null) "$updatedPrefix   ${MarketTimeUtil.getMarketStatusText()}"
-                           else MarketTimeUtil.getMarketStatusText()
+        renderStatus()
         revalidate(); repaint()
     }
 
     override fun onRefreshIntervalChanged() {
         val newBase = StockliteState.getInstance().refreshIntervalGlobal * 1000
+        // 跨进程状态广播会高频触发本回调，间隔没变时不能重启定时器，否则自动刷新永远等不到下一拍
+        if (newBase == currentIntervalMs) return
         currentIntervalMs = newBase
         restartTimer()
+        renderStatus()
     }
 
     // 用户拖动列头后视图顺序 ≠ 模型顺序，套用渲染器/列宽必须经 viewColumn 映射，否则挂错列
@@ -440,10 +444,10 @@ class GlobalPanel : JPanel(BorderLayout()),
             try {
                 val result = MarketDataService.getGlobalIndexQuotes()
                 SwingUtilities.invokeLater {
+                    lastRateLimited = result.rateLimited
                     if (result.rateLimited) {
                         val newInterval = (currentIntervalMs * 2).coerceAtMost(MAX_INTERVAL_MS)
                         if (newInterval != currentIntervalMs) { currentIntervalMs = newInterval; restartTimer() }
-                        statusLabel.text = L10n.statusRateLimited(currentIntervalMs / 1000)
                     } else {
                         if (currentIntervalMs > MIN_INTERVAL_MS) {
                             currentIntervalMs = (currentIntervalMs - RECOVERY_STEP_MS).coerceAtLeast(MIN_INTERVAL_MS)
@@ -458,20 +462,36 @@ class GlobalPanel : JPanel(BorderLayout()),
                         }
                         tableModel.fireTableDataChanged()
                         val now = java.time.LocalTime.now()
-                            .let { String.format("%02d:%02d:%02d", it.hour, it.minute, it.second) }
-                        statusLabel.text = "${L10n.lblLastUpdate} $now   ${MarketTimeUtil.getMarketStatusText()}" +
-                            if (currentIntervalMs > MIN_INTERVAL_MS)
-                                "   (${L10n.statusInterval(currentIntervalMs / 1000)})" else "" +
-                            // 网络不可达的指数已从表格隐藏，说明去向避免"指数怎么不见了"的困惑（设置弹窗可看各指数状态）
-                            if (result.offlineSymbols.isNotEmpty())
-                                "   ${L10n.hiddenOfflineNote(result.offlineSymbols.size)}" else ""
-                        aiPanel.updateContext(buildAiContext())
+                        lastQuoteClock = String.format("%02d:%02d:%02d", now.hour, now.minute, now.second)
+                        // 网络不可达的指数已从表格隐藏，说明去向避免"指数怎么不见了"的困惑（设置弹窗可看各指数状态）
+                        lastOfflineCount = result.offlineSymbols.size
                     }
+                    renderStatus()
+                    aiPanel.updateContext(buildAiContext())
                 }
             } finally {
                 fetchInFlight.set(false)
             }
         }
+    }
+
+    /**
+     * 状态栏唯一出口：行情刷新、语言切换、跨进程状态广播都按当前字段整体重建。
+     * 不能对已有文本做截断拼接——会把"已隐藏 N 个网络不可达指数"弄丢（表现为一闪一闪）。
+     */
+    private fun renderStatus() {
+        val text = buildString {
+            if (lastRateLimited) {
+                append(L10n.statusRateLimited(currentIntervalMs / 1000))
+            } else {
+                append(L10n.lblLastUpdate).append(' ').append(lastQuoteClock ?: "--")
+                append("   ").append(MarketTimeUtil.getMarketStatusText())
+                if (currentIntervalMs > MIN_INTERVAL_MS)
+                    append("   (").append(L10n.statusInterval(currentIntervalMs / 1000)).append(')')
+            }
+            if (lastOfflineCount > 0) append("   ").append(L10n.hiddenOfflineNote(lastOfflineCount))
+        }
+        if (statusLabel.text != text) statusLabel.text = text
     }
 
     // ── A股大盘概览 ──────────────────────────────────────────────
