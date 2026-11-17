@@ -43,6 +43,8 @@ class GlobalPanel : JPanel(BorderLayout()),
     private val MAX_INTERVAL_MS  = 60_000
     private val RECOVERY_STEP_MS = 5_000
     private var currentIntervalMs = MIN_INTERVAL_MS
+    // 用户配置的基础间隔：限流退避在它之上加倍，恢复也只回落到它
+    private var configuredIntervalMs = MIN_INTERVAL_MS
     private var refreshTimer: Timer? = null
     private val fetchInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private var panelActive = true
@@ -183,9 +185,11 @@ class GlobalPanel : JPanel(BorderLayout()),
     }
 
     override fun onRefreshIntervalChanged() {
-        val newBase = StockliteState.getInstance().refreshIntervalGlobal * 1000
-        // 跨进程状态广播会高频触发本回调，间隔没变时不能重启定时器，否则自动刷新永远等不到下一拍
-        if (newBase == currentIntervalMs) return
+        val newBase = configuredBaseMs()
+        // 跨进程状态广播会高频触发本回调：配置没变就不能动定时器，否则既会无限顺延下一拍，
+        // 也会把限流退避中的间隔打回基础值
+        if (newBase == configuredIntervalMs) return
+        configuredIntervalMs = newBase
         currentIntervalMs = newBase
         restartTimer()
         renderStatus()
@@ -449,8 +453,8 @@ class GlobalPanel : JPanel(BorderLayout()),
                         val newInterval = (currentIntervalMs * 2).coerceAtMost(MAX_INTERVAL_MS)
                         if (newInterval != currentIntervalMs) { currentIntervalMs = newInterval; restartTimer() }
                     } else {
-                        if (currentIntervalMs > MIN_INTERVAL_MS) {
-                            currentIntervalMs = (currentIntervalMs - RECOVERY_STEP_MS).coerceAtLeast(MIN_INTERVAL_MS)
+                        if (currentIntervalMs > configuredIntervalMs) {
+                            currentIntervalMs = (currentIntervalMs - RECOVERY_STEP_MS).coerceAtLeast(configuredIntervalMs)
                             restartTimer()
                         }
                         val order = StockliteState.getInstance().globalIndexOrder
@@ -486,7 +490,7 @@ class GlobalPanel : JPanel(BorderLayout()),
             } else {
                 append(L10n.lblLastUpdate).append(' ').append(lastQuoteClock ?: "--")
                 append("   ").append(MarketTimeUtil.getMarketStatusText())
-                if (currentIntervalMs > MIN_INTERVAL_MS)
+                if (currentIntervalMs > configuredIntervalMs)
                     append("   (").append(L10n.statusInterval(currentIntervalMs / 1000)).append(')')
             }
             if (lastOfflineCount > 0) append("   ").append(L10n.hiddenOfflineNote(lastOfflineCount))
@@ -875,9 +879,12 @@ class GlobalPanel : JPanel(BorderLayout()),
                else "<html>数据时间：<b style='color:#f9a825'>$timeStr（非今日）</b></html>"
     }
 
+    private fun configuredBaseMs(): Int =
+        (StockliteState.getInstance().refreshIntervalGlobal * 1000).coerceAtLeast(MIN_INTERVAL_MS)
+
     private fun startTimer() {
-        val base = StockliteState.getInstance().refreshIntervalGlobal * 1000
-        currentIntervalMs = base.coerceAtLeast(MIN_INTERVAL_MS)
+        configuredIntervalMs = configuredBaseMs()
+        currentIntervalMs = configuredIntervalMs
         refreshTimer = Timer(currentIntervalMs) { fetchAsync() }.also { it.isRepeats = true; it.start() }
     }
 
