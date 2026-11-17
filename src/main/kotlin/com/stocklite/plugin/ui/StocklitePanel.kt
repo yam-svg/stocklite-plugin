@@ -20,6 +20,7 @@ class StocklitePanel : JPanel(BorderLayout()),
     val futurePanel   = FuturePanel()
     val globalPanel   = GlobalPanel()
     val sectorPanel   = SectorPanel()
+    val shortTermPanel = ShortTermPanel()
     val cryptoPanel   = CryptoPanel()
     val ipoPanel      = IpoPanel()
     val usMarketPanel = UsMarketPanel()
@@ -37,6 +38,7 @@ class StocklitePanel : JPanel(BorderLayout()),
         TabSpec(cryptoPanel,   { state.enableCryptoPanel },   { L10n.tabCrypto }),
         TabSpec(globalPanel,   { state.enableGlobalPanel },   { L10n.tabGlobal }),
         TabSpec(sectorPanel,   { state.enableSectorPanel },   { L10n.tabSector }),
+        TabSpec(shortTermPanel,{ state.enableShortTermPanel },{ L10n.tabShortTerm }),
         TabSpec(ipoPanel,      { state.enableIpoPanel },      { L10n.tabIpo }),
         TabSpec(usMarketPanel, { state.enableUsMarketPanel }, { L10n.tabUsMarket }),
         TabSpec(apiLogPanel,   { state.enableApiLogPanel },   { L10n.tabApiLog }),
@@ -82,6 +84,7 @@ class StocklitePanel : JPanel(BorderLayout()),
                 futurePanel   -> futurePanel.fetchQuotesAsync()
                 globalPanel   -> globalPanel.fetchAsync()
                 sectorPanel   -> sectorPanel.fetchAsync()
+                shortTermPanel -> shortTermPanel.fetchAsync()
                 cryptoPanel   -> cryptoPanel.fetchQuotesAsync()
                 ipoPanel      -> ipoPanel.fetchAsync()
                 usMarketPanel -> usMarketPanel.fetchAsync()
@@ -108,6 +111,7 @@ class StocklitePanel : JPanel(BorderLayout()),
         stockPanel.refreshGroups();  fundPanel.refreshGroups()
         futurePanel.refreshGroups(); cryptoPanel.refreshGroups()
         globalPanel.stealthRefresh(); sectorPanel.stealthRefresh()
+        shortTermPanel.stealthRefresh()
         ipoPanel.stealthRefresh();    usMarketPanel.stealthRefresh()
         refreshTabTitles(); StealthChrome.refresh(this)
     }
@@ -145,6 +149,7 @@ class StocklitePanel : JPanel(BorderLayout()),
     fun dispose() {
         stockPanel.dispose();    fundPanel.dispose();    futurePanel.dispose()
         globalPanel.dispose();   sectorPanel.dispose();  cryptoPanel.dispose()
+        shortTermPanel.dispose()
         ipoPanel.dispose();      usMarketPanel.dispose(); apiLogPanel.dispose()
         state.removeLanguageListener(this)
         state.removeFeatureToggleListener(this)

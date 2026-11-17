@@ -32,6 +32,98 @@ object L10n {
     val sectorLoading  get() = s("板块数据加载中…", "Loading sectors…")
     val sectorNoMatch  get() = s("无匹配板块", "No matching sectors")
     val sectorColTipFlow get() = s("主力资金当日净流入（万元/亿元自动换算）", "Main capital net inflow today (auto-scaled units)")
+    // ── 短线题材标签页 ──
+    val tabShortTerm get() = s("短线题材", "Hot Themes")
+    val shortTermFilterHint get() = s("筛选题材、逻辑或成分股", "Filter themes, logic or constituents")
+    val shortTermExpandHint get() = s("点击题材展开成分股", "Click a theme to expand stocks")
+    val shortTermLoading get() = s("正在收集市场题材…", "Collecting market themes…")
+    val shortTermLoadFailed get() = s("题材数据获取失败，保留上次结果", "Theme data failed, keeping last result")
+    val shortTermEmpty get() = s("暂无可用的题材数据", "No themes available")
+    val shortTermNoMatch get() = s("无匹配题材", "No matching themes")
+    val shortTermStocksHint get() = s("点击上方题材查看成分股", "Click a theme above to see its stocks")
+    val shortTermStocksLoading get() = s("成分股数据加载中…", "Loading constituents…")
+    val shortTermStocksEmpty get() = s("该题材暂无热榜成分股", "No hot-list constituents for this theme")
+    val shortTermCatConcept get() = s("概念", "Concept")
+    val shortTermCatFaction get() = s("派系", "Faction")
+    val shortTermCatAi      get() = s("AI补充", "AI")
+    val shortTermAiOn       get() = s("AI 已精选", "AI curated")
+    val shortTermCopyMembers get() = s("复制成分股列表", "Copy constituents")
+    val shortTermDataTip get() = s(
+        "数据源：同花顺热榜 + 东财涨停池。成分股为热榜与涨停池中关联的短线资金关注股，非全量概念成分；偏离值 = 区间涨幅 − 同期指数涨幅（沪市对上证指数、深市对深证成指、北交所对北证50）；上方空间 = 现价距涨停价的百分比；同一时段内题材结构固定（5 分钟快照，AI 结果缓存 1 小时）",
+        "Sources: THS hot lists + EastMoney limit-up pool. Constituents are hot-list/limit-up stocks linked to the theme (not the full index membership). Deviation = period return − index return (SSE/SZSE/BSE); Headroom = distance to limit-up price. The theme set is stable within a time window (5-min snapshot, AI cached for 1 hour)")
+    fun shortTermSummary(themes: Int, zt: Int, maxLb: Int) =
+        s("$themes 个题材 · 涨停 $zt 家 · 最高 $maxLb 板",
+          "$themes themes · $zt limit-ups · max $maxLb-board streak")
+    fun shortTermPrevDay(date: String) = s("盘前，数据日 $date", "pre-market, data date $date")
+    fun shortTermLianbanValue(n: Int) = s("${n}板", "${n}L")
+    fun shortTermStockLimitUp(lb: Int) =
+        if (lb > 1) s("已涨停（${lb}连板）", "Limit-up (${lb}-day streak)") else s("已涨停", "Limit-up")
+    fun shortTermSealFund(text: String) = s("封板资金 $text", "Seal fund $text")
+    fun shortTermFirstSeal(time: String) = s("首封 $time", "first sealed $time")
+    fun shortTermOpenTimes(n: Int) = s("炸板 $n 次", "board opened $n time(s)")
+    fun shortTermHotRank(n: Int) = s("同花顺热榜 #$n", "THS hot rank #$n")
+    fun shortTermDevExtra(text: String) = s("区间偏离：$text", "Period deviation: $text")
+    val colTheme        get() = s("题材",    "Theme")
+    val colCategory     get() = s("类别",    "Type")
+    val colHeat         get() = s("热度",    "Heat")
+    val colZtCount      get() = s("涨停数",  "Limit-ups")
+    val colMaxLianban   get() = s("最高板",  "Max Streak")
+    val colAvgChange    get() = s("均涨幅",  "Avg Chg")
+    val colMemberCount  get() = s("成分数",  "Members")
+    val colReason       get() = s("逻辑",    "Logic")
+    val colGain5        get() = s("5日",     "5D")
+    val colGain10       get() = s("10日",    "10D")
+    val colGain20       get() = s("20日",    "20D")
+    val colGain30       get() = s("30日",    "30D")
+    val colDev10        get() = s("偏离10日", "Dev 10D")
+    val colLianban      get() = s("连板",    "Streak")
+    val colUpSpace      get() = s("上方空间", "Headroom")
+    val colIndustry     get() = s("行业",    "Industry")
+    // ── 短线题材表头悬停说明 ──
+    val shortTermTipTheme get() = s(
+        "题材名称：概念来自同花顺热榜，派系来自热榜股名称共性聚类，AI补充由模型归纳",
+        "Theme name: concepts from THS hot plates, factions clustered from stock-name patterns, AI-added curated by model")
+    val shortTermTipCategory get() = s(
+        "概念 = 同花顺热榜板块；派系 = 同族名称（如 X系 / X字辈）；AI补充 = 模型归纳的新方向",
+        "Concept = THS hot plate; Faction = shared name pattern; AI = model-discovered direction")
+    val shortTermTipHeat get() = s(
+        "热度评分：涨停数×10 + 最高板×6 + 成分数×1.2 + 均涨幅×1.5 + 热榜名次加分，用于综合排序",
+        "Heat score: limit-ups×10 + max streak×6 + members×1.2 + avg change×1.5 + hot-list rank bonus")
+    val shortTermTipZt get() = s(
+        "成分股中当日涨停（含连板）的家数", "Number of constituents at limit-up today (incl. streaks)")
+    val shortTermTipMaxLb get() = s(
+        "成分股中的最高连板数", "Highest consecutive limit-up streak among constituents")
+    val shortTermTipAvg get() = s(
+        "成分股当日涨跌幅的简单平均", "Simple average of constituents' daily change")
+    val shortTermTipMembers get() = s(
+        "热榜与涨停池中关联到该题材的个股数量，非全量概念成分",
+        "Hot-list / limit-up stocks linked to this theme (not full index membership)")
+    val shortTermTipReason get() = s(
+        "题材进入榜单的依据：热榜名次、关联标签或 AI 归纳的一句话炒作逻辑",
+        "Why the theme is listed: hot-list rank, linked tags, or a one-line AI rationale")
+    val shortTermTipStockName get() = s(
+        "股票名称；悬停单元格可看概念标签、封板资金、首封时间与热榜名次",
+        "Stock name; hover the cell for tags, seal fund, first seal time and hot rank")
+    val shortTermTipChg get() = s(
+        "当日涨跌幅，点击该单元格查看分时图", "Daily change; click this cell to open the intraday chart")
+    val shortTermTipGain5 get() = s(
+        "按日收盘价计算的过去 5 个交易日累计涨幅", "Cumulative return over the past 5 trading days")
+    val shortTermTipGain10 get() = s(
+        "过去 10 个交易日累计涨幅", "Cumulative return over the past 10 trading days")
+    val shortTermTipGain20 get() = s(
+        "过去 20 个交易日累计涨幅", "Cumulative return over the past 20 trading days")
+    val shortTermTipGain30 get() = s(
+        "过去 30 个交易日累计涨幅", "Cumulative return over the past 30 trading days")
+    val shortTermTipDev10 get() = s(
+        "10 日涨幅 − 同期指数涨幅（沪指/深成指/北证50），正数表示跑赢大盘",
+        "10-day return − index return (SSE/SZSE/BSE); positive = outperforming the market")
+    val shortTermTipLianban get() = s(
+        "连续涨停天数，仅当日涨停股有值", "Consecutive limit-up days; only for stocks limit-up today")
+    val shortTermTipUpSpace get() = s(
+        "现价距涨停价的距离：主板10%、双创20%、北交所30%、ST5%，已封板为 0",
+        "Distance from current price to limit-up: 10% main board, 20% ChiNext/STAR, 30% BSE, 5% ST; 0 if sealed")
+    val shortTermTipIndustry get() = s(
+        "所属行业（优先取涨停池行业）", "Industry (limit-up pool industry preferred)")
     val colName        get() = s("名称",   "Name")
     val colSymbol      get() = s("代码",   "Symbol")
     val colPrice       get() = s("现价",   "Price")
@@ -470,6 +562,10 @@ object L10n {
     val tabIpo get() = s("新股", "New IPOs")
     val settingsSectorPanel get() = s("显示板块标签页（A股行业/概念/地域板块涨跌幅全览，默认关闭）",
                                       "Show Sectors tab (A-share industry/concept/region board overview, off by default)")
+    val settingsShortTermPanel get() = s("显示短线题材标签页（热榜 + AI 聚合当前炒作题材与名称派系，默认开启）",
+                                         "Show Hot Themes tab (hot-list + AI aggregation of current speculative themes, on by default)")
+    val settingsShortTermAi get() = s("短线题材启用 AI 精选（需配置 DeepSeek Key；关闭后仅用热榜聚合）",
+                                      "Enable AI curation for Hot Themes (needs a DeepSeek key; off = hot-list aggregation only)")
     val settingsIpoPanel get() = s("显示新股标签页（新股申购日历与新股/次新股表现，默认关闭）",
                                    "Show New IPOs tab (subscription calendar & recent listings, off by default)")
     val colApplyDate   get() = s("申购日",    "Apply")

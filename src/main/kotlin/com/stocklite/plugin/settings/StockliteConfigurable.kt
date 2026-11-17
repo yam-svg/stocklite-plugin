@@ -91,6 +91,8 @@ class StockliteConfigurable : Configurable {
     private val globalIndexPickerBtn    = JButton()
     private val cryptoPanelCheckBox     = JBCheckBox(L10n.settingsCryptoPanel)
     private val sectorPanelCheckBox     = JBCheckBox(L10n.settingsSectorPanel)
+    private val shortTermPanelCheckBox  = JBCheckBox(L10n.settingsShortTermPanel)
+    private val shortTermAiCheckBox     = JBCheckBox(L10n.settingsShortTermAi)
     private val ipoPanelCheckBox        = JBCheckBox(L10n.settingsIpoPanel)
     private val usMarketPanelCheckBox   = JBCheckBox(L10n.settingsUsMarketPanel)
     private val apiLogPanelCheckBox     = JBCheckBox(L10n.settingsApiLogPanel)
@@ -328,8 +330,11 @@ class StockliteConfigurable : Configurable {
         row = group(L10n.settingsGroupPanels, row)
         // 股票标签页固定显示不可关，其余按展示顺序排列
         listOf(fundPanelCheckBox, futurePanelCheckBox, globalPanelCheckBox, cryptoPanelCheckBox,
-               sectorPanelCheckBox, ipoPanelCheckBox, usMarketPanelCheckBox,
+               sectorPanelCheckBox, shortTermPanelCheckBox, ipoPanelCheckBox, usMarketPanelCheckBox,
                apiLogPanelCheckBox).forEach { cb -> row = cbRow(cb, row) }
+        // 短线题材的子选项：AI 精选（更深一级缩进表明从属关系）
+        gbc.gridy = row; gbc.insets = Insets(2, 44, 2, 8)
+        panel.add(shortTermAiCheckBox, gbc); row++
         // 全球标签页的子选项：选择显示哪些全球指数（更深一级缩进表明从属关系）
         gbc.gridy = row; gbc.insets = Insets(2, 44, 2, 8)
         val globalIndexRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
@@ -610,6 +615,8 @@ class StockliteConfigurable : Configurable {
                pendingOptionalGlobalIndexes != state.enabledOptionalIndexes.toSet() ||
                cryptoPanelCheckBox.isSelected  != state.enableCryptoPanel ||
                sectorPanelCheckBox.isSelected  != state.enableSectorPanel ||
+               shortTermPanelCheckBox.isSelected != state.enableShortTermPanel ||
+               shortTermAiCheckBox.isSelected  != state.enableShortTermAi ||
                ipoPanelCheckBox.isSelected     != state.enableIpoPanel   ||
                usMarketPanelCheckBox.isSelected != state.enableUsMarketPanel ||
                apiLogPanelCheckBox.isSelected  != state.enableApiLogPanel   ||
@@ -660,6 +667,8 @@ class StockliteConfigurable : Configurable {
         state.enabledOptionalIndexes = ArrayList(pendingOptionalGlobalIndexes.sorted())
         state.enableCryptoPanel   = cryptoPanelCheckBox.isSelected
         state.enableSectorPanel   = sectorPanelCheckBox.isSelected
+        state.enableShortTermPanel = shortTermPanelCheckBox.isSelected
+        state.enableShortTermAi    = shortTermAiCheckBox.isSelected
         state.enableIpoPanel      = ipoPanelCheckBox.isSelected
         state.enableUsMarketPanel = usMarketPanelCheckBox.isSelected
         state.enableApiLogPanel   = apiLogPanelCheckBox.isSelected
@@ -719,6 +728,8 @@ class StockliteConfigurable : Configurable {
         updateGlobalIndexPickerText()
         cryptoPanelCheckBox.isSelected   = state.enableCryptoPanel
         sectorPanelCheckBox.isSelected   = state.enableSectorPanel
+        shortTermPanelCheckBox.isSelected = state.enableShortTermPanel
+        shortTermAiCheckBox.isSelected    = state.enableShortTermAi
         ipoPanelCheckBox.isSelected      = state.enableIpoPanel
         usMarketPanelCheckBox.isSelected = state.enableUsMarketPanel
         apiLogPanelCheckBox.isSelected   = state.enableApiLogPanel
