@@ -40,6 +40,7 @@ object ChartDataService {
     /** 五日分时 30s 缓存：切换周期/窗口重绘时避免重复拉取 */
     private val fiveDayCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<ChartPoint>>>()
     private const val FIVE_DAY_CACHE_MS = 30_000L
+    private const val AVG_RANGE_TOLERANCE = 0.02
 
     private val CN_SINA_MAP = mapOf(
         "000001.SS" to "sh000001",
@@ -157,7 +158,7 @@ object ChartDataService {
                 val pts = fetchEmIndexIntraday(code)
                 if (pts.isNotEmpty()) {
                     emIntradayRetryAt = 0L
-                    return pts
+                    return withApproxAvg(pts)
                 }
                 emIntradayRetryAt = System.currentTimeMillis() + 60_000
             }
@@ -431,7 +432,8 @@ object ChartDataService {
                     dayPoints.add(ChartPoint(ts, price, volume = vol, avg = avg, prec = dayPrec))
                 }
                 if (dayPoints.isNotEmpty()) {
-                    out.addAll(dayPoints)
+                    // 均价按日独立累计；自选里的指数同样会给出非元/股口径的成交额
+                    out.addAll(withApproxAvg(dayPoints))
                     prevClose = dayPoints.last().value
                 }
             }
@@ -1343,17 +1345,36 @@ object ChartDataService {
     /**
      * 无成交额字段的源（新浪期货分时、Yahoo 兜底）：用分钟收盘价按成交量加权近似均价。
      * 已带精确均价的点保持不变，但仍计入累计量，保证后续点的权重完整。
+     * 源均价越出当日价格区间时整段作废改用近似：指数的"成交额/成交量"不是元/股
+     * （新浪 A 股指数≈十几、腾讯恒指/恒生科技恒为 10000），直接画会把主图压扁。
      */
     private fun withApproxAvg(points: List<ChartPoint>): List<ChartPoint> {
+        val base = if (hasImplausibleAvg(points)) {
+            points.map { if (it.hasAvg) it.copy(avg = Double.NaN) else it }
+        } else points
         var cumPv = 0.0
         var cumV = 0.0
-        return points.map { p ->
+        return base.map { p ->
             if (p.hasVolume) {
                 cumPv += p.value * p.volume
                 cumV += p.volume
             }
             if (p.hasAvg || cumV <= 0) p else p.copy(avg = cumPv / cumV)
         }
+    }
+
+    /** 真实成交均价必落在当日成交价区间内；容差吸收仅有收盘价的源漏掉的分钟内极值 */
+    private fun hasImplausibleAvg(points: List<ChartPoint>): Boolean {
+        var lo = Double.POSITIVE_INFINITY
+        var hi = Double.NEGATIVE_INFINITY
+        for (p in points) {
+            lo = minOf(lo, if (p.low.isFinite() && p.low > 0) p.low else p.value)
+            hi = maxOf(hi, if (p.high.isFinite() && p.high > 0) p.high else p.value)
+        }
+        if (!lo.isFinite() || !hi.isFinite()) return false
+        val min = lo * (1 - AVG_RANGE_TOLERANCE)
+        val max = hi * (1 + AVG_RANGE_TOLERANCE)
+        return points.any { it.hasAvg && (it.avg < min || it.avg > max) }
     }
 
     private fun normalizeFuture(raw: String): String {
