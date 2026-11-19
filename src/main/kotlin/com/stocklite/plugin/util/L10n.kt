@@ -215,7 +215,7 @@ object L10n {
     val lblMarketBreadthTitle get() = s("A股大盘", "CN Market")
     val lblAdvanceDecline     get() = s("涨跌家数", "Adv/Dec")
     val lblLimitCounts        get() = s("涨停/跌停", "Limit Up/Dn")
-    val lblTotalTurnover      get() = s("两市成交额", "Turnover")
+    val lblTotalTurnover      get() = s("三市成交额", "Turnover")
     val lblTopSector          get() = s("领涨", "Top")
     val lblBottomSector       get() = s("领跌", "Bottom")
     val lblMainFlow           get() = s("主力资金", "Main Flow")
@@ -635,8 +635,11 @@ object L10n {
     )
 
     // ── 批量导入股票 ──
-    // 两市成交额悬浮对比
+    // 三市成交额悬浮对比
     val ttTodayCum         get() = s("今日累计", "Today")
+    val ttMktSh            get() = s("沪市", "SH")
+    val ttMktSz            get() = s("深市", "SZ")
+    val ttMktBj            get() = s("北交所", "BSE")
     val ttPrevSameTime     get() = s("上一交易日{0}同期", "Prev trading day {0} same time")
     val ttVolUp            get() = s("放量", "Heavier volume")
     val ttVolDown          get() = s("缩量", "Lighter volume")

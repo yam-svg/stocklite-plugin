@@ -109,7 +109,7 @@ object ForecastService {
         eco?.sealRate?.let { r ->
             if (r.isFinite()) factors += ForecastFactor("封板率", "%.0f%%".format(r * 100), clamp((r - 0.7) / 0.3) * 10)
         }
-        // 两市量能环比：放量/缩量 ±15（+50% 打满）
+        // 三市量能环比：放量/缩量 ±15（+50% 打满）
         val turnover = breadth.totalTurnover
         val prevTurn = breadth.prevTurnoverSameTime
         if (turnover != null && prevTurn != null && turnover > 0 && prevTurn > 0) {

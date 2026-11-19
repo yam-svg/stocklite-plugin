@@ -183,7 +183,7 @@ data class GlobalIndexQuote(
 )
 
 /**
- * A股（沪深两市）大盘概览。各字段独立可空——单项接口失败时该项显示"--"，不影响其它已取到的数据。
+ * A股（沪深北三市）大盘概览。各字段独立可空——单项接口失败时该项显示"--"，不影响其它已取到的数据。
  * 数据源均为东方财富 push2 系列免费接口（实测确认，无需登录/鉴权）。
  */
 data class MarketBreadthData(
@@ -192,9 +192,15 @@ data class MarketBreadthData(
     val flatCount: Int? = null,
     val limitUpCount: Int? = null,
     val limitDownCount: Int? = null,
-    /** 两市成交额代理指标（中证流通指数成交额，覆盖沪深京全市场），单位：元 */
+    /** 三市（沪+深+北）成交额合计，单位：元。北交所取不到时为沪深两市合计 */
     val totalTurnover: Double? = null,
-    /** 上一交易日截至同一时刻的两市成交额累计（元），用于增/缩量同期比较 */
+    /** 沪市成交额（上证指数成交额字段 = 沪市全市场），单位：元 */
+    val shTurnover: Double? = null,
+    /** 深市成交额（深证成指成交额字段 = 深市全市场），单位：元 */
+    val szTurnover: Double? = null,
+    /** 北交所成交额（北证50成交额字段 = 北交所全市场），单位：元 */
+    val bjTurnover: Double? = null,
+    /** 上一交易日截至同一时刻的三市成交额累计（元），用于增/缩量同期比较 */
     val prevTurnoverSameTime: Double? = null,
     /** 上一交易日日期（yyyy-MM-dd），来自分钟线实际日期，自动跳过周末/节假日 */
     val prevTurnoverDate: String? = null,

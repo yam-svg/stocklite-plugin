@@ -1361,39 +1361,44 @@ object MarketDataService {
     }
 
     /**
-     * 两市成交额：新浪上证（sh000001）+ 深证成指（sz399001）字段 9（成交额，元）之和。
+     * 三市成交额：新浪上证（sh000001）、深证成指（sz399001）、北证50（bj899050）字段 9（成交额，元）。
+     * 三个指数的成交额字段均为所属市场全量口径（已实测：北证50成交额 = 北交所全部个股成交额之和）。
      * 新浪接口盘中实时更新、收盘后直接保持当日收盘值，与已有行情请求复用同一主机，稳定性更高。
      * 东方财富 push2.eastmoney.com 在部分网络环境下存在直连限制，故不再依赖该域名。
+     * 沪深任一缺失返回 null（不展示残缺总量）；北交所缺失时降级为两市合计。
      */
-    private fun fetchTotalTurnover(): Double? {
-        val raw = HttpUtil.getGbk("http://hq.sinajs.cn/list=sh000001,sz399001",
-            "https://finance.sina.com.cn", label = "两市成交额") ?: return null
-        var sum = 0.0
-        var count = 0
+    private data class TurnoverByMarket(val sh: Double?, val sz: Double?, val bj: Double?) {
+        val total: Double? get() = if (sh != null && sz != null) sh + sz + (bj ?: 0.0) else null
+    }
+
+    private fun fetchTurnoverByMarket(): TurnoverByMarket? {
+        val raw = HttpUtil.getGbk("http://hq.sinajs.cn/list=sh000001,sz399001,bj899050",
+            "https://finance.sina.com.cn", label = "三市成交额") ?: return null
+        val amounts = mutableMapOf<String, Double>()
         for (line in raw.lines()) {
+            val symbol = Regex("""hq_str_(\w+)=""").find(line)?.groupValues?.get(1) ?: continue
             val fields = Regex(""""([^"]*)"""").find(line)?.groupValues?.get(1)?.split(",") ?: continue
-            val turnover = fields.getOrElse(9) { "" }.toDoubleOrNull()?.takeIf { it > 0 } ?: continue
-            sum += turnover
-            count++
+            fields.getOrElse(9) { "" }.toDoubleOrNull()?.takeIf { it > 0 }?.let { amounts[symbol] = it }
         }
-        return if (count == 0) null else sum
+        val result = TurnoverByMarket(amounts["sh000001"], amounts["sz399001"], amounts["bj899050"])
+        return result.takeIf { it.total != null }
     }
 
     /**
-     * 上一交易日"同期"两市成交额：取上证/深证成指在东财的分分钟走势（ndays=2 返回最近两个交易日），
+     * 上一交易日"同期"三市成交额：取上证/深证成指/北证50在东财的分分钟走势（ndays=2 返回最近两个交易日），
      * 上一交易日取返回数据中的较早日期，天然跳过周末与节假日；
      * 盘中截至当前分钟累计，休市/盘前则取整日合计（此时实时成交额本身就是上一交易日收盘值，对比依然成立）。
      * 数据源说明：新浪分钟线的 amount 在深证成指上少计约一半（全天合计仅为真实成交额的一半），
      * 而东财 trends2 的分钟成交额与其日线完全一致，故以其为准。
-     * 返回 Pair(同期累计成交额(元), 上一交易日日期)；任一指数数据缺失时返回 null（不做对比）。
+     * 返回 Pair(同期累计成交额(元), 上一交易日日期)；沪深任一缺失时返回 null（不做对比），
+     * 北交所缺失时仅退化为两市对比。
      */
     private fun fetchPrevDaySameTimeTurnover(): Pair<Double, String>? {
         val shZone = ZoneId.of("Asia/Shanghai")
         val now    = ZonedDateTime.now(shZone)
         val today  = now.toLocalDate().toString()
-        var total = 0.0
-        var prevDayStr: String? = null
-        for (secid in listOf("1.000001", "0.399001")) {   // 上证指数 / 深证成指
+
+        fun fetchOne(secid: String): Pair<Double, String>? {
             val raw = HttpUtil.get(
                 "https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=$secid&fields1=f1&fields2=f51,f57&ndays=2&iscr=0",
                 referer = "https://quote.eastmoney.com/", label = "成交额同期对比-东财分钟走势") ?: return null
@@ -1414,15 +1419,19 @@ object MarketDataService {
                 if (row.substring(11, 16) > cutoff) continue
                 sum += row.substringAfter(",").toDoubleOrNull() ?: continue
             }
-            if (sum <= 0) return null
-            total += sum
-            prevDayStr = prevDay
+            return if (sum > 0) sum to prevDay else null
         }
-        return if (total > 0) total to (prevDayStr ?: return null) else null
+
+        val sh = fetchOne("1.000001") ?: return null      // 上证指数
+        val sz = fetchOne("0.399001") ?: return null      // 深证成指
+        val bj = fetchOne("0.899050")                     // 北证50（缺失不影响沪深对比）
+        val prevDay = sh.second
+        val total = sh.first + sz.first + (bj?.takeIf { it.second == prevDay }?.first ?: 0.0)
+        return total to prevDay
     }
 
-    // ── 两市成交额本地历史（东财分钟线取不到时的量能环比兜底）──────────────────
-    // 休市/盘前/收盘后，新浪两市成交额就是数据所属交易日的"全天定型值"，此时量能环比
+    // ── 三市成交额本地历史（东财分钟线取不到时的量能环比兜底）──────────────────
+    // 休市/盘前/收盘后，新浪三市成交额就是数据所属交易日的"全天定型值"，此时量能环比
     // 退化为"当日全天 vs 上一交易日全天"，是稳定量、无需分钟线。插件每逢该时段成功取到
     // 成交额就按日期记一笔（另在东财成功时顺手补记上一交易日全天额），东财断连时从这份
     // 历史取上一交易日全天额，两端同源同口径。盘中累计口径阶段既不记录也不回退，
@@ -1439,22 +1448,35 @@ object MarketDataService {
         return if (isFullDayTurnoverRegime(dataDate, now.toLocalDate().toString(), now.hour, now.minute)) dataDate else null
     }
 
-    /** 按日期写入两市全天成交额，只保留最近 15 个交易日 */
+    /**
+     * 读取本地成交额历史。旧版本只记了两市口径且无版本标记，"两市全天 vs 三市全天"
+     * 会把北交所的量误判为放量，故整体作废从头记录。
+     */
+    private fun readTurnoverHistory(): java.util.SortedMap<String, Double>? {
+        val state = StockliteState.getInstance()
+        if (state.turnoverHistoryJson.isBlank()) return null
+        val o = JSONObject(state.turnoverHistoryJson)
+        if (o.optInt("__v", 1) != 3) return null
+        val map = sortedMapOf<String, Double>()
+        o.keys().forEach { k ->
+            if (!k.startsWith("__")) o.optDouble(k, Double.NaN).takeIf { it > 0 }?.let { map[k] = it }
+        }
+        return map
+    }
+
+    /** 按日期写入三市全天成交额，只保留最近 15 个交易日 */
     private fun recordTurnoverHistory(date: String, turnover: Double) {
         try {
-            val state = StockliteState.getInstance()
-            val map = sortedMapOf<String, Double>()
-            if (state.turnoverHistoryJson.isNotBlank()) {
-                val o = JSONObject(state.turnoverHistoryJson)
-                o.keys().forEach { k -> val v = o.optDouble(k, Double.NaN); if (v > 0) map[k] = v }
-            }
+            val map = readTurnoverHistory() ?: sortedMapOf()
             map[date] = turnover
             while (map.size > 15) map.remove(map.keys.first())
-            state.turnoverHistoryJson = JSONObject(map as Map<*, *>).toString()
+            val o = JSONObject(map as Map<*, *>)
+            o.put("__v", 3)
+            StockliteState.getInstance().turnoverHistoryJson = o.toString()
         } catch (_: Exception) { /* 记录失败不影响本次展示 */ }
     }
 
-    /** 收盘后成功取到新浪两市成交额时记录当日全天额（仅全天口径时段，防盘中累计值污染） */
+    /** 收盘后成功取到新浪三市成交额时记录当日全天额（仅全天口径时段，防盘中累计值污染） */
     private fun recordDailyTurnover(turnover: Double) {
         val dataDate = fullDayTurnoverDate() ?: return
         recordTurnoverHistory(dataDate, turnover)
@@ -1469,17 +1491,14 @@ object MarketDataService {
     /** 东财取不到时的回退：从本地历史取"数据日之前最近一个交易日"的全天成交额 */
     private fun prevTurnoverFromHistory(): Pair<Double, String>? {
         return try {
-            val state = StockliteState.getInstance()
-            if (state.turnoverHistoryJson.isBlank()) return null
+            val map = readTurnoverHistory() ?: return null
             val dataDate = fullDayTurnoverDate() ?: return null
-            val o = JSONObject(state.turnoverHistoryJson)
-            val days = o.keys().asSequence().toList()
-            val day = days.filter { it < dataDate }.maxOrNull() ?: return null
+            val day = map.keys.filter { it < dataDate }.maxOrNull() ?: return null
             // 间隔护栏：长假（春节/国庆连休）前后两个交易日最多隔 10 来天；超过 12 天
             // 只可能是长期没开插件造成的历史空洞，跨多天的对比配"环比"文案会误导，宁可不显示
             if (java.time.temporal.ChronoUnit.DAYS.between(
                     java.time.LocalDate.parse(day), java.time.LocalDate.parse(dataDate)) > 12) return null
-            val amt = o.optDouble(day, Double.NaN)
+            val amt = map[day] ?: return null
             if (amt > 0) amt to day else null
         } catch (_: Exception) {
             null
@@ -1758,7 +1777,7 @@ object MarketDataService {
     private val BREADTH_STALE_TTL = 3 * 24 * 60 * 60_000L
     private val advDecCache   = StaleCache<Triple<Int, Int, Int>>(BREADTH_FRESH_TTL, BREADTH_STALE_TTL)
     private val limitsCache   = StaleCache<Pair<Int, Int>>(BREADTH_FRESH_TTL, BREADTH_STALE_TTL)
-    private val turnoverCache = StaleCache<Double>(BREADTH_FRESH_TTL, BREADTH_STALE_TTL)
+    private val turnoverCache = StaleCache<TurnoverByMarket>(BREADTH_FRESH_TTL, BREADTH_STALE_TTL)
     // 同期成交额是随钟点增长的累计值，取不到就宁可不显示对比，沿用窗口只给 10 分钟
     private val prevTurnoverCache = StaleCache<Pair<Double, String>>(BREADTH_FRESH_TTL, 10 * 60_000L)
     // 上证综指最后一根日K的日期（=新浪行情数据所属交易日）：成交额历史记录与回退的基准日
@@ -1797,7 +1816,9 @@ object MarketDataService {
     fun getMarketBreadth(): MarketBreadthData {
         val breadth = advDecCache.getOrFetch { fetchAdvanceDecline() }
         val limits  = limitsCache.getOrFetch { fetchLimitCounts() }
-        val turnover = turnoverCache.getOrFetch { fetchTotalTurnover()?.also { recordDailyTurnover(it) } }
+        val turnover = turnoverCache.getOrFetch {
+            fetchTurnoverByMarket()?.also { t -> t.total?.let { recordDailyTurnover(it) } }
+        }
         val prevTurn = prevTurnoverCache.getOrFetch {
             fetchPrevDaySameTimeTurnover()?.also { (amt, day) -> seedPrevTurnoverHistory(day, amt) }
         } ?: prevTurnoverFromHistory()
@@ -1815,7 +1836,12 @@ object MarketDataService {
             flatCount = breadth?.third ?: persisted?.flatCount,
             limitUpCount = limits?.first ?: persisted?.limitUpCount,
             limitDownCount = limits?.second ?: persisted?.limitDownCount,
-            totalTurnover = turnover ?: persisted?.totalTurnover,
+            totalTurnover = turnover?.total ?: persisted?.totalTurnover,
+            // 分市明细只在本次真实取到时给出：总量回退到持久化快照时，分市数据同样陈旧，
+            // 展示会与总量对不上账
+            shTurnover = turnover?.sh,
+            szTurnover = turnover?.sz,
+            bjTurnover = turnover?.bj,
             prevTurnoverSameTime = prevTurn?.first,   // 不随快照持久化：累计口径与钟点相关，旧值只会误导
             prevTurnoverDate = prevTurn?.second,
             largeCapPct = capTier?.first ?: persisted?.largeCapPct,

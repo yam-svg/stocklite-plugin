@@ -720,6 +720,12 @@ class GlobalPanel : JPanel(BorderLayout()),
         if (d.totalTurnover != null) {
             val todayTxt = fmtYuanBig(d.totalTurnover)
             chipTurnover.text = "${L10n.lblTotalTurnover} $todayTxt"
+            // 各市场成交额明细（仅本次真实取到时展示，与总量同口径）
+            val mktHtml = listOfNotNull(
+                d.shTurnover?.let { "${L10n.ttMktSh} ${fmtYuanBig(it)}" },
+                d.szTurnover?.let { "${L10n.ttMktSz} ${fmtYuanBig(it)}" },
+                d.bjTurnover?.let { "${L10n.ttMktBj} ${fmtYuanBig(it)}" }
+            ).takeIf { it.isNotEmpty() }?.joinToString(" · ", prefix = "<br/>") ?: ""
             val prev = d.prevTurnoverSameTime?.takeIf { it > 0 }
             val deltaHtml = prev?.let { p ->
                 val delta = d.totalTurnover - p
@@ -729,12 +735,12 @@ class GlobalPanel : JPanel(BorderLayout()),
             } ?: ""
             chipTurnoverDelta.text = if (deltaHtml.isEmpty()) "" else "<html>$deltaHtml</html>"
             chipTurnoverDelta.toolTipText = if (prev != null) {
-                "<html>${L10n.ttTodayCum} $todayTxt" +
+                "<html>${L10n.ttTodayCum} $todayTxt$mktHtml" +
                     "<br/>${L10n.ttPrevSameTime.replace("{0}", d.prevTurnoverDate ?: "")} ${fmtYuanBig(prev)}" +
                     "<br/>$deltaHtml</html>"
             } else null
             chipTurnover.toolTipText =
-                "<html>${L10n.ttTodayCum} $todayTxt" +
+                "<html>${L10n.ttTodayCum} $todayTxt$mktHtml" +
                     (if (prev != null)
                         "<br/>${L10n.ttPrevSameTime.replace("{0}", d.prevTurnoverDate ?: "")} ${fmtYuanBig(prev)}<br/>$deltaHtml"
                      else "") +
@@ -826,7 +832,13 @@ class GlobalPanel : JPanel(BorderLayout()),
             if (d.limitUpCount != null && d.limitDownCount != null)
                 sb.append("涨停${d.limitUpCount}/跌停${d.limitDownCount}家 ")
             if (d.totalTurnover != null) {
-                sb.append("两市成交额${fmtYuanBig(d.totalTurnover)}")
+                sb.append("三市成交额${fmtYuanBig(d.totalTurnover)}")
+                val mkt = listOfNotNull(
+                    d.shTurnover?.let { "沪${fmtYuanBig(it)}" },
+                    d.szTurnover?.let { "深${fmtYuanBig(it)}" },
+                    d.bjTurnover?.let { "北${fmtYuanBig(it)}" }
+                )
+                if (mkt.isNotEmpty()) sb.append("（${mkt.joinToString("、")}）")
                 d.prevTurnoverSameTime?.takeIf { it > 0 }?.let { prev ->
                     val delta = d.totalTurnover!! - prev
                     sb.append("(上一交易日同期${fmtYuanBig(prev)}，${if (delta >= 0) "放量" else "缩量"}${fmtYuanBig(kotlin.math.abs(delta))})")
