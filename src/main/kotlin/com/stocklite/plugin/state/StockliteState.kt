@@ -23,9 +23,31 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     var cryptoGroups: MutableList<CryptoGroupData> = ArrayList()
     var cryptos: MutableList<CryptoData> = ArrayList()
 
-    // ── 列显示设置 ──
+    // ── 列显示设置（空列表 = 从未配置，按默认列显示；设置页保证至少勾选一列）──
     var stockVisibleColumns: MutableList<String> = ArrayList()
     var fundVisibleColumns: MutableList<String> = ArrayList()
+
+    // ── 列选择升级标记：旧版本列表只存"可选列"，名称/价格/涨跌幅等由代码强制显示；
+    //    首次在新版设置页保存后置位，此后列表即为完整的可见列集合 ──
+    var columnSelectionV2: Boolean = false
+
+    fun effectiveStockColumns(): Set<String> {
+        val configured = stockVisibleColumns.toSet()
+        return when {
+            configured.isEmpty()  -> DEFAULT_STOCK_COLUMNS
+            columnSelectionV2     -> configured
+            else                  -> configured + DEFAULT_STOCK_COLUMNS
+        }
+    }
+
+    fun effectiveFundColumns(): Set<String> {
+        val configured = fundVisibleColumns.toSet()
+        return when {
+            configured.isEmpty()  -> DEFAULT_FUND_COLUMNS
+            columnSelectionV2     -> configured
+            else                  -> configured + DEFAULT_FUND_COLUMNS
+        }
+    }
 
     // ── 列宽记忆 ──
     var columnWidths: MutableList<ColumnWidthEntry> = ArrayList()
@@ -803,6 +825,12 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     companion object {
         const val CUSTOM_UP_DEFAULT   = "#E53935"
         const val CUSTOM_DOWN_DEFAULT = "#2E9D4F"
+
+        /** 股票默认可见列（未配置过列设置时） */
+        val DEFAULT_STOCK_COLUMNS = setOf("name", "price", "changePercent")
+
+        /** 基金默认可见列（未配置过列设置时） */
+        val DEFAULT_FUND_COLUMNS  = setOf("name", "nav", "changePercent", "navDate")
 
         /**
          * 将均价 round 到与价格显示一致的精度（与 Fmt.price() 相同规则）：

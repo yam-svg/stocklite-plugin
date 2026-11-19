@@ -15,6 +15,7 @@ import java.awt.Color
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.event.ItemEvent
 import javax.swing.*
 
 class StockliteConfigurable : Configurable {
@@ -151,19 +152,26 @@ class StockliteConfigurable : Configurable {
     // Tavily Key 行，整体显示/隐藏
     private lateinit var tavilyRow: JPanel
 
-    // 股票可选列
-    private val stockOptional get() = listOf(
+    // 股票列（顺序与表格列一致）
+    private val stockColumns get() = listOf(
+        "name"        to L10n.settingsStockName,
         "symbol"      to L10n.settingsOptStockSymbol,
         "quantity"    to L10n.settingsOptStockQty,
         "cost"        to L10n.settingsOptStockCost,
+        "price"       to L10n.settingsStockPrice,
+        "changePercent" to L10n.settingsStockChange,
         "marketValue" to L10n.settingsOptStockValue,
         "dayPnl"      to L10n.settingsOptStockDayPnl,
         "pnl"         to L10n.settingsOptStockPnl,
         "pnlPercent"  to L10n.settingsOptStockPnlPct
     )
 
-    // 基金可选列
-    private val fundOptional get() = listOf(
+    // 基金列（顺序与表格列一致）
+    private val fundColumns get() = listOf(
+        "name"        to L10n.settingsFundName,
+        "nav"         to L10n.settingsFundNav,
+        "changePercent" to L10n.settingsFundOfficialChg,
+        "navDate"     to L10n.settingsFundNavDate,
         "code"        to L10n.settingsOptFundCode,
         "shares"      to L10n.settingsOptFundShares,
         "costNav"     to L10n.settingsOptFundCostNav,
@@ -175,6 +183,29 @@ class StockliteConfigurable : Configurable {
 
     private val stockBoxes = mutableMapOf<String, JBCheckBox>()
     private val fundBoxes  = mutableMapOf<String, JBCheckBox>()
+    /** 列设置的"至少保留一列"提示；用户尝试取消最后一列时闪红反馈 */
+    private val stockColsHint = hintLabel()
+    private val fundColsHint  = hintLabel()
+    /** reset() 期间程序化勾选会触发监听器，此时不执行"至少一列"拦截 */
+    private var resettingColumnBoxes = false
+
+    private fun hintLabel() = JLabel(L10n.settingsColsHint).apply {
+        font = font.deriveFont(java.awt.Font.PLAIN, 11f)
+        foreground = Color.GRAY
+    }
+
+    /** 取消最后一列时恢复勾选并闪红提示：列设置至少保留一列 */
+    private fun guardAtLeastOneColumn(boxes: Map<String, JBCheckBox>, hint: JLabel) {
+        boxes.values.forEach { cb ->
+            cb.addItemListener { e ->
+                if (resettingColumnBoxes || e.stateChange != ItemEvent.DESELECTED) return@addItemListener
+                if (boxes.values.any { it.isSelected }) return@addItemListener
+                cb.isSelected = true
+                hint.foreground = Color(0xE53935)
+                javax.swing.Timer(1600) { hint.foreground = Color.GRAY }.apply { isRepeats = false }.start()
+            }
+        }
+    }
 
     // 意见反馈（不参与 isModified/apply，点击即发送）
     private val feedbackArea    = JTextArea(4, 40).apply { lineWrap = true; wrapStyleWord = true }
@@ -253,11 +284,6 @@ class StockliteConfigurable : Configurable {
             panel.add(JSeparator(), gbc)
             gbc.gridy = row + 1; gbc.insets = Insets(2, 8, 4, 8)
             panel.add(JLabel("<html><b>$text</b></html>"), gbc)
-        }
-
-        fun alwaysRow(label: String, row: Int) {
-            gbc.gridy = row; gbc.insets = Insets(2, 8, 2, 8)
-            panel.add(JBCheckBox(label).apply { isSelected = true; isEnabled = false }, gbc)
         }
 
         fun optionalRow(key: String, label: String, boxes: MutableMap<String, JBCheckBox>, row: Int) {
@@ -447,21 +473,30 @@ class StockliteConfigurable : Configurable {
 
         // ── 股票列 ──
         sep(L10n.settingsStockCols, row); row += 2
-        alwaysRow(L10n.settingsStockName,   row++)
-        gbc.gridy = row++; gbc.insets = Insets(2, 24, 2, 8)
-        panel.add(stockShowCodeCheckBox, gbc)
+        gbc.gridy = row++; gbc.insets = Insets(0, 8, 2, 8)
+        panel.add(stockColsHint, gbc)
         gbc.insets = Insets(2, 8, 2, 8)
-        alwaysRow(L10n.settingsStockPrice,  row++)
-        alwaysRow(L10n.settingsStockChange, row++)
-        for ((key, label) in stockOptional) optionalRow(key, label, stockBoxes, row++)
+        for ((key, label) in stockColumns) {
+            optionalRow(key, label, stockBoxes, row++)
+            if (key == "name") {
+                // 名称列的子选项：显示代码
+                gbc.gridy = row++; gbc.insets = Insets(2, 24, 2, 8)
+                panel.add(stockShowCodeCheckBox, gbc)
+                gbc.insets = Insets(2, 8, 2, 8)
+            }
+        }
+        guardAtLeastOneColumn(stockBoxes, stockColsHint)
+        stockBoxes["name"]?.addItemListener {
+            stockShowCodeCheckBox.isEnabled = stockBoxes["name"]?.isSelected == true
+        }
 
         // ── 基金列 ──
         sep(L10n.settingsFundCols, row); row += 2
-        alwaysRow(L10n.settingsFundName,       row++)
-        alwaysRow(L10n.settingsFundNav,         row++)
-        alwaysRow(L10n.settingsFundOfficialChg, row++)
-        alwaysRow(L10n.settingsFundNavDate,     row++)
-        for ((key, label) in fundOptional) optionalRow(key, label, fundBoxes, row++)
+        gbc.gridy = row++; gbc.insets = Insets(0, 8, 2, 8)
+        panel.add(fundColsHint, gbc)
+        gbc.insets = Insets(2, 8, 2, 8)
+        for ((key, label) in fundColumns) optionalRow(key, label, fundBoxes, row++)
+        guardAtLeastOneColumn(fundBoxes, fundColsHint)
 
         // ── 意见反馈 ──
         sep("意见反馈", row); row += 2
@@ -588,8 +623,8 @@ class StockliteConfigurable : Configurable {
 
     override fun isModified(): Boolean {
         val state = StockliteState.getInstance()
-        val sv = state.stockVisibleColumns.toSet()
-        val fv = state.fundVisibleColumns.toSet()
+        val sv = state.effectiveStockColumns()
+        val fv = state.effectiveFundColumns()
         val selectedScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
         val selectedLang   = langRadios.entries.firstOrNull  { it.value.isSelected }?.key ?: "ZH"
         val selectedStealth = stealthRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "OFF"
@@ -647,8 +682,15 @@ class StockliteConfigurable : Configurable {
         val state = StockliteState.getInstance()
         val prevStealth = state.stealthMode
         val prevStealthUi = state.stealthUiText
-        state.stockVisibleColumns = ArrayList(stockBoxes.filter { it.value.isSelected }.keys.sorted())
-        state.fundVisibleColumns  = ArrayList(fundBoxes.filter  { it.value.isSelected }.keys.sorted())
+        // 设置页拦截了取消最后一列；这里仍兜底默认列，避免异常状态下出现零列表格
+        state.stockVisibleColumns = ArrayList(
+            stockBoxes.filter { it.value.isSelected }.keys.sorted()
+                .ifEmpty { StockliteState.DEFAULT_STOCK_COLUMNS.sorted() })
+        state.fundVisibleColumns = ArrayList(
+            fundBoxes.filter { it.value.isSelected }.keys.sorted()
+                .ifEmpty { StockliteState.DEFAULT_FUND_COLUMNS.sorted() })
+        // 保存完整可见列集合后，旧版"仅在列表里存可选列"的兼容合并逻辑不再生效
+        state.columnSelectionV2 = true
         state.showStockCodeInName = stockShowCodeCheckBox.isSelected
         state.colorScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
         state.customUpColor   = colorToHex(pendingCustomUp)
@@ -704,11 +746,20 @@ class StockliteConfigurable : Configurable {
 
     override fun reset() {
         val state = StockliteState.getInstance()
-        val sv = state.stockVisibleColumns.toSet()
-        val fv = state.fundVisibleColumns.toSet()
-        stockBoxes.forEach { (k, cb) -> cb.isSelected = k in sv }
-        fundBoxes.forEach  { (k, cb) -> cb.isSelected = k in fv }
+        val sv = state.effectiveStockColumns()
+        val fv = state.effectiveFundColumns()
+        resettingColumnBoxes = true
+        try {
+            stockBoxes.forEach { (k, cb) -> cb.isSelected = k in sv }
+            fundBoxes.forEach  { (k, cb) -> cb.isSelected = k in fv }
+        } finally {
+            resettingColumnBoxes = false
+        }
         stockShowCodeCheckBox.isSelected = state.showStockCodeInName
+        stockShowCodeCheckBox.isEnabled  = stockBoxes["name"]?.isSelected == true
+        // 提示文字恢复常态（上次操作可能处于闪红状态）
+        stockColsHint.foreground = Color.GRAY
+        fundColsHint.foreground  = Color.GRAY
         pendingCustomUp   = QuoteRenderer.parseHex(state.customUpColor, Color(0xE53935))
         pendingCustomDown = QuoteRenderer.parseHex(state.customDownColor, Color(0x2E9D4F))
         (colorRadios[state.colorScheme] ?: colorRadios["RED_UP"])?.isSelected = true

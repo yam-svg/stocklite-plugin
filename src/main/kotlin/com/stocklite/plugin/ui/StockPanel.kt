@@ -133,20 +133,19 @@ class StockPanel : JPanel(BorderLayout()),
 
     private data class ColDef(
         val key: String, val title: String, val type: QuoteColumnType,
-        val alwaysOn: Boolean = false,
         val getValue: (StockData, StockQuote?) -> Any
     )
 
     private val allCols get() = listOf(
-        ColDef("name",         L10n.colName,      QuoteColumnType.PLAIN, true)  { s, _  ->
+        ColDef("name",         L10n.colName,      QuoteColumnType.PLAIN)    { s, _  ->
             val name = StealthName.display(s.alias.ifBlank { s.name })
             if (state.showStockCodeInName) "$name (${s.symbol})" else name
         },
-        ColDef("symbol",       L10n.colSymbol,    QuoteColumnType.PLAIN)        { s, _  -> s.symbol },
-        ColDef("quantity",     L10n.colQty,       QuoteColumnType.QTY)          { s, _  -> s.quantity },
-        ColDef("cost",         L10n.colCost,      QuoteColumnType.PRICE)        { s, _  -> s.costPrice },
-        ColDef("price",        L10n.colPrice,     QuoteColumnType.PRICE, true)  { _, q  -> q?.price ?: 0.0 },
-        ColDef("changePercent",L10n.colChangePct, QuoteColumnType.PCT,   true)  { _, q  ->
+        ColDef("symbol",       L10n.colSymbol,    QuoteColumnType.PLAIN)    { s, _  -> s.symbol },
+        ColDef("quantity",     L10n.colQty,       QuoteColumnType.QTY)      { s, _  -> s.quantity },
+        ColDef("cost",         L10n.colCost,      QuoteColumnType.PRICE)    { s, _  -> s.costPrice },
+        ColDef("price",        L10n.colPrice,     QuoteColumnType.PRICE)    { _, q  -> q?.price ?: 0.0 },
+        ColDef("changePercent",L10n.colChangePct, QuoteColumnType.PCT)      { _, q  ->
             val pct = q?.changePercent ?: 0.0
             when {
                 q?.sealLots != null && state.enableSealLots -> ChangePctValue(pct, null, null, auction = q.isAuction, sealLots = q.sealLots)
@@ -155,18 +154,18 @@ class StockPanel : JPanel(BorderLayout()),
                 else -> pct
             }
         },
-        ColDef("marketValue",  L10n.colValue,     QuoteColumnType.VALUE)        { s, q  -> (q?.price ?: 0.0) * s.quantity },
-        ColDef("dayPnl",       L10n.colDayPnl,    QuoteColumnType.PNL)          { s, q  ->
+        ColDef("marketValue",  L10n.colValue,     QuoteColumnType.VALUE)    { s, q  -> (q?.price ?: 0.0) * s.quantity },
+        ColDef("dayPnl",       L10n.colDayPnl,    QuoteColumnType.PNL)      { s, q  ->
             val prev = q?.prevClose ?: 0.0
             val p    = q?.price     ?: 0.0
             if (p > 0 && prev > 0) (p - prev) * s.quantity else 0.0
         },
-        ColDef("pnl",          L10n.colPnl,       QuoteColumnType.PNL)          { s, q  ->
+        ColDef("pnl",          L10n.colPnl,       QuoteColumnType.PNL)      { s, q  ->
             val p = q?.price ?: 0.0
             val unrealized = if (p > 0) (p - s.costPrice) * s.quantity else 0.0
             MarketTimeUtil.calcRealizedPnl(state.getTradeRecordsForStock(s.id)) + unrealized
         },
-        ColDef("pnlPercent",   L10n.colPnlPct,   QuoteColumnType.PCT)          { s, q  ->
+        ColDef("pnlPercent",   L10n.colPnlPct,   QuoteColumnType.PCT)      { s, q  ->
             val p = q?.price ?: 0.0
             val unrealized = if (p > 0) (p - s.costPrice) * s.quantity else 0.0
             val totalPnl = MarketTimeUtil.calcRealizedPnl(state.getTradeRecordsForStock(s.id)) + unrealized
@@ -301,8 +300,9 @@ class StockPanel : JPanel(BorderLayout()),
     }
 
     private fun rebuildVisibleCols() {
-        val enabled = state.stockVisibleColumns.toSet()
-        visibleCols = allCols.filter { it.alwaysOn || it.key in enabled }
+        val enabled = state.effectiveStockColumns()
+        // 设置页保证至少勾选一列；这里再兜底按名称列显示，避免历史/导入的空配置生成零列表格
+        visibleCols = allCols.filter { it.key in enabled }.ifEmpty { allCols.take(1) }
         tableModel.fireTableStructureChanged()
         val sorter = TriStateRowSorter(tableModel)
         // changePercent 列值为 ChangePctValue 或 Double，统一用 changePct 字段排序

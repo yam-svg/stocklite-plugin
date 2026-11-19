@@ -185,6 +185,7 @@ class ImportExportDialog : DialogWrapper(true) {
             put("fundVisibleColumns",     JSONArray().also { arr ->
                 state.fundVisibleColumns.forEach { arr.put(it) }
             })
+            put("columnSelectionV2",      state.columnSelectionV2)
         })
 
         return root.toString(2)
@@ -380,6 +381,8 @@ class ImportExportDialog : DialogWrapper(true) {
             s.optJSONArray("fundVisibleColumns")?.let { arr ->
                 state.fundVisibleColumns = (0 until arr.length()).map { arr.getString(it) }.toMutableList() as ArrayList
             }
+            // 旧备份没有该字段：保持 false，导入后仍按旧版"固定列 + 可选列"合并
+            if (s.has("columnSelectionV2")) state.columnSelectionV2 = s.getBoolean("columnSelectionV2")
         }
     }
 }

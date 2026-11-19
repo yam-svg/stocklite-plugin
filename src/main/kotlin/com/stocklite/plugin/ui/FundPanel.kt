@@ -41,15 +41,14 @@ class FundPanel : JPanel(BorderLayout()),
 
     private data class ColDef(
         val key: String, val title: String, val type: QuoteColumnType,
-        val alwaysOn: Boolean = false,
         val getValue: (FundData, FundQuote?) -> Any
     )
 
     private val allCols get() = listOf(
-        ColDef("name",         L10n.colName,       QuoteColumnType.PLAIN,  true) { f, _  -> StealthName.display(f.alias.ifBlank { f.name }) },
-        ColDef("nav",          L10n.colNav,         QuoteColumnType.PRICE4, true) { _, q  -> q?.nav ?: 0.0 },
-        ColDef("changePercent",L10n.colOfficialChg, QuoteColumnType.PCT,    true) { _, q  -> q?.changePercent ?: 0.0 },
-        ColDef("navDate",      L10n.colNavDate,     QuoteColumnType.PLAIN,  true) { _, q  ->
+        ColDef("name",         L10n.colName,       QuoteColumnType.PLAIN)  { f, _  -> StealthName.display(f.alias.ifBlank { f.name }) },
+        ColDef("nav",          L10n.colNav,         QuoteColumnType.PRICE4) { _, q  -> q?.nav ?: 0.0 },
+        ColDef("changePercent",L10n.colOfficialChg, QuoteColumnType.PCT)    { _, q  -> q?.changePercent ?: 0.0 },
+        ColDef("navDate",      L10n.colNavDate,     QuoteColumnType.PLAIN)  { _, q  ->
             val d = q?.date ?: return@ColDef "--"
             if (d.length >= 10) d.substring(5) else d
         },
@@ -177,8 +176,9 @@ class FundPanel : JPanel(BorderLayout()),
     }
 
     private fun rebuildVisibleCols() {
-        val enabled = state.fundVisibleColumns.toSet()
-        visibleCols = allCols.filter { it.alwaysOn || it.key in enabled }
+        val enabled = state.effectiveFundColumns()
+        // 设置页保证至少勾选一列；这里再兜底按名称列显示，避免历史/导入的空配置生成零列表格
+        visibleCols = allCols.filter { it.key in enabled }.ifEmpty { allCols.take(1) }
         tableModel.fireTableStructureChanged()
         table.rowSorter = TriStateRowSorter(tableModel)
         applyRenderers()
