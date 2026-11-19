@@ -5,10 +5,13 @@ import com.stocklite.plugin.util.HttpUtil
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.time.DayOfWeek
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 
 /**
  * 行情 + 搜索服务。
@@ -75,6 +78,7 @@ object MarketDataService {
         GlobalIndexConfig("^J203.JO", "TOP40",  "JSE Top 40",      "南非Top40",   "ZA", "Africa/Johannesburg", true),
         GlobalIndexConfig("^EGX30.CA","EGX30",  "EGX 30",          "埃及EGX30",   "EG", "Africa/Cairo",     true),
     )
+    private val SYMBOL_TO_MARKET = GLOBAL_INDEXES.associate { it.symbol to it.market }
 
     private val SINA_SYMBOL_MAP = mapOf(
         "^DJI"      to "gb_dji",
@@ -89,6 +93,8 @@ object MarketDataService {
         "000300.SS" to "sh000300",
         "000688.SS" to "sh000688",
     )
+    private val SINA_GB_TO_SYMBOL = SINA_SYMBOL_MAP.entries
+        .filter { it.value.startsWith("gb_") }.associate { (k, v) -> v to k }
 
     private val YAHOO_SYMBOL_MAP = mapOf("^HSTECH" to "HSTECH.HK")
     private fun resolveYahooSymbol(symbol: String) = YAHOO_SYMBOL_MAP[symbol] ?: symbol
@@ -160,7 +166,7 @@ object MarketDataService {
             "CN" -> Triple(9*60+30, 15*60, 11*60+30 to 13*60)
             "HK" -> Triple(9*60+30, 16*60, 12*60 to 13*60)
             "JP" -> Triple(9*60,    15*60, 11*60+30 to 12*60+30)
-            "KR" -> Triple(9*60,    15*60+30, null)
+            "KR" -> Triple(9*60,    15*60+30, null)  // 高考日特殊时段见 getSpecialSession
             "US" -> Triple(9*60+30, 16*60, null)
             "UK" -> Triple(8*60,    16*60+30, null)
             "DE" -> Triple(9*60,    17*60+30, null)
@@ -190,21 +196,53 @@ object MarketDataService {
     }
 
     /**
-     * 判断市场当前是否开盘：先看星期，再看当天是否为交易日（含节假日，见 isTodayTradingDay），
-     * 最后再核对是否落在交易时段内。
+     * 特殊交易日时段（例行安排，非临时突发），返回 null 表示按常规时段。
+     * 韩国高考（수능）日 KRX 推迟一小时开盘、推迟一小时收盘（10:00–16:30 KST）：
+     * 高考固定在 11 月第三个周四（2021 年因疫情挪到 12 月 3 日属个别例外，不再追溯）。
      */
-    fun isMarketOpenByTimezone(market: String, timezone: String): Boolean {
-        val now = ZonedDateTime.now(ZoneId.of(timezone))
+    private fun getSpecialSession(market: String, date: LocalDate): Triple<Int, Int, Pair<Int, Int>?>? {
+        if (market != "KR" || date.monthValue != 11) return null
+        val thirdThursday = date.withDayOfMonth(1)
+            .with(TemporalAdjusters.nextOrSame(DayOfWeek.THURSDAY))
+            .plusWeeks(2)
+        return if (date == thirdThursday) Triple(10 * 60, 16 * 60 + 30, null) else null
+    }
+
+    /**
+     * 判断市场当前是否开盘：交易日历（星期 + 节假日）→ 交易时段（当天有特殊时段时按特殊时段）→ 行情数据佐证。
+     * lastTickMs 为该市场代表指数最近一次"交易所侧行情时间"（东财 f124 / 新浪 gb_ / 腾讯港股时间戳，0=未知）。
+     * 时段只描述"计划"，接口时间戳才反映"实际"：
+     *  - 计划开盘但行情源今天始终没有新数据、或开盘 30 分钟后数据已停滞超 25 分钟 → 视为延迟开市/停市；
+     *  - 计划已收盘但仍有当日新数据持续更新 → 视为临时延后收盘（最多延后 30 分钟，仅采信 10 分钟内的时间戳）。
+     */
+    fun isMarketOpenByTimezone(market: String, timezone: String, lastTickMs: Long = 0L): Boolean {
+        val zone = ZoneId.of(timezone)
+        val now = ZonedDateTime.now(zone)
         val dow = now.dayOfWeek.value  // 1=Mon..7=Sun
         // 沙特/以色列/埃及周末为周五+周六（周日开盘），与通行的周六+周日相反
         val weekend = if (market in FRIDAY_WEEKEND_MARKETS) setOf(5, 6) else setOf(6, 7)
         if (dow in weekend) return false
         if (!isTodayTradingDay(market, timezone, System.currentTimeMillis())) return false
         val current = now.hour * 60 + now.minute
-        val (start, end, lunch) = getSessionMinutes(market)
-        if (current < start || current > end) return false
-        if (lunch != null && current >= lunch.first && current <= lunch.second) return false
-        return true
+        val (start, end, lunch) = getSpecialSession(market, now.toLocalDate()) ?: getSessionMinutes(market)
+        val scheduledOpen = current in start..end &&
+            (lunch == null || current !in lunch.first..lunch.second)
+        if (lastTickMs <= 0) return scheduledOpen
+
+        val tick = Instant.ofEpochMilli(lastTickMs).atZone(zone)
+        val tickMinute = tick.hour * 60 + tick.minute
+        val ageMs = now.toInstant().toEpochMilli() - lastTickMs
+        if (tick.toLocalDate() == now.toLocalDate()) {
+            if (scheduledOpen) {
+                // 开盘 30 分钟后数据仍停滞 25 分钟以上：行情源最多延时约 15 分钟，可判定实际未在交易
+                return !(current >= start + 30 && ageMs > 25 * 60_000L)
+            }
+            // 已过计划收盘：仍有当日成交时间戳持续更新 → 临时延长交易。
+            // 上限 30 分钟：行情源收盘后还会做一次结算刷新（如新浪美股约收盘后 1.5 小时），不能据此判为交易中
+            return tickMinute > end && tickMinute <= end + 30 && ageMs <= 10 * 60_000L
+        }
+        // 计划时段内但今天还没有任何成交：开盘 20 分钟仍未开张视为延迟开市（接口时间戳日界已按交易所时区换算）
+        return scheduledOpen && current < start + 20
     }
 
     /** 各市场用于判断"今天是否为交易日"的代表性 Yahoo 标的（同一市场共用一次请求结果） */
@@ -341,6 +379,24 @@ object MarketDataService {
             if (rowDate == today) keys += key
         }
         return keys
+    }
+
+    /**
+     * 新浪 gb_ 行的行情时间（第 4 字段，北京时间），用于按"接口实际更新时间"修正开市状态。
+     * 只解析日期时间完整可用的行；格式异常、时间明显超前（时钟偏差）的行直接忽略，交由计划时段判断。
+     */
+    private fun parseSinaQuoteTimes(text: String, now: Long): Map<String, Long> {
+        val result = mutableMapOf<String, Long>()
+        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        for (m in Regex("""var hq_str_(gb_[^=]+)="([^"]*)"""").findAll(text)) {
+            val sym = SINA_GB_TO_SYMBOL[m.groupValues[1]] ?: continue
+            val raw = m.groupValues[2].split(",").getOrNull(3)?.trim() ?: continue
+            val ts = try {
+                java.time.LocalDateTime.parse(raw, fmt).atZone(CN_ZONE).toInstant().toEpochMilli()
+            } catch (_: Exception) { continue }
+            if (ts in 1..now + 10 * 60_000L) result[sym] = ts
+        }
+        return result
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -821,7 +877,9 @@ object MarketDataService {
     // ── 东财批量行情（无新浪实时源指数的主源，Yahoo 兜底）─────────────────
     // push2 随机断连是常态（见 A股大盘概览注释）：一次批量 + 递增退避重试；
     // 整体失败后备退 120 秒不再尝试，避免网络异常时拖慢 5 秒一次的轮询（期间由 Yahoo 兜底）。
-    private val emQuoteCache = mutableMapOf<String, Pair<Double, Double>>()
+    /** price/pct + f124 行情时间（毫秒，0=接口未给出） */
+    private data class EmQuote(val price: Double, val pct: Double, val tickMs: Long)
+    private val emQuoteCache = mutableMapOf<String, EmQuote>()
     private var emQuoteCacheAt  = 0L
     private var emQuoteFailUntil = 0L
     private var emQuoteLastSet   = ""
@@ -830,15 +888,15 @@ object MarketDataService {
     private val EM_QUOTE_FRESH_TTL    = 20_000L
     private val EM_QUOTE_FAIL_BACKOFF = 120_000L
 
-    /** codes 为东财代码列表；返回 Yahoo symbol -> (price, pct%)。失败返回旧缓存（可能为空）。 */
-    private fun fetchEmGlobalQuotes(codes: List<String>, now: Long): Map<String, Pair<Double, Double>> {
+    /** codes 为东财代码列表；返回 Yahoo symbol -> EmQuote。失败返回旧缓存（可能为空）。 */
+    private fun fetchEmGlobalQuotes(codes: List<String>, now: Long): Map<String, EmQuote> {
         val setKey = codes.joinToString(",")
         if (codes.isEmpty()) return emptyMap()
         if (setKey != emQuoteLastSet) emQuoteCacheAt = 0          // 显示/隐藏的指数集合变了，强制刷新
         if (now - emQuoteCacheAt < EM_QUOTE_FRESH_TTL) return emQuoteCache
         if (now < emQuoteFailUntil) return emQuoteCache
         val url = "https://push2.eastmoney.com/api/qt/ulist.np/get?secids=" +
-            codes.joinToString(",") { "100.$it" } + "&fields=f1,f2,f3,f4,f12&ut=$EM_UT"
+            codes.joinToString(",") { "100.$it" } + "&fields=f1,f2,f3,f4,f12,f124&ut=$EM_UT"
         var raw: String? = null
         for (attempt in 1..3) {
             raw = HttpUtil.get(url, referer = "https://quote.eastmoney.com/", label = "全球指数-东财批量")
@@ -849,7 +907,7 @@ object MarketDataService {
         val parsed = try {
             val diff = JSONObject(raw!!.trim()).optJSONObject("data")?.optJSONArray("diff")
                 ?: return emQuoteCache.also { emQuoteFailUntil = now + EM_QUOTE_FAIL_BACKOFF }
-            val m = mutableMapOf<String, Pair<Double, Double>>()
+            val m = mutableMapOf<String, EmQuote>()
             for (i in 0 until diff.length()) {
                 val row = diff.getJSONObject(i)
                 val sym = EM_CODE_TO_SYMBOL[row.optString("f12")] ?: continue
@@ -866,7 +924,14 @@ object MarketDataService {
                     chg.isFinite() && raw2 - chg > 0 -> chg / (raw2 - chg) * 100
                     else -> 0.0
                 }
-                m[sym] = price to pct
+                // f124=行情时间戳（秒；个别市场给毫秒）。未知/0/明显偏差时保留 0，表示该源无法佐证开市状态
+                val tickRaw = row.optLong("f124", 0L)
+                val tickMs  = when {
+                    tickRaw <= 0 -> 0L
+                    tickRaw > 1_000_000_000_000L -> tickRaw
+                    else -> tickRaw * 1000
+                }.takeIf { it in 1..(now + 10 * 60_000L) } ?: 0L
+                m[sym] = EmQuote(price, pct, tickMs)
             }
             m
         } catch (_: Exception) { null }
@@ -1025,6 +1090,7 @@ object MarketDataService {
         val visibleIndexes = visibleGlobalIndexes()
         val quoteMap = mutableMapOf<String, Pair<Double, Double>>()
         val delayMap = mutableMapOf<String, Boolean>()  // 本次实际取值来源是否为延迟源
+        val tickMap  = mutableMapOf<String, Long>()     // Yahoo symbol -> 交易所侧最近行情时间（接口实证）
         val now = System.currentTimeMillis()
         var yahooRateLimited = false
 
@@ -1032,8 +1098,9 @@ object MarketDataService {
         for (sym in listOf("^HSI", "^HSTECH")) {
             val hk = fetchTencentHkQuote(sym)
             recordSourceResult(SRC_TENCENT, hk != null)
-            hk?.let { (price, pct, _) ->
-                SINA_SYMBOL_MAP[sym]?.let { key -> quoteMap[key] = price to pct; delayMap[key] = false }
+            hk?.let { q ->
+                if (q.tickMs > 0) tickMap.merge(sym, q.tickMs) { a, b -> maxOf(a, b) }
+                SINA_SYMBOL_MAP[sym]?.let { key -> quoteMap[key] = q.price to q.changePct; delayMap[key] = false }
             }
         }
 
@@ -1053,6 +1120,10 @@ object MarketDataService {
         val sinaRaw = HttpUtil.getGbk("http://hq.sinajs.cn/list=$sinaSymbols", "https://finance.sina.com.cn",
             label = "全球指数-新浪")
         recordSourceResult(SRC_SINA, sinaRaw != null)
+        // gb_ 行内嵌交易所侧行情时间（北京时间），与报价同源，用于佐证实际开市状态
+        sinaRaw?.let { text ->
+            parseSinaQuoteTimes(text, now).forEach { (sym, ts) -> tickMap.merge(sym, ts) { a, b -> maxOf(a, b) } }
+        }
         val sinaFreshPreferred = sinaRaw?.let { text ->
             parseSinaData(text).forEach { (k, v) ->
                 val key = SINA_B_TO_SYMBOL[k] ?: k
@@ -1071,9 +1142,11 @@ object MarketDataService {
             .filter { EM_INDEX_CODE.containsKey(it) && SINA_SYMBOL_MAP[it] == null }
         val emBatch = fetchEmGlobalQuotes(emSymbols.mapNotNull { EM_INDEX_CODE[it] }, now)
         for (sym in emSymbols) {
+            val q = emBatch[sym]
+            if (q != null && q.tickMs > 0) tickMap.merge(sym, q.tickMs) { a, b -> maxOf(a, b) }
             if (sym in sinaFreshPreferred) continue
-            val v = emBatch[sym] ?: continue
-            quoteMap[sym] = v
+            if (q == null) continue
+            quoteMap[sym] = q.price to q.pct
             delayMap[sym] = true
         }
 
@@ -1120,6 +1193,12 @@ object MarketDataService {
             }
         }
 
+        // 每个市场取代表指数中最新的行情时间，作为"实际是否在交易"的接口佐证
+        val marketTickMs = tickMap.entries
+            .mapNotNull { (sym, ts) -> SYMBOL_TO_MARKET[sym]?.let { it to ts } }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, v) -> v.max() }
+
         val quotes = visibleIndexes.map { item ->
             val sinaKey = SINA_SYMBOL_MAP[item.symbol]
             val (price, pct) = (sinaKey?.let { quoteMap[it] } ?: quoteMap[item.symbol]) ?: (0.0 to 0.0)
@@ -1127,7 +1206,7 @@ object MarketDataService {
             GlobalIndexQuote(
                 symbol = item.symbol, name = "${item.nameCn} (${item.nameEn})",
                 value = price, changePercent = pct,
-                isOpen = isMarketOpenByTimezone(item.market, item.timezone),
+                isOpen = isMarketOpenByTimezone(item.market, item.timezone, marketTickMs[item.market] ?: 0L),
                 market = item.market,
                 isDelayed = isDelayed
             )
@@ -1205,7 +1284,7 @@ object MarketDataService {
         return parsed ?: vixQuoteCache.takeIf { now - vixQuoteCacheAt < 600_000L }
     }
 
-    private data class HkQuote(val price: Double, val changePct: Double, val prevClose: Double)
+    private data class HkQuote(val price: Double, val changePct: Double, val prevClose: Double, val tickMs: Long)
 
     private fun fetchTencentHkQuote(symbol: String): HkQuote? {
         val tSym = TENCENT_HK_MAP[symbol] ?: return null
@@ -1218,7 +1297,14 @@ object MarketDataService {
         if (price <= 0 || prev <= 0) return null
         val tPct = f.getOrElse(32) { "" }.toDoubleOrNull()
         val pct  = if (tPct != null && tPct.isFinite()) tPct else (price - prev) / prev * 100
-        return HkQuote(price, pct, prev)
+        // 第 31 字段："yyyy/MM/dd HH:mm:ss"（港股本地时间），用于按接口实际更新时间修正开市状态
+        val tickMs = try {
+            if (f.size > 30 && f[30].length >= 19) {
+                java.time.LocalDateTime.parse(f[30].trim(), DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss"))
+                    .atZone(ZoneId.of("Asia/Hong_Kong")).toInstant().toEpochMilli()
+            } else 0L
+        } catch (_: Exception) { 0L }
+        return HkQuote(price, pct, prev, tickMs)
     }
 
     /**
