@@ -7,6 +7,7 @@ import com.stocklite.plugin.service.BreadthWatcherService
 import com.stocklite.plugin.service.ForecastWatcherService
 import com.stocklite.plugin.service.FundNavWatcherService
 import com.stocklite.plugin.service.PortfolioWatcherService
+import com.stocklite.plugin.service.StealthTitleService
 import com.stocklite.plugin.service.StockAlertWatcherService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.AlertManager
@@ -28,6 +29,9 @@ class StockliteStartupActivity : StartupActivity.DumbAware {
         app.getService(PortfolioWatcherService::class.java)
         app.getService(BreadthWatcherService::class.java)
         app.getService(ForecastWatcherService::class.java)
+
+        // 自定义插件名：实例化服务注册监听，并把本次打开的窗口标题切到持久化的显示名
+        app.getService(StealthTitleService::class.java).applyTo(project)
 
         // 新手指引入口气泡：仅新安装首次启动出现一次。
         // 新老用户以 hadPersistedConfig 判定（老用户升级时 stocklite.xml 存在、loadState 会置位），

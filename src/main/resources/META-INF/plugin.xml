@@ -124,6 +124,8 @@
                 serviceImplementation="com.stocklite.plugin.service.BreadthWatcherService"/>
         <applicationService
                 serviceImplementation="com.stocklite.plugin.service.ForecastWatcherService"/>
+        <applicationService
+                serviceImplementation="com.stocklite.plugin.service.StealthTitleService"/>
         <applicationConfigurable
                 parentId="tools"
                 instance="com.stocklite.plugin.settings.StockliteConfigurable"

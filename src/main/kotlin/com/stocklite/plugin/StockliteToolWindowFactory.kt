@@ -11,14 +11,20 @@ import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.ui.content.ContentFactory
+import com.stocklite.plugin.service.StealthTitleService
 import com.stocklite.plugin.settings.StockliteConfigurable
 import com.stocklite.plugin.ui.StocklitePanel
 import com.stocklite.plugin.ui.dialogs.OnboardingDialog
+import com.stocklite.plugin.util.StealthName
 
 class StockliteToolWindowFactory : ToolWindowFactory {
 
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+        // 自定义插件名立即生效（启动时可能尚未创建内容，这里补一次）
+        StealthTitleService.getInstance().applyTo(project)
+
         val panel = StocklitePanel()
+        // 内容保持空名：新 UI 下内容显示名会单独渲染成标题，非空时会与 stripeTitle 重复
         val content = ContentFactory.getInstance().createContent(panel, "", false)
         toolWindow.contentManager.addContent(content)
         // 内容销毁时释放面板在 ApiLogger/State 里的监听，防止重开工具窗口后旧面板堆积空转
@@ -26,10 +32,16 @@ class StockliteToolWindowFactory : ToolWindowFactory {
 
         // 新手指引按钮（?）：常驻入口，随时可重看隐藏功能清单
         val guideAction = object : AnAction(
-            "StockLite Guide",
+            "Guide",
             "Open the beginner guide",
             AllIcons.General.ContextHelp
         ) {
+            override fun update(e: AnActionEvent) {
+                val name = StealthName.pluginName()
+                e.presentation.text = "$name Guide"
+                e.presentation.description = "Open the $name guide"
+                e.presentation.isEnabled = true
+            }
             override fun actionPerformed(e: AnActionEvent) {
                 OnboardingDialog(project, panel).show()
             }
@@ -38,7 +50,7 @@ class StockliteToolWindowFactory : ToolWindowFactory {
         // 隐秘模式快捷开关（👁）：点击循环 关闭→全拼→首字母→关闭，配合设置页三态单选
         fun stealthState() = com.stocklite.plugin.state.StockliteState.getInstance()
         val stealthAction = object : AnAction(
-            "StockLite Stealth Mode",
+            "Stealth Mode",
             "Cycle stealth mode: off -> full pinyin -> pinyin initials",
             AllIcons.Actions.Show
         ) {
@@ -48,6 +60,7 @@ class StockliteToolWindowFactory : ToolWindowFactory {
                     "ABBR" -> "Stealth: INITIALS (click -> off)"
                     else   -> "Stealth: off (click -> full pinyin)"
                 }
+                e.presentation.text = "${StealthName.pluginName()} Stealth Mode"
                 e.presentation.description = tip
                 e.presentation.isEnabled = true
             }
@@ -60,10 +73,16 @@ class StockliteToolWindowFactory : ToolWindowFactory {
 
         // 在工具窗口标题栏右侧添加设置齿轮按钮
         val settingsAction = object : AnAction(
-            "StockLite Settings",
-            "Open StockLite settings",
+            "Settings",
+            "Open settings",
             AllIcons.General.Settings
         ) {
+            override fun update(e: AnActionEvent) {
+                val name = StealthName.pluginName()
+                e.presentation.text = "$name Settings"
+                e.presentation.description = "Open $name settings"
+                e.presentation.isEnabled = true
+            }
             override fun actionPerformed(e: AnActionEvent) {
                 ShowSettingsUtil.getInstance()
                     .showSettingsDialog(project, StockliteConfigurable::class.java)

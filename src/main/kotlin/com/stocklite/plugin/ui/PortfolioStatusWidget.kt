@@ -65,7 +65,7 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
         return StealthName.uiText("持仓  ${Fmt.sign(totalPnl)}${Fmt.value(totalPnl)}  今日 ${Fmt.sign(todayPnl)}${Fmt.value(todayPnl)}")
     }
 
-    override fun getTooltipText() = "StockLite 持仓概览，点击查看详情"
+    override fun getTooltipText() = "${StealthName.pluginName()} 持仓概览，点击查看详情"
     override fun getAlignment()   = Component.LEFT_ALIGNMENT
 
     override fun getClickConsumer() = Consumer<MouseEvent> { e -> showPopover(e) }
@@ -152,7 +152,7 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
 
         val popup = JBPopupFactory.getInstance()
             .createComponentPopupBuilder(panel, null)
-            .setTitle("StockLite 持仓详情")
+            .setTitle("${StealthName.pluginName()} 持仓详情")
             .setResizable(true)
             .setMovable(true)
             .createPopup()

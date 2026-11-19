@@ -65,6 +65,10 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     // ── 隐秘模式加强：静态界面文字（标签页/表头/按钮）也转拼音，见 StealthName.uiText ──
     var stealthUiText: Boolean = false
 
+    // ── 自定义插件显示名：独立开关，与隐秘模式无关；只改展示，工具窗口 ID/数据/更新不受影响 ──
+    var stealthRenameEnabled: Boolean = false
+    var stealthDisplayName: String = ""
+
     // ── 名称列同时显示代码（如 贵州茅台 (sh600519)）──
     var showStockCodeInName: Boolean = false
 

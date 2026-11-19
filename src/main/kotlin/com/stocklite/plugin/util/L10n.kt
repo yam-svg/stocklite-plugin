@@ -473,7 +473,7 @@ object L10n {
     val donateButton    get() = s("查看赞赏码（微信 / 支付宝）", "Show donation QR codes (WeChat / Alipay)")
     val donateWechat    get() = s("微信", "WeChat")
     val donateAlipay    get() = s("支付宝", "Alipay")
-    val donateHint      get() = s("扫码自愿打赏：你的支持是 StockLite 持续更新的动力 ❤", "Scan to tip if StockLite helps you — your support keeps it improving ❤")
+    val donateHint      get() = s("扫码自愿打赏：你的支持是 ${StealthName.pluginName()} 持续更新的动力 ❤", "Scan to tip if ${StealthName.pluginName()} helps you — your support keeps it improving ❤")
     val donateMissing   get() = s("未找到收款码图片（stocklite/donate/*.png）", "Donation QR images not found (stocklite/donate/*.png)")
     val settingsSealLots    get() = s("涨停/跌停时在涨跌幅旁显示封单手数", "Show sealed order lots at price limits")
     val settingsStealth      get() = s("隐秘模式（标的名转拼音，涨跌色抹平为灰色）", "Stealth mode (names in pinyin, up/down colors flattened)")
@@ -481,6 +481,12 @@ object L10n {
     val settingsStealthFull  get() = s("全拼（如 GuiZhouMaoTai）",        "Full pinyin (e.g. GuiZhouMaoTai)")
     val settingsStealthAbbrev get() = s("拼音首字母（如 GZMT，更隐蔽）",  "Pinyin initials (e.g. GZMT, stealthier)")
     val settingsStealthUi    get() = s("界面文字同步转拼音（标签页/表头/按钮等）", "Also pinyin-ize UI text (tabs / headers / buttons)")
+    // ── 自定义插件显示名：独立开关，与隐秘模式档位无关 ──
+    val settingsStealthRename    get() = s("自定义插件名称（独立生效）", "Custom plugin name (independent)")
+    val settingsStealthNameHint  get() = s("留空则不替换，建议简短", "Empty = keep original; keep it short")
+    val settingsStealthNameTip   get() = s(
+        "勾选后工具窗口、侧边栏与状态栏显示该名称，与隐秘模式档位无关；插件 ID、数据与更新不受影响",
+        "When enabled, the tool window, stripe and status bar show this name regardless of stealth mode; plugin ID, data and updates are unaffected")
     val settingsSealShrinkAlert get() = s("封单快速减少时通知提醒（涨停开板 / 跌停翘板信号）", "Notify when sealed orders drop rapidly (board opening / rebound signal)")
     val settingsSealAlertHoldingOnly get() = s("封单提醒仅覆盖持仓股票（关闭时全部自选股均提醒）", "Only alert on held stocks (off: all watchlist stocks)")
     val settingsPriceAlerts get() = s("启用价格到价提醒", "Enable price alerts (IDE notification)")
@@ -672,10 +678,10 @@ object L10n {
     val biTipRaw           get() = s("原文: ", "Source text: ")
 
     // ── 新手指引 ──
-    val onbHintTitle    get() = s("StockLite 已就绪", "StockLite is ready")
+    val onbHintTitle    get() = s("${StealthName.pluginName()} 已就绪", "${StealthName.pluginName()} is ready")
     val onbHintMsg      get() = s("点击右侧「打开设置」齿轮左边的 ? 按钮，随时查看新手指引。",
                                   "Click the ? button left of the settings gear to open the beginner guide anytime.")
-    val onbTitle        get() = s("StockLite 新手指引", "StockLite Beginner Guide")
+    val onbTitle        get() = s("${StealthName.pluginName()} 新手指引", "${StealthName.pluginName()} Beginner Guide")
     val onbIntro        get() = s("安装时已内置示例行情，照着下面几条点一点就能上手。",
                                   "Sample watchlists are pre-loaded. Try the tips below to get started.")
     val onbBtnStockTab  get() = s("去股票页试试", "Go to Stocks")

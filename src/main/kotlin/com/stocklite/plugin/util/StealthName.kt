@@ -14,11 +14,23 @@ import com.stocklite.plugin.state.StockliteState
 object StealthName {
 
     const val OFF = "OFF"; const val FULL = "FULL"; const val ABBR = "ABBR"
+    const val DEFAULT_PLUGIN_NAME = "StockLite"
 
     /** 当前是否处于隐秘模式（读取失败时按关闭处理，如单测无 IDE 环境） */
     fun active(): Boolean = try {
         StockliteState.getInstance().stealthMode != OFF
     } catch (_: Throwable) { false }
+
+    /**
+     * 插件对外显示名：独立的"自定义插件名称"开关打开且填了名字时替换默认的 "StockLite"，
+     * 与隐秘模式档位无关。只影响展示，插件 ID、目录、数据与更新均不变。
+     */
+    fun pluginName(): String {
+        val state = try { StockliteState.getInstance() } catch (_: Throwable) { return DEFAULT_PLUGIN_NAME }
+        val enabled = try { state.stealthRenameEnabled } catch (_: Throwable) { false }
+        if (!enabled) return DEFAULT_PLUGIN_NAME
+        return state.stealthDisplayName.trim().ifEmpty { DEFAULT_PLUGIN_NAME }
+    }
 
     /** 展示名转换：隐秘模式关闭或输入为空时原样返回 */
     fun display(raw: String?): String {

@@ -3,6 +3,7 @@ package com.stocklite.plugin.settings
 import com.intellij.openapi.options.Configurable
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextField
 import com.intellij.ui.table.JBTable
 import com.stocklite.plugin.service.FeedbackService
 import com.stocklite.plugin.state.StockliteState
@@ -75,6 +76,18 @@ class StockliteConfigurable : Configurable {
     private val stealthGroup = ButtonGroup().also { g -> stealthRadios.values.forEach { g.add(it) } }
     // 隐秘模式子选项：标签页/表头/按钮等静态界面文字也转拼音（StealthChrome）
     private val stealthUiCheckBox = JBCheckBox(L10n.settingsStealthUi)
+    // 独立开关：自定义插件显示名（与隐秘模式档位无关）
+    private val stealthRenameCheckBox = JBCheckBox(L10n.settingsStealthRename)
+    private val stealthNameField = JBTextField(16).apply {
+        toolTipText = L10n.settingsStealthNameTip
+        isEnabled = false
+    }
+
+    init {
+        stealthRenameCheckBox.addActionListener {
+            stealthNameField.isEnabled = stealthRenameCheckBox.isSelected
+        }
+    }
 
     // 刷新间隔 spinners
     private val stockIntervalSpinner  = JSpinner(SpinnerNumberModel(5, 3, 60, 1))
@@ -393,6 +406,15 @@ class StockliteConfigurable : Configurable {
         // 隐秘模式子选项：与三态单选对齐
         gbc.gridy = row; gbc.insets = Insets(2, 24, 2, 8)
         panel.add(stealthUiCheckBox, gbc); row++
+        gbc.gridy = row; gbc.insets = Insets(2, 24, 2, 8)
+        // 行内间距用 strut 控制：FlowLayout 的 hgap 会在最左侧多缩进 6px，导致与同组复选框对不齐
+        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
+            add(stealthRenameCheckBox)
+            add(javax.swing.Box.createHorizontalStrut(8))
+            add(stealthNameField)
+            add(javax.swing.Box.createHorizontalStrut(8))
+            add(JLabel("<html><font color='gray' size='2'>${L10n.settingsStealthNameHint}</font></html>"))
+        }, gbc); row++
         gbc.insets = Insets(2, 8, 2, 8)  // 恢复后续区块的默认缩进
 
         // AI 分析入口：底部栏与右键菜单各自独立开关
@@ -639,6 +661,8 @@ class StockliteConfigurable : Configurable {
                selectedLang   != state.language ||
                selectedStealth != state.stealthMode ||
                stealthUiCheckBox.isSelected != state.stealthUiText ||
+               stealthRenameCheckBox.isSelected != state.stealthRenameEnabled ||
+               stealthNameField.text.trim() != state.stealthDisplayName ||
                (stockIntervalSpinner.value as Int)  != state.refreshIntervalStock ||
                (fundIntervalSpinner.value as Int)   != state.refreshIntervalFund  ||
                (globalIntervalSpinner.value as Int) != state.refreshIntervalGlobal ||
@@ -682,6 +706,8 @@ class StockliteConfigurable : Configurable {
         val state = StockliteState.getInstance()
         val prevStealth = state.stealthMode
         val prevStealthUi = state.stealthUiText
+        val prevRenameEnabled = state.stealthRenameEnabled
+        val prevStealthName = state.stealthDisplayName
         // 设置页拦截了取消最后一列；这里仍兜底默认列，避免异常状态下出现零列表格
         state.stockVisibleColumns = ArrayList(
             stockBoxes.filter { it.value.isSelected }.keys.sorted()
@@ -698,6 +724,8 @@ class StockliteConfigurable : Configurable {
         state.language    = langRadios.entries.firstOrNull  { it.value.isSelected }?.key ?: "ZH"
         state.stealthMode = stealthRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "OFF"
         state.stealthUiText = stealthUiCheckBox.isSelected
+        state.stealthRenameEnabled = stealthRenameCheckBox.isSelected
+        state.stealthDisplayName = stealthNameField.text.trim()
         state.refreshIntervalStock  = stockIntervalSpinner.value  as Int
         state.refreshIntervalFund   = fundIntervalSpinner.value   as Int
         state.refreshIntervalGlobal = globalIntervalSpinner.value as Int
@@ -740,8 +768,10 @@ class StockliteConfigurable : Configurable {
         state.notifyLanguageChanged()
         state.notifyRefreshIntervalChanged()
         state.notifyFeatureToggleChanged()
-        // 档位或界面文字开关任一变化都要广播（StealthChrome 依赖事件重刷静态文案）
-        if (prevStealth != state.stealthMode || prevStealthUi != state.stealthUiText) state.notifyStealthChanged()
+        // 档位/界面文字/改名开关或名称任一变化都要广播（StealthChrome 重刷文案，StealthTitleService 改窗口标题）
+        if (prevStealth != state.stealthMode || prevStealthUi != state.stealthUiText ||
+            prevRenameEnabled != state.stealthRenameEnabled ||
+            prevStealthName != state.stealthDisplayName) state.notifyStealthChanged()
     }
 
     override fun reset() {
@@ -767,6 +797,9 @@ class StockliteConfigurable : Configurable {
         (langRadios[state.language]     ?: langRadios["ZH"])?.isSelected = true
         (stealthRadios[state.stealthMode] ?: stealthRadios["OFF"])?.isSelected = true
         stealthUiCheckBox.isSelected = state.stealthUiText
+        stealthRenameCheckBox.isSelected = state.stealthRenameEnabled
+        stealthNameField.isEnabled = state.stealthRenameEnabled
+        stealthNameField.text = state.stealthDisplayName
         stockIntervalSpinner.value  = state.refreshIntervalStock
         fundIntervalSpinner.value   = state.refreshIntervalFund
         globalIntervalSpinner.value = state.refreshIntervalGlobal
