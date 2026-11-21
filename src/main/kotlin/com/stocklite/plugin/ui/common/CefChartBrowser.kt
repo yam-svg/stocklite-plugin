@@ -27,6 +27,17 @@ class CefChartBrowser private constructor(private val browser: Any) {
         }
     }
 
+    /** 已加载页面内执行脚本；用于分时增量追加，避免整页重载闪屏 */
+    fun executeJavaScript(script: String) {
+        try {
+            // JBCefBrowser 本身没有 executeJavaScript，需落到 CefBrowser（2023.3 起 API 一致）
+            (browser as com.intellij.ui.jcef.JBCefBrowser).cefBrowser
+                ?.executeJavaScript(script, "http://stocklite.local/", 0)
+        } catch (t: Throwable) {
+            // 页面尚未就绪或 JCEF 不可用时静默跳过，下一轮刷新会重试
+        }
+    }
+
     fun dispose() {
         try {
             (browser as com.intellij.ui.jcef.JBCefBrowser).dispose()

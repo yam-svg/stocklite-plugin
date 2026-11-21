@@ -19,14 +19,15 @@ object HttpUtil {
     private const val TIMEOUT = 10_000
 
     fun get(url: String, referer: String? = null, charset: String = "UTF-8",
-            label: String? = null): String? {
-        val body = getHttp(url, referer, charset, label)
+            label: String? = null, silent: Boolean = false): String? {
+        val body = getHttp(url, referer, charset, label, silent)
         if (body != null) return body
         // 东财在部分网络下 IPv4 握手后被重置，而 IPv6 正常；Java 默认优先 IPv4，故失败后改走 IPv6 直连
-        return if (supportsIpv6Fallback(url)) getViaIpv6(url, referer, charset, label) else null
+        return if (supportsIpv6Fallback(url)) getViaIpv6(url, referer, charset, label, silent) else null
     }
 
-    private fun getHttp(url: String, referer: String?, charset: String, label: String?): String? {
+    private fun getHttp(url: String, referer: String?, charset: String, label: String?,
+                        silent: Boolean): String? {
         val t0 = System.currentTimeMillis()
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection
@@ -39,12 +40,16 @@ object HttpUtil {
             val code = conn.responseCode
             val body = if (code == 200) String(conn.inputStream.readBytes(), Charset.forName(charset)) else null
             conn.disconnect()
-            ApiLogger.log(label ?: urlLabel(url), "GET", url, referer, null,
-                code == 200, code, System.currentTimeMillis() - t0, body)
+            if (!silent) {
+                ApiLogger.log(label ?: urlLabel(url), "GET", url, referer, null,
+                    code == 200, code, System.currentTimeMillis() - t0, body)
+            }
             body
         } catch (e: Exception) {
-            ApiLogger.log(label ?: urlLabel(url), "GET", url, referer, null,
-                false, -1, System.currentTimeMillis() - t0, e.message)
+            if (!silent) {
+                ApiLogger.log(label ?: urlLabel(url), "GET", url, referer, null,
+                    false, -1, System.currentTimeMillis() - t0, e.message)
+            }
             null
         }
     }
@@ -57,7 +62,8 @@ object HttpUtil {
      * 手动解析 IPv6 地址后用 SSLSocket 直连（SNI/Host 仍用域名，证书按域名校验）。
      * HttpURLConnection 无法指定地址族，Java 优先取 IPv4 地址，这里绕过它。
      */
-    private fun getViaIpv6(url: String, referer: String?, charset: String, label: String?): String? {
+    private fun getViaIpv6(url: String, referer: String?, charset: String, label: String?,
+                           silent: Boolean): String? {
         val t0 = System.currentTimeMillis()
         var socket: SSLSocket? = null
         return try {
@@ -94,12 +100,16 @@ object HttpUtil {
             if (!head.startsWith("HTTP/1.1 200") && !head.startsWith("HTTP/1.0 200")) return null
             var body = raw.substring(split + 4)
             if (head.contains("Transfer-Encoding: chunked", ignoreCase = true)) body = decodeChunked(body)
-            ApiLogger.log(label ?: urlLabel(url), "GET(IPv6)", url, referer, null,
-                true, 200, System.currentTimeMillis() - t0, body)
+            if (!silent) {
+                ApiLogger.log(label ?: urlLabel(url), "GET(IPv6)", url, referer, null,
+                    true, 200, System.currentTimeMillis() - t0, body)
+            }
             body
         } catch (e: Exception) {
-            ApiLogger.log(label ?: urlLabel(url), "GET(IPv6)", url, referer, null,
-                false, -1, System.currentTimeMillis() - t0, e.message)
+            if (!silent) {
+                ApiLogger.log(label ?: urlLabel(url), "GET(IPv6)", url, referer, null,
+                    false, -1, System.currentTimeMillis() - t0, e.message)
+            }
             null
         } finally {
             try { socket?.close() } catch (_: Exception) { }

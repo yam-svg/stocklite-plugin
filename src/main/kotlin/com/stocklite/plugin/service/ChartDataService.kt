@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -13,6 +14,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.WeekFields
 import java.util.TimeZone
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 object ChartDataService {
 
@@ -469,6 +472,229 @@ object ChartDataService {
         return out.sortedBy { it.time }
     }
 
+    // ── A 股分时“当前分钟”实时刷新（腾讯分笔，仅 A 股）──────────────────
+    // 全天仍是新浪 1 分钟 K（整日一屏、干净），只把正在形成的那根分钟线
+    // 每 3 秒用分笔快照更新价格/最高/最低/成交量/均价。
+    // 分笔固定 70 条/页且无批量参数，首次二分定位尾页，之后只补尾页附近。
+
+    private const val TICK_PAGE_SIZE = 70
+    private const val TICK_MAX_PAGE = 71
+    private const val TICK_FETCH_THREADS = 5
+    private const val TICK_KEEP_ROWS = 420
+
+    /** 分笔成交（vol 已由腾讯的“手”换算为股，amount 为元） */
+    private data class TickRow(
+        val idx: Int, val time: Long, val price: Double,
+        val vol: Double,
+        val amount: Double
+    )
+
+    /** 一只股票当天的分笔尾页缓存；盘中只补尾页，跨日重新定位 */
+    private class TickTail(
+        val day: String,
+        var page: Int,
+        val rows: java.util.TreeMap<Int, TickRow>
+    )
+
+    private val tickTails = java.util.concurrent.ConcurrentHashMap<String, TickTail>()
+    private val tickLock = Any()
+
+    /** 分笔源仅验证过 A 股（沪深北），港股/美股分时保持 1 分钟整图 */
+    fun stockSupportsLiveIntraday(symbol: String): Boolean =
+        isStockSymbol(symbol) && stockMarketOf(symbol) == "CN"
+
+    /**
+     * 正在形成的那根分钟线：分笔聚合出收盘价/最高/最低/成交量，
+     * 均价按 base（1 分钟 K，带截至上一根的累计 VWAP）顺推。
+     * @return null 表示无分笔或基准不是今天（盘前/周末/节假日），图表保持不动
+     */
+    fun getStockLiveIntradayPoint(symbol: String, base: List<ChartPoint>): ChartPoint? {
+        if (!stockSupportsLiveIntraday(symbol) || base.isEmpty()) return null
+        val zone = ZoneId.of("Asia/Shanghai")
+        val now = LocalDateTime.now(zone)
+        val today = now.toLocalDate()
+        // 基准日必须是今天：盘前/周末/节假日图表是上一交易日，不能被“实时”覆盖
+        if (Instant.ofEpochSecond(base.last().time).atZone(zone).toLocalDate() != today) return null
+        val labelMin = barLabelMinute(now.toLocalTime().toSecondOfDay()) ?: return null
+        val rows = synchronized(tickLock) { loadTickTail(symbol, today) } ?: return null
+        val barTime = today.atTime(labelMin / 60, labelMin % 60).atZone(zone).toEpochSecond()
+
+        var open = Double.NaN
+        var price = Double.NaN
+        var high = Double.NEGATIVE_INFINITY
+        var low = Double.POSITIVE_INFINITY
+        var vol = 0.0
+        var amount = 0.0
+        var ticks = 0
+        for (r in rows) {
+            val secOfDay = Instant.ofEpochSecond(r.time).atZone(zone).toLocalTime().toSecondOfDay()
+            if (barLabelMinute(secOfDay) != labelMin) continue
+            if (ticks == 0) open = r.price
+            price = r.price
+            if (r.price > high) high = r.price
+            if (r.price < low) low = r.price
+            vol += r.vol
+            if (r.amount.isFinite() && r.amount > 0) amount += r.amount
+            ticks++
+        }
+        if (ticks == 0 || !price.isFinite()) return null
+
+        // 上一根为止的累计量额：新浪每分钟都带累计 VWAP，最后一根有效均价 × 累计量即累计额
+        var cumVol = 0.0
+        var lastAvg = Double.NaN
+        for (p in base) {
+            if (p.time >= barTime) break
+            if (p.volume.isFinite() && p.volume > 0) cumVol += p.volume
+            if (p.avg.isFinite() && p.avg > 0) lastAvg = p.avg
+        }
+        val cumAmount = if (lastAvg.isFinite()) lastAvg * cumVol else Double.NaN
+        val totalVol = cumVol + vol
+        val totalAmount = if (cumAmount.isFinite()) cumAmount + amount else Double.NaN
+        val avg = if (totalVol > 0 && totalAmount > 0) totalAmount / totalVol else Double.NaN
+        return ChartPoint(barTime, price, open, high, low, vol, avg)
+    }
+
+    /** 分笔时刻归入的 1 分钟 K 线标签（新浪为收盘时刻：09:31、11:30、13:01、15:00） */
+    private fun barLabelMinute(secOfDay: Int): Int? {
+        if (secOfDay < 9 * 3600 + 30 * 60 || secOfDay > 15 * 3600) return null
+        var m = (secOfDay + 59) / 60
+        m = maxOf(m, 9 * 60 + 31)
+        if (m in (11 * 60 + 31)..(13 * 60)) m = 11 * 60 + 30
+        if (secOfDay >= 13 * 3600) m = maxOf(m, 13 * 60 + 1)
+        return m.coerceAtMost(15 * 60)
+    }
+
+    /** 尾页已定位时只补最后三页；返回按时间递增的分笔 */
+    private fun loadTickTail(symbol: String, date: LocalDate): List<TickRow>? {
+        val dayKey = date.format(DateTimeFormatter.BASIC_ISO_DATE)
+        val cached = tickTails[symbol]
+        val tail = if (cached != null && cached.day == dayKey) cached else {
+            val lastPage = discoverTickTailPage(symbol, dayKey) ?: return null
+            TickTail(dayKey, lastPage, java.util.TreeMap()).also { tickTails[symbol] = it }
+        }
+        val p = tail.page
+        fetchTickPages(symbol, maxOf(0, p - 1), minOf(p + 1, TICK_MAX_PAGE), dayKey)
+            .forEach { tail.rows[it.idx] = it }
+        tail.rows.values.lastOrNull()?.let {
+            val page = minOf(it.idx / TICK_PAGE_SIZE, TICK_MAX_PAGE)
+            if (page > tail.page) tail.page = page
+        }
+        while (tail.rows.size > TICK_KEEP_ROWS) tail.rows.pollFirstEntry()
+        val cutoff = System.currentTimeMillis() / 1000 + 120
+        return tail.rows.values.filter { it.time <= cutoff }.ifEmpty { null }
+    }
+
+    /**
+     * 二分定位最后一个非空分笔页（页号连续）。尾页数只能按时刻粗估，
+     * 逐页探测在低换手股票上会空跑几十页，二分 ~7 次即可，且每天只做一次。
+     */
+    private fun discoverTickTailPage(symbol: String, date: String): Int? {
+        val first = fetchTickPage(symbol, 0, date) ?: return null
+        if (first.isEmpty()) return null
+        var lo = 0
+        var hi = estimateTickLastPage().coerceIn(0, TICK_MAX_PAGE)
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            val rows = fetchTickPage(symbol, mid, date) ?: return null
+            if (rows.isEmpty()) hi = mid - 1 else lo = mid
+        }
+        return lo
+    }
+
+    /** 按当前时刻估算需要的页数，避免收盘后还去探测一堆空页 */
+    private fun estimateTickLastPage(): Int {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val now  = LocalDateTime.now(zone)
+        val d    = now.toLocalDate()
+        val open    = d.atTime(9, 25)
+        val amEnd   = d.atTime(11, 30)
+        val pmStart = d.atTime(13, 0)
+        val close   = d.atTime(15, 0)
+        val secs = when {
+            now < open    -> 0L
+            now < amEnd   -> Duration.between(open, now).seconds
+            now < pmStart -> Duration.between(open, amEnd).seconds
+            now < close   -> Duration.between(open, amEnd).seconds +
+                             Duration.between(pmStart, now).seconds
+            else          -> Duration.between(open, amEnd).seconds +
+                             Duration.between(pmStart, close).seconds
+        }
+        return (secs / 3 / TICK_PAGE_SIZE + 2).toInt().coerceIn(2, TICK_MAX_PAGE)
+    }
+
+    private fun fetchTickPages(symbol: String, fromPage: Int, toPage: Int,
+                               date: String): List<TickRow> {
+        if (toPage < fromPage) return emptyList()
+        val pages = (fromPage..toPage).toList()
+        val pool = Executors.newFixedThreadPool(minOf(TICK_FETCH_THREADS, pages.size))
+        return try {
+            val futures = pages.map { p -> pool.submit<List<TickRow>?> { fetchTickPage(symbol, p, date) } }
+            val rows = LinkedHashMap<Int, TickRow>()
+            futures.forEach { f ->
+                runCatching { f.get(25, TimeUnit.SECONDS) }.getOrNull()?.forEach { rows[it.idx] = it }
+            }
+            rows.values.sortedBy { it.idx }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    /**
+     * 腾讯分笔单页："序号/HH:mm:ss/价/涨跌/量(手)/额(元)/方向|..."，翻页无批量参数。
+     * @return null 表示网络失败（调用方据此快速回退）；空列表表示页面无数据/解析为空
+     */
+    private fun fetchTickPage(symbol: String, page: Int, date: String): List<TickRow>? {
+        val url = "https://stock.gtimg.cn/data/index.php?appn=detail&action=data&c=$symbol&p=$page"
+        for (attempt in 0..1) {
+            val raw = HttpUtil.get(url, referer = "https://gu.qq.com", silent = true)
+            if (raw != null) {
+                val body = Regex("""\[\d+,"(.*)"\]""", RegexOption.DOT_MATCHES_ALL)
+                    .find(raw)?.groupValues?.get(1) ?: return emptyList()
+                if (body.isBlank()) return emptyList()
+                return parseTickRows(body, date)
+            }
+            if (attempt == 0) runCatching { Thread.sleep(150) }
+        }
+        return null
+    }
+
+    /** @param date 行情快照所在交易日 yyyyMMdd（分笔行本身不含日期） */
+    private fun parseTickRows(body: String, date: String): List<TickRow> {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val day = runCatching { LocalDate.parse(date, DateTimeFormatter.BASIC_ISO_DATE) }
+            .getOrNull() ?: return emptyList()
+        val out = ArrayList<TickRow>(TICK_PAGE_SIZE)
+        for (row in body.split('|')) {
+            val f = row.split('/')
+            if (f.size < 6) continue
+            val idx = f[0].toIntOrNull() ?: continue
+            val hms = f[1]
+            if (hms.length != 8 || hms[2] != ':' || hms[5] != ':') continue
+            val price = f[2].toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+            val hh = hms.substring(0, 2).toIntOrNull() ?: continue
+            val mm = hms.substring(3, 5).toIntOrNull() ?: continue
+            val ss = hms.substring(6, 8).toIntOrNull() ?: continue
+            val secOfDay = hh * 3600 + mm * 60 + ss
+            // 剔除 09:25 集合竞价与 15:01 之后的盘后固定价格交易
+            val amClose = 11 * 3600 + 30 * 60
+            val pmClose = 15 * 3600
+            if (secOfDay < 9 * 3600 + 30 * 60 || secOfDay > pmClose + 60) continue
+            // 午休与尾盘集合竞价的成交打印会晚几秒（11:30:02 / 15:00:02），归并到收盘时刻，
+            // 否则曲线会停在收盘前最后一笔连续竞价上，缺少当日最终价
+            val effSec = when {
+                secOfDay > amClose && secOfDay < 13 * 3600 -> amClose
+                secOfDay > pmClose                          -> pmClose
+                else                                        -> secOfDay
+            }
+            val volLots = f[4].toDoubleOrNull() ?: 0.0
+            val amount  = f[5].toDoubleOrNull() ?: Double.NaN
+            val ts = LocalDateTime.of(day, LocalTime.ofSecondOfDay(effSec.toLong()))
+                .atZone(zone).toInstant().epochSecond
+            out.add(TickRow(idx, ts, price, volLots * 100.0, amount))
+        }
+        return out
+    }
+
     // ── Sina A-share intraday KLine ─────────────────────────────────────
 
     private fun fetchSinaKline(symbol: String, scale: Int, datalen: Int): List<ChartPoint> {
@@ -477,15 +703,18 @@ object ChartDataService {
         val raw = HttpUtil.get(url) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
-            val today = todayKey()
+            // 取返回序列里的最后一个交易日：盘中即今天，周末/盘前/节假日是上一交易日
+            val latestDay = (0 until arr.length())
+                .mapNotNull { arr.getJSONObject(it).optString("day", "").take(10).takeIf { d -> d.length == 10 } }
+                .maxOrNull() ?: return emptyList()
             val list = mutableListOf<ChartPoint>()
             var cumAmount = 0.0
             var cumVol = 0.0
             for (i in 0 until arr.length()) {
                 val obj   = arr.getJSONObject(i)
                 val dayStr = obj.optString("day", "")
+                if (!dayStr.startsWith(latestDay)) continue
                 val close  = obj.optString("close", "").toDoubleOrNull() ?: continue
-                if (!dayStr.startsWith(today)) continue
                 val t = runCatching { sdfShanghai.get().parse(dayStr)!!.time / 1000L }.getOrNull() ?: continue
                 val open = obj.optString("open", "").toDoubleOrNull() ?: Double.NaN
                 val high = obj.optString("high", "").toDoubleOrNull() ?: Double.NaN

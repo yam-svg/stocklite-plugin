@@ -7,10 +7,12 @@ import com.stocklite.plugin.ui.common.CefChartBrowser
 import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.util.L10n
+import com.stocklite.plugin.util.MarketTimeUtil
 import com.stocklite.plugin.util.StealthName
 import com.stocklite.plugin.util.TradeMarkerUtil
 import java.awt.*
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import javax.swing.*
 
@@ -49,6 +51,14 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     private var stockChart   = false
     private var syncingPeriod = false
     private var minuteComboEnabled = false
+
+    // 分时盘中实时刷新：整日仍是 1 分钟 K，只把“正在形成”的那根每 3 秒更新
+    private var intradayBase: List<ChartDataService.ChartPoint> = emptyList()
+    private var liveTimer: Timer? = null
+    private var liveBusy = false
+    private var liveSeq = 0
+    private var staleReloadAt = 0L
+    private var staleReloads = 0
 
     private val infoLabel     = JLabel("", SwingConstants.LEFT)
     private val closeBtn      = JButton("✕")
@@ -181,6 +191,8 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     ) {
         closeBtn.toolTipText = L10n.chartCloseTip
         updatePeriodButtonTexts()
+        staleReloads = 0
+        staleReloadAt = 0L
         stockChart = ChartDataService.isStockSymbol(displaySymbol)
         updatePeriodControlsVisibility()
 
@@ -235,6 +247,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         points: List<ChartDataService.ChartPoint>,
         totalPnl: Double
     ) {
+        stopLiveRefresh()
         closeBtn.toolTipText = L10n.chartCloseTip
         updatePeriodButtonTexts()
 
@@ -277,6 +290,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     }
 
     fun close() {
+        stopLiveRefresh()
         loadId++
         isVisible = false
         preferredSize = Dimension(0, 0)
@@ -284,7 +298,70 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         (parent as? JComponent)?.revalidate()
     }
 
-    fun disposeResources() { chartBrowser?.dispose(); chartBrowser = null }
+    fun disposeResources() {
+        stopLiveRefresh()
+        chartBrowser?.dispose(); chartBrowser = null
+    }
+
+    /** A 股分时：每 3 秒用分笔刷新正在形成的那根分钟线（整日仍是 1 分钟 K） */
+    private fun startLiveRefresh(id: Int) {
+        stopLiveRefresh()
+        if (!ChartDataService.stockSupportsLiveIntraday(currentSymbol)) return
+        liveTimer = Timer(3_000) { refreshLiveBar(id) }.also { it.start() }
+    }
+
+    private fun stopLiveRefresh() {
+        liveTimer?.stop()
+        liveTimer = null
+        liveBusy = false
+        liveSeq++
+    }
+
+    private fun refreshLiveBar(id: Int) {
+        if (!isVisible || currentPeriod != PERIOD_INTRADAY || loadId != id) { stopLiveRefresh(); return }
+        if (liveBusy || intradayBase.isEmpty()) return
+        if (!MarketTimeUtil.isStockMarketOpen()) return
+        // 盘前打开时基准还是上一交易日：开市后重载一次，把今天的分时接上
+        if (!intradayBaseIsToday()) { reloadStaleBase(); return }
+        val browser = chartBrowser ?: return
+        val sym = currentSymbol
+        val base = intradayBase
+        val seq = ++liveSeq
+        liveBusy = true
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val point = runCatching { ChartDataService.getStockLiveIntradayPoint(sym, base) }.getOrNull()
+            SwingUtilities.invokeLater {
+                liveBusy = false
+                if (point == null || seq != liveSeq || loadId != id ||
+                    currentPeriod != PERIOD_INTRADAY) return@invokeLater
+                browser.executeJavaScript("window.__slLive&&window.__slLive(${livePointJs(point)});")
+            }
+        }
+    }
+
+    private fun intradayBaseIsToday(): Boolean {
+        val zone = ZoneId.of("Asia/Shanghai")
+        return Instant.ofEpochSecond(intradayBase.last().time).atZone(zone).toLocalDate() ==
+            LocalDate.now(zone)
+    }
+
+    /**
+     * 新浪 1 分钟数据在开盘头一分钟才出现今天的 bar：30 秒重载一次，
+     * 最多 3 次（节假日交易所休市但周中时避免整天反复重载闪屏）。
+     */
+    private fun reloadStaleBase() {
+        if (staleReloads >= 3) return
+        val now = System.currentTimeMillis()
+        if (now - staleReloadAt < 30_000) return
+        staleReloadAt = now
+        staleReloads++
+        loadCurrentPeriod()
+    }
+
+    private fun livePointJs(p: ChartDataService.ChartPoint): String {
+        fun n(d: Double) = if (d.isFinite()) "%.6f".format(d) else "null"
+        return "{time:${p.time},price:${n(p.value)},open:${n(p.open)},high:${n(p.high)},low:${n(p.low)},vol:${n(p.volume)},avg:${n(p.avg)}}"
+    }
 
     private fun selectPeriod(period: String) {
         if (currentSymbol.isEmpty()) return
@@ -299,6 +376,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     }
 
     private fun loadCurrentPeriod() {
+        stopLiveRefresh()
         val b = ensureChartBrowser() ?: return
         b.loadHtml(loadingHtml(), "http://stocklite.local/")
         val id = ++loadId
@@ -381,6 +459,13 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                     else buildChartHtml(points, if (usePrevClose) baseline else 0.0, changePercent, isIntraday = period == PERIOD_INTRADAY, period = period, market = market, tradeMarkers = tradeMarkers),
                     "http://stocklite.local/"
                 )
+                if (period == PERIOD_INTRADAY) {
+                    intradayBase = points
+                    if (points.isNotEmpty()) {
+                        if (intradayBaseIsToday()) staleReloads = 0
+                        startLiveRefresh(id)
+                    }
+                }
             }
         }
     }
@@ -657,6 +742,37 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   var barByTime={};raw.forEach(function(d){barByTime[d.time]=d;});
   var priceMap={};raw.forEach(function(d){priceMap[d.time]=d.price;});
   var volMap={};raw.forEach(function(d){if(d.vol!=null&&d.vol>0) volMap[d.time]=d.vol;});
+  // 各系列数据统一由 raw 重建：初始 setData 与盘中实时刷新共用同一套逻辑
+  function mainData(){
+    var data;
+    if(HAS) data=raw.map(function(d){return{time:d.time,value:(d.price-PREV)/PREV*100};});
+    else    data=raw.map(function(d){return{time:d.time,value:d.price};});
+    if(COMPRESS) data=data.concat(tailWhitespace());
+    return data;
+  }
+  function avgData(){
+    return raw.filter(function(d){return d.avg!=null;}).map(function(d){
+      return {time:d.time,value:HAS?((d.avg-PREV)/PREV*100):d.avg};
+    });
+  }
+  function volData(){
+    return raw.map(function(d,i){
+      var v=(d.vol!=null&&d.vol>0)?d.vol:0;
+      var col;
+      if(HAS_OHLC){
+        var o=d.open!=null?d.open:d.price;
+        col=d.price>=o?'#ef5350':'#26a69a';
+      } else if(IS5D){
+        col=(d.prec!=null&&d.prec>0)?(d.price>=d.prec?UP:DN)
+          :((i>0&&d.price<raw[i-1].price)?DN:UP);
+      } else if(HAS){
+        col=d.price>=PREV?UP:DN;
+      } else {
+        col=(i>0&&d.price<raw[i-1].price)?DN:UP;
+      }
+      return {time:d.time,value:v,color:col};
+    });
+  }
   // 每根K线相对上一根收盘价的涨跌幅，用于蜡烛图悬浮提示
   var pctMap={};
   for(var pi=1;pi<raw.length;pi++){
@@ -752,8 +868,6 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
       return{s:s,n:def.n,color:def.color,data:maData};
     });
   } else if(HAS){
-    var data=raw.map(function(d){return{time:d.time,value:(d.price-PREV)/PREV*100};});
-    if(COMPRESS) data=data.concat(tailWhitespace());
     series=chart.addBaselineSeries({
       baseValue:{type:'price',price:0},
       topLineColor:UP, topFillColor1:'${pal.upF1}', topFillColor2:'${pal.upF2}',
@@ -761,17 +875,15 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
       lineWidth:2, priceLineVisible:false, lastValueVisible:true,
     });
     $zeroLineJs
-    series.setData(data);
+    series.setData(mainData());
   } else {
-    var data=raw.map(function(d){return{time:d.time,value:d.price};});
-    if(COMPRESS) data=data.concat(tailWhitespace());
     // 五日分时用中性蓝，避免整条五日曲线被单日涨跌色误导
     var lineCol=IS5D?'#4e9af1':UP;
     var topCol=IS5D?'rgba(78,154,241,.18)':'${pal.upF1}';
     var botCol=IS5D?'rgba(78,154,241,.02)':'${pal.upF2}';
     series=chart.addAreaSeries({lineColor:lineCol,topColor:topCol,bottomColor:botCol,
       lineWidth:2,priceLineVisible:false,lastValueVisible:true});
-    series.setData(data);
+    series.setData(mainData());
   }
 
   // 五日分时：每日昨收虚线（画在主图之后，避免被面积填充遮住）
@@ -811,10 +923,8 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     }else{
       var avgSeries=chart.addLineSeries({color:AVG_COL,lineWidth:1,priceLineVisible:false,
         lastValueVisible:false,crosshairMarkerVisible:false});
-      avgSeries.setData(raw.filter(function(d){return d.avg!=null;}).map(function(d){
-        avgMap[d.time]=d.avg;
-        return {time:d.time,value:HAS?((d.avg-PREV)/PREV*100):d.avg};
-      }));
+      raw.forEach(function(d){if(d.avg!=null) avgMap[d.time]=d.avg;});
+      avgSeries.setData(avgData());
     }
   }
 
@@ -842,22 +952,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     volSeries.priceScale().applyOptions({
       scaleMargins:{top:0.74,bottom:0},
     });
-    volSeries.setData(raw.map(function(d,i){
-      var v=(d.vol!=null&&d.vol>0)?d.vol:0;
-      var col;
-      if(HAS_OHLC){
-        var o=d.open!=null?d.open:d.price;
-        col=d.price>=o?'#ef5350':'#26a69a';
-      } else if(IS5D){
-        col=(d.prec!=null&&d.prec>0)?(d.price>=d.prec?UP:DN)
-          :((i>0&&d.price<raw[i-1].price)?DN:UP);
-      } else if(HAS){
-        col=d.price>=PREV?UP:DN;
-      } else {
-        col=(i>0&&d.price<raw[i-1].price)?DN:UP;
-      }
-      return {time:d.time,value:v,color:col};
-    }));
+    volSeries.setData(volData());
   }
 
   // ── 五日分时：每日分隔线与顶部日期标签 ──
@@ -1060,6 +1155,38 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     updateTradeMarkers();
     updateDayDecor();
   }).observe(el);
+
+  // ── 盘中实时刷新：用分笔更新“正在形成”的那根分钟线 ──
+  // 整日仍是 1 分钟 K（240 根）；没有该分钟 bar 时顺延插入，时间轴不被密集点撑乱
+  window.__slLive=function(b){
+    if(!COMPRESS||!b||!isFinite(b.price)||b.price<=0) return;
+    var t=synth(b.time);
+    var off=synthOff(t);
+    if(off<0||(off>120&&(off<210||off>330))) return;
+    var ex=barByTime[t];
+    if(ex){
+      // 开盘价保留该分钟第一笔，其余用分笔聚合覆盖（含实时高低/量/均价）
+      ex.price=b.price;
+      if(b.high!=null&&isFinite(b.high)) ex.high=b.high;
+      if(b.low!=null&&isFinite(b.low)) ex.low=b.low;
+      if(b.vol!=null&&isFinite(b.vol)) ex.vol=b.vol;
+      if(b.avg!=null&&isFinite(b.avg)) ex.avg=b.avg;
+    }else{
+      var last=raw.length?raw[raw.length-1].time:0;
+      if(t<=last) return;
+      raw.push({time:t,price:b.price,open:b.open,high:b.high,low:b.low,vol:b.vol,avg:b.avg,prec:null});
+    }
+    barByTime={};priceMap={};volMap={};avgMap={};
+    raw.forEach(function(d){
+      barByTime[d.time]=d;priceMap[d.time]=d.price;
+      if(d.vol!=null&&d.vol>0) volMap[d.time]=d.vol;
+      if(d.avg!=null) avgMap[d.time]=d.avg;
+    });
+    if(!HAS_OHLC) series.setData(mainData());
+    if(typeof avgSeries!=='undefined'&&avgSeries) avgSeries.setData(avgData());
+    if(volSeries) volSeries.setData(volData());
+    updateHiLo();updateTradeMarkers();
+  };
 })();
 </script></body></html>"""
     }
