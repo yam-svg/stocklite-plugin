@@ -776,14 +776,43 @@ object MarketDataService {
 
     /**
      * 主力/散户资金博弈（逐笔口径，单位元）。
-     * 主力 = 超大单 + 大单，散户 = 中单 + 小单；东财 ulist 一次取四值，
-     * 换域名重试以缓解 push2 限流，全部失败返回 null。
+     * 主源腾讯 hsfundtab（主力 = 超大单+大单，散户 = 中单+小单），与东财 f64..f83 同口径、
+     * 数值一致，但走腾讯网页接口，不受东财 push2 在本机被整站拒答的影响；
+     * 腾讯取不到时回退东财 ulist（换域名重试）。
      */
     fun getStockFundFlow(symbol: String): StockFundFlow? {
+        fetchTencentStockFundFlow(symbol.lowercase())?.let { return it }
         val secid = toEmSecid(symbol) ?: return null
         for ((i, host) in EM_FLOW_HOSTS.withIndex()) {
             fetchStockFundFlow(secid, host)?.let { return it }
             if (i < EM_FLOW_HOSTS.lastIndex) Thread.sleep(400)
+        }
+        return null
+    }
+
+    private fun fetchTencentStockFundFlow(symbol: String): StockFundFlow? {
+        for (base in TENCENT_FLOW_BASES) {
+            val raw = HttpUtil.get(
+                "$base?code=$symbol&type=todayFundFlow",
+                referer = "https://gu.qq.com/",
+                label = "资金博弈-腾讯"
+            ) ?: continue
+            val o = try {
+                JSONObject(raw).optJSONObject("data")?.optJSONObject("todayFundFlow")
+            } catch (_: Exception) { null } ?: continue
+            // 停牌/退市/无数据时各字段为字符串 "0"，由 total 守卫判无效
+            fun amt(key: String): Double =
+                o.optDouble(key, 0.0).takeIf { it.isFinite() } ?: 0.0
+            val flow = StockFundFlow(
+                mainIn = amt("mainIn"),
+                mainOut = amt("mainOut"),
+                retailIn = amt("retailIn"),
+                retailOut = amt("retailOut")
+            )
+            if (flow.total <= 0.0) continue
+            val mainNet = o.optDouble("mainNetIn", Double.NaN).takeIf { it.isFinite() } ?: continue
+            if (kotlin.math.abs(flow.mainNet - mainNet) > flow.total * 0.01) continue
+            return flow
         }
         return null
     }
@@ -1653,6 +1682,11 @@ object MarketDataService {
 
     /** 资金流 ulist 接口的轮询域名：push2 限流时换边缘节点，最后用延迟行情域名兜底 */
     private val EM_FLOW_HOSTS = listOf("push2.eastmoney.com", "88.push2.eastmoney.com", "push2delay.eastmoney.com")
+    /** 腾讯资金流向网页接口；第二个为 gu.qq.com 同源代理，作轻量重试 */
+    private val TENCENT_FLOW_BASES = listOf(
+        "https://proxy.finance.qq.com/cgi/cgi-bin/fundflow/hsfundtab",
+        "https://gu.qq.com/proxy/cgi/cgi-bin/fundflow/hsfundtab"
+    )
 
     /** 涨跌家数（沪深两市合计）：分别查上证指数(1.000001)、深证综指(0.399106)的成分家数字段后求和 */
     private fun fetchAdvanceDecline(): Triple<Int, Int, Int>? {

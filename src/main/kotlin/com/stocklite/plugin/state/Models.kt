@@ -186,6 +186,7 @@ data class StockBoard(
 /**
  * 主力/散户资金博弈（逐笔口径，金额单位：元）。
  * 主力 = 超大单 + 大单，散户 = 中单 + 小单；流入/流出为成交额，四者之和约等于当日成交额。
+ * 主源腾讯，东财兜底；两者阈值略有差异，数值相差通常在 1% 内。
  */
 data class StockFundFlow(
     val mainIn: Double,
