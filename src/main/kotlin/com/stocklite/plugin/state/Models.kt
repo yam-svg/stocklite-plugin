@@ -486,18 +486,12 @@ data class ImportCandidate(
 
 object SystemGroups {
     const val ALL_STOCK_ID = "__all_stocks__"
-    const val ALL_STOCK_NAME = "全部股票"
     const val HOLDING_STOCK_ID = "__holding_stocks__"
-    const val HOLDING_STOCK_NAME = "我的持有"
 
     const val ALL_FUND_ID = "__all_funds__"
-    const val ALL_FUND_NAME = "全部基金"
     const val HOLDING_FUND_ID = "__holding_funds__"
-    const val HOLDING_FUND_NAME = "我的持有"
 
     const val ALL_FUTURE_ID = "__all_futures__"
-    const val ALL_FUTURE_NAME = "全部期货"
 
     const val ALL_CRYPTO_ID = "__all_cryptos__"
-    const val ALL_CRYPTO_NAME = "全部加密"
 }

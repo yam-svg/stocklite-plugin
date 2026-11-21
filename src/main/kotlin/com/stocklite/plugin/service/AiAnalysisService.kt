@@ -208,10 +208,6 @@ object AiAnalysisService {
 全程不使用 Markdown 格式，末尾附「以上分析仅供参考，不构成投资建议。」
     """.trimIndent()
 
-    // ── 旧版兼容 ────────────────────────────────────────────────────────
-    /** @deprecated 请使用 [promptForStock] / [promptForFund] / [promptForFuture] / [promptForGlobal] */
-    val promptForModule: String get() = promptForStock
-
     // ── API 调用 ─────────────────────────────────────────────────────────
 
     /**

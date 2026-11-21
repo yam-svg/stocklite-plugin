@@ -23,7 +23,6 @@ import java.time.format.DateTimeFormatter
 import javax.swing.*
 import javax.swing.table.AbstractTableModel
 import javax.swing.table.DefaultTableCellRenderer
-import javax.swing.table.TableRowSorter
 import com.stocklite.plugin.ui.common.TriStateRowSorter
 
 class TradeHistoryDialog(

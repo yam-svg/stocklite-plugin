@@ -33,7 +33,7 @@ class StockliteConfigurable : Configurable {
         "ZH" to JRadioButton(L10n.settingsLangZh),
         "EN" to JRadioButton(L10n.settingsLangEn)
     )
-    private val langGroup = ButtonGroup().also { g -> langRadios.values.forEach { g.add(it) } }
+    init { ButtonGroup().also { g -> langRadios.values.forEach { g.add(it) } } }
 
     // 颜色方案
     private val colorRadios = linkedMapOf(
@@ -43,7 +43,7 @@ class StockliteConfigurable : Configurable {
         "CUSTOM"   to JRadioButton(L10n.settingsColorCustom).apply { toolTipText = L10n.settingsColorCustomTip },
         "NONE"     to JRadioButton(L10n.settingsNoColor)
     )
-    private val colorGroup = ButtonGroup().also { g -> colorRadios.values.forEach { g.add(it) } }
+    init { ButtonGroup().also { g -> colorRadios.values.forEach { g.add(it) } } }
 
     // 自定义配色（一对涨/跌色，浅色与深色主题共用；点色块自动选中"自定义"）
     private val customUpButton = JButton().apply {
@@ -74,7 +74,7 @@ class StockliteConfigurable : Configurable {
         "FULL" to JRadioButton(L10n.settingsStealthFull),
         "ABBR" to JRadioButton(L10n.settingsStealthAbbrev)
     )
-    private val stealthGroup = ButtonGroup().also { g -> stealthRadios.values.forEach { g.add(it) } }
+    init { ButtonGroup().also { g -> stealthRadios.values.forEach { g.add(it) } } }
     // 隐秘模式子选项：标签页/表头/按钮等静态界面文字也转拼音（StealthChrome）
     private val stealthUiCheckBox = JBCheckBox(L10n.settingsStealthUi)
     // 独立开关：自定义插件显示名（与隐秘模式档位无关）

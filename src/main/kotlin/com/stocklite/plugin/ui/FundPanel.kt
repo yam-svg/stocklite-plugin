@@ -21,7 +21,6 @@ import java.awt.*
 import java.awt.datatransfer.StringSelection
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import java.awt.event.MouseMotionAdapter
 import com.intellij.ide.BrowserUtil
 import javax.swing.*
 import javax.swing.event.TableColumnModelEvent

@@ -467,8 +467,6 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         }
     }
 
-    fun deleteStock(id: String) = deleteStocks(listOf(id))
-
     fun setStockAlias(id: String, alias: String) = mutation {
         stocks.find { it.id == id }?.alias = alias
         notifyDataChanged()
@@ -634,11 +632,6 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         f
     }
 
-    fun updateFuture(id: String, groupId: String) = mutation {
-        futures.find { it.id == id }?.groupId = groupId
-        notifyDataChanged()
-    }
-
     fun deleteFuture(id: String) = mutation {
         futures.removeIf { it.id == id }
         notifyDataChanged()
@@ -694,11 +687,6 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         cryptos.add(c)
         notifyDataChanged()
         c
-    }
-
-    fun updateCrypto(id: String, groupId: String) = mutation {
-        cryptos.find { it.id == id }?.groupId = groupId
-        notifyDataChanged()
     }
 
     fun deleteCrypto(id: String) = mutation {

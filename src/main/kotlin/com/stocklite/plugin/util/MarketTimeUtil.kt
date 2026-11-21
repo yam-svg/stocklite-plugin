@@ -46,9 +46,6 @@ object MarketTimeUtil {
         }
     }
 
-    /** 行情刷新间隔（ms）：开市 5s，收市 60s */
-    fun refreshIntervalMs(): Long = if (isStockMarketOpen()) 5_000L else 60_000L
-
     /**
      * 回放交易记录，计算该股票历史 SELL 操作累计的已实现盈亏。
      * 每次 SELL 时的已实现盈亏 = (卖出价 - 当时加权成本价) × 卖出数量。

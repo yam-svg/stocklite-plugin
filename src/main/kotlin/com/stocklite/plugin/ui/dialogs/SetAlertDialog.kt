@@ -1,7 +1,6 @@
 package com.stocklite.plugin.ui.dialogs
 
 import com.intellij.openapi.ui.DialogWrapper
-import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StealthName
 import java.awt.GridBagConstraints

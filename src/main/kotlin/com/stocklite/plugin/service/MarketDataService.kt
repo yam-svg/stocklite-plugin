@@ -1222,17 +1222,6 @@ object MarketDataService {
             date = p.date.ifEmpty { today() })
     }
 
-    private fun enrichWithF10(q: FundQuote, p: F10Nav): FundQuote {
-        val prevNav   = p.prevNav.takeIf { it.isFinite() && it > 0 } ?: 0.0
-        val changePct = if (p.changePercent.isFinite()) p.changePercent
-                        else if (prevNav > 0) (p.nav - prevNav) / prevNav * 100 else 0.0
-        return q.copy(
-            nav = p.nav.toBigDecimal().setScale(4, java.math.RoundingMode.HALF_UP).toDouble(),
-            changePercent = changePct.toBigDecimal().setScale(2, java.math.RoundingMode.HALF_UP).toDouble(),
-            date = p.date.ifEmpty { q.date }
-        )
-    }
-
     private fun today() = ZonedDateTime.now(ZoneId.of("Asia/Shanghai"))
         .toLocalDate().toString()
 
@@ -1780,14 +1769,6 @@ object MarketDataService {
         if (raw == null) return code to null
         val data = parseYahooBody(raw, symbol, now)
         return code to data
-    }
-
-    /** 移植 fetchYahooIndexQuote + fetchUnifiedPreviousClose（保留旧方法供内部复用） */
-    private fun fetchYahooQuote(symbol: String, now: Long): Pair<Double, Double>? {
-        val enc = URLEncoder.encode(resolveYahooSymbol(symbol), "UTF-8")
-        val raw = HttpUtil.get("https://query1.finance.yahoo.com/v8/finance/chart/$enc?interval=1m&range=5d",
-            label = "全球指数-Yahoo(${symbol})") ?: return null
-        return parseYahooBody(raw, symbol, now)
     }
 
     private fun parseYahooBody(raw: String, symbol: String, now: Long): Pair<Double, Double>? {

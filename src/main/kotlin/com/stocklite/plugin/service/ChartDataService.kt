@@ -92,10 +92,6 @@ object ChartDataService {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss").also { it.timeZone = TimeZone.getTimeZone("Asia/Shanghai") }
     }
 
-    private val sdfDate: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
-        SimpleDateFormat("yyyy-MM-dd").also { it.timeZone = TimeZone.getTimeZone("Asia/Shanghai") }
-    }
-
     // ── Public API ──────────────────────────────────────────────────────
 
     fun getStockIntraday(symbol: String): List<ChartPoint> {

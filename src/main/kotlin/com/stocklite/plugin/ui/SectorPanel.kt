@@ -20,7 +20,6 @@ import java.awt.Color
 import java.awt.Component
 import java.awt.Cursor
 import java.awt.FlowLayout
-import java.awt.Font
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.awt.event.MouseAdapter

@@ -2,7 +2,6 @@ package com.stocklite.plugin.service
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
-import com.stocklite.plugin.state.FundQuote
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.AlertManager
 import javax.swing.SwingUtilities
