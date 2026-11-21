@@ -17,6 +17,7 @@ import com.stocklite.plugin.ui.dialogs.ClosePositionDialog
 import com.stocklite.plugin.ui.dialogs.FundHoldingsDialog
 import com.stocklite.plugin.ui.dialogs.ManageGroupsDialog
 import com.stocklite.plugin.ui.dialogs.SetAlertDialog
+import com.stocklite.plugin.ui.dialogs.StockDetailDialog
 import com.stocklite.plugin.ui.dialogs.PortfolioPnlDialog
 import com.stocklite.plugin.ui.dialogs.TradeHistoryDialog
 import com.stocklite.plugin.ui.common.Fmt
@@ -229,6 +230,9 @@ class StockPanel : JPanel(BorderLayout()),
     private lateinit var filterField: SearchTextField
 
     private var refreshTimer: Timer? = null
+
+    /** 非模态股票详情窗：单实例复用，关闭后释放引用 */
+    private var detailDialog: StockDetailDialog? = null
     /** 暂停刷新：停止定时器并拦截所有行情拉取，恢复时立即刷新一次 */
     private var quoteRefreshPaused = false
     // 面板是否可见（用于生命周期优化）
@@ -441,6 +445,11 @@ class StockPanel : JPanel(BorderLayout()),
 
         val popup = JPopupMenu()
 
+        popup.add(JMenuItem(L10n.btnStockDetail).also { it.addActionListener {
+            showStockDetail(s)
+        }})
+        popup.addSeparator()
+
         popup.add(JMenuItem(L10n.btnEdit).also { it.addActionListener {
             AddStockDialog(defaultGroupId = s.groupId, groups = state.stockGroups, existingStock = s) {
                 _, _, groupIds, cost, qty ->
@@ -585,6 +594,18 @@ class StockPanel : JPanel(BorderLayout()),
         } finally {
             sm.valueIsAdjusting = false
         }
+    }
+
+    private fun showStockDetail(s: StockData) {
+        val name = s.alias.ifBlank { s.name }
+        val existing = detailDialog
+        // 最小化时 isShowing 也为 false，用窗口是否已销毁判断实例能否复用
+        if (existing != null && existing.window?.isDisplayable == true) {
+            existing.reload(s.symbol, name)
+            existing.toFront()
+            return
+        }
+        detailDialog = StockDetailDialog(s.symbol, name) { detailDialog = null }.also { it.show() }
     }
 
     private fun buildStockItemContext(s: StockData, q: StockQuote?): String {

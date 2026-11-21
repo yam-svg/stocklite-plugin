@@ -616,6 +616,240 @@ object MarketDataService {
     }
 
     // ══════════════════════════════════════════════════════════════
+    // A 股单票详情（右键「股票详情」）
+    // 主源东财 push2 快照：一次请求覆盖盘口、估值、股本与盘后成交；
+    // 东财偶发 TLS 握手重置，腾讯 qt.gtimg.cn 作降级（缺 EPS/BPS，按估值反推）。
+    // ══════════════════════════════════════════════════════════════
+
+    /**
+     * 场内基金（ETF/LOF）判定，用于详情页字段切换与净值补取。
+     * 腾讯快照类型字段（gp-a/etf/lof）是权威来源，这里仅作腾讯不可用时的代码段兜底。
+     */
+    fun isExchangeFund(symbol: String): Boolean {
+        val s = symbol.trim().lowercase()
+        val code = s.removePrefix("sh").removePrefix("sz").removePrefix("bj")
+        return when {
+            s.startsWith("sh") -> listOf("50", "51", "52", "56", "58").any { code.startsWith(it) }
+            s.startsWith("sz") -> code.startsWith("15") || code.startsWith("16")
+            else -> false
+        }
+    }
+
+    /** A 股代码 → 东财 secid：沪市 1，深市/北交所 0；港股/美股不走此入口 */
+    private fun toEmSecid(symbol: String): String? = when {
+        symbol.startsWith("sh") -> "1." + symbol.removePrefix("sh")
+        symbol.startsWith("sz") -> "0." + symbol.removePrefix("sz")
+        symbol.startsWith("bj") -> "0." + symbol.removePrefix("bj")
+        else -> null
+    }
+
+    fun getStockDetail(symbol: String): StockDetail? {
+        val secid = toEmSecid(symbol) ?: return null
+        return fetchEmStockDetail(symbol, secid) ?: fetchTencentStockDetail(symbol)
+    }
+
+    private fun fetchEmStockDetail(symbol: String, secid: String): StockDetail? {
+        val fields = "f43,f44,f45,f46,f47,f48,f57,f58,f60,f84,f85,f86,f92,f108," +
+            "f116,f117,f162,f163,f164,f167,f168,f169,f170,f171,f260,f261"
+        val raw = HttpUtil.get(
+            "https://push2.eastmoney.com/api/qt/stock/get?secid=$secid&ut=$EM_UT&fltt=2&invt=2&fields=$fields",
+            label = "股票详情"
+        ) ?: return null
+        val data = try { JSONObject(raw).optJSONObject("data") } catch (_: Exception) { null } ?: return null
+        fun num(key: String): Double? = data.optDouble(key, Double.NaN).takeIf { it.isFinite() }
+        val quoteTime = num("f86")?.toLong()?.let { if (it < 1_000_000_000_000L) it * 1000 else it }
+        return StockDetail(
+            symbol = symbol,
+            name = data.optString("f58", "").ifBlank { symbol },
+            price = num("f43"),
+            change = num("f169"),
+            changePercent = num("f170"),
+            high = num("f44"),
+            low = num("f45"),
+            open = num("f46"),
+            prevClose = num("f60"),
+            volumeLots = num("f47"),
+            amountYuan = num("f48"),
+            turnoverRate = num("f168"),
+            amplitude = num("f171"),
+            peStatic = num("f163"),
+            peTtm = num("f164"),
+            peDynamic = num("f162"),
+            epsTtm = num("f108"),
+            bps = num("f92"),
+            pb = num("f167"),
+            floatShares = num("f85"),
+            totalShares = num("f84"),
+            floatCapYuan = num("f117"),
+            totalCapYuan = num("f116"),
+            afterHoursVolumeLots = num("f260")?.takeIf { it > 0 },
+            afterHoursAmountYuan = num("f261")?.takeIf { it > 0 },
+            quoteTime = quoteTime,
+            source = "东方财富",
+            isFund = isExchangeFund(symbol)
+        )
+    }
+
+    /** 腾讯降级：字段位见 qt.gtimg.cn A 股协议；缺 EPS/BPS，用 现价÷估值 反推 */
+    private fun fetchTencentStockDetail(symbol: String): StockDetail? {
+        val raw = HttpUtil.getGbk("https://qt.gtimg.cn/q=$symbol", referer = "https://gu.qq.com",
+            label = "股票详情-腾讯") ?: return null
+        val m = Regex("""v_[^=]+="([^"]*)"""").find(raw) ?: return null
+        val f = m.groupValues[1].split("~")
+        if (f.size < 60) return null
+        fun num(i: Int): Double? = f.getOrNull(i)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val price = num(3)
+        val peTtm = num(39)
+        val pb    = num(46)
+        return StockDetail(
+            symbol = symbol,
+            name = f.getOrElse(1) { "" }.ifBlank { symbol },
+            price = price,
+            change = num(31),
+            changePercent = num(32),
+            high = num(33),
+            low = num(34),
+            open = num(5),
+            prevClose = num(4),
+            volumeLots = num(36),
+            amountYuan = num(37)?.times(10_000),
+            turnoverRate = num(38),
+            amplitude = num(43),
+            peStatic = num(53),
+            peTtm = peTtm,
+            peDynamic = num(52),
+            epsTtm = if (price != null && peTtm != null && peTtm > 0) price / peTtm else null,
+            bps = if (price != null && pb != null && pb > 0) price / pb else null,
+            pb = pb,
+            floatShares = num(72),
+            totalShares = num(73),
+            floatCapYuan = num(44)?.times(100_000_000),
+            totalCapYuan = num(45)?.times(100_000_000),
+            afterHoursVolumeLots = num(59)?.takeIf { it > 0 },
+            afterHoursAmountYuan = num(58)?.times(10_000)?.takeIf { it > 0 },
+            quoteTime = parseTencentQuoteTime(f.getOrNull(30)),
+            source = "腾讯",
+            // 腾讯 61 位为品种类型：股票 GP-A，场内基金 ETF/LOF
+            isFund = f.getOrElse(61) { "" }.trim().uppercase().let { it == "ETF" || it == "LOF" }
+        )
+    }
+
+    private fun parseTencentQuoteTime(ts: String?): Long? {
+        if (ts == null || ts.length != 14) return null
+        return try {
+            java.time.LocalDateTime.parse(ts, DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
+                .atZone(CN_ZONE).toInstant().toEpochMilli()
+        } catch (_: Exception) { null }
+    }
+
+    /**
+     * 东财板块标签噪声：地域（xx板块）、指数/样本、资金与风格统计。
+     * 板块名单本身来自实时接口，这里只按类别排除，不维护内置板块表。
+     */
+    private val boardNoise = Regex(
+        "板块$|指数|HS300|上证|深证|深成|中证|创业|央视|富时|MSCI|GDR|标准普尔|AH股|" +
+            "茅指数|宁组合|百元股|热股|重仓|减仓|增仓|新进|证金|融资融券|股通|" +
+            "大盘|小盘|微盘|权重|行业龙头|新高|趋势股|周期股|风格|预增|预减|扭亏|连板|涨停|跌停"
+    )
+
+    /** 所属行业/概念板块（按东财关联度排序，最多 6 个）；失败或为空返回空列表 */
+    fun getStockBoards(symbol: String): List<StockBoard> {
+        val secid = toEmSecid(symbol) ?: return emptyList()
+        val raw = HttpUtil.get(
+            "https://push2.eastmoney.com/api/qt/slist/get?spt=3&fltt=2&invt=2&secid=$secid" +
+                "&pn=1&np=1&pz=60&fields=f12,f13,f14,f3&ut=$EM_UT",
+            label = "相关板块"
+        ) ?: return emptyList()
+        val diff = try { JSONObject(raw).optJSONObject("data")?.optJSONArray("diff") }
+            catch (_: Exception) { null } ?: return emptyList()
+        val boards = ArrayList<StockBoard>(6)
+        for (i in 0 until diff.length()) {
+            val o = diff.optJSONObject(i) ?: continue
+            val name = o.optString("f14", "").trim()
+            val code = o.optString("f12", "")
+            if (name.isEmpty() || code.isEmpty() || boardNoise.containsMatchIn(name)) continue
+            boards += StockBoard(code, name, o.optDouble("f3", Double.NaN).takeIf { it.isFinite() })
+            if (boards.size >= 6) break
+        }
+        return boards
+    }
+
+    /**
+     * 主力/散户资金博弈（逐笔口径，单位元）。
+     * 主力 = 超大单 + 大单，散户 = 中单 + 小单；东财 ulist 一次取四值，
+     * 换域名重试以缓解 push2 限流，全部失败返回 null。
+     */
+    fun getStockFundFlow(symbol: String): StockFundFlow? {
+        val secid = toEmSecid(symbol) ?: return null
+        for ((i, host) in EM_FLOW_HOSTS.withIndex()) {
+            fetchStockFundFlow(secid, host)?.let { return it }
+            if (i < EM_FLOW_HOSTS.lastIndex) Thread.sleep(400)
+        }
+        return null
+    }
+
+    private fun fetchStockFundFlow(secid: String, host: String): StockFundFlow? {
+        val raw = HttpUtil.get(
+            "https://$host/api/qt/ulist.np/get?fltt=2&invt=2&secids=$secid&ut=$EM_UT" +
+                "&fields=f62,f64,f65,f70,f71,f76,f77,f82,f83",
+            label = "资金博弈"
+        ) ?: return null
+        val diff = try { JSONObject(raw).optJSONObject("data")?.optJSONArray("diff") }
+            catch (_: Exception) { null } ?: return null
+        val o = diff.optJSONObject(0) ?: return null
+        // 极端值字段偶尔返回 "-"，按 0 处理（对应净额仍由 f62 校验）
+        fun amt(key: String): Double = o.optDouble(key, 0.0).takeIf { it.isFinite() } ?: 0.0
+        val flow = StockFundFlow(
+            mainIn = amt("f64") + amt("f70"),
+            mainOut = amt("f65") + amt("f71"),
+            retailIn = amt("f76") + amt("f82"),
+            retailOut = amt("f77") + amt("f83")
+        )
+        if (flow.total <= 0.0) return null
+        val emMainNet = o.optDouble("f62", Double.NaN).takeIf { it.isFinite() } ?: return null
+        if (kotlin.math.abs(flow.mainNet - emMainNet) > flow.total * 0.01) return null
+        return flow
+    }
+
+    /**
+     * 场内基金（ETF/LOF）净值补充：腾讯快照 78=实时参考净值(IOPV)、77=折溢价率(%)、72=基金份额、81=单位净值；
+     * 腾讯不提供累计净值，取东财 F10 官方净值（与基金面板同源，另含净值日期）。
+     * 两路都失败时返回 null，由详情页按缺失字段展示占位。
+     */
+    fun getStockFundInfo(symbol: String): StockFundInfo? {
+        val code = symbol.removePrefix("sh").removePrefix("sz").removePrefix("bj")
+        var iopv: Double? = null
+        var premiumRate: Double? = null
+        var shares: Double? = null
+        var quoteNav: Double? = null
+        val raw = HttpUtil.getGbk("https://qt.gtimg.cn/q=$symbol", referer = "https://gu.qq.com",
+            label = "基金详情-腾讯")
+        if (raw != null) {
+            Regex("""v_[^=]+="([^"]*)"""").find(raw)?.groupValues?.getOrNull(1)
+                ?.split("~")?.let { f ->
+                    fun num(i: Int): Double? =
+                        f.getOrNull(i)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+                    fun signed(i: Int): Double? =
+                        f.getOrNull(i)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                    iopv = num(78)
+                    premiumRate = signed(77)
+                    shares = num(72) ?: num(76)
+                    quoteNav = num(81)
+                }
+        }
+        val f10 = try { fetchF10Nav(code) } catch (_: Exception) { null }
+        if (f10 == null && iopv == null && premiumRate == null && shares == null && quoteNav == null) return null
+        return StockFundInfo(
+            navUnit = f10?.nav ?: quoteNav,
+            navCum = f10?.cumNav,
+            shares = shares,
+            iopv = iopv,
+            premiumRate = premiumRate,
+            navDate = f10?.date ?: ""
+        )
+    }
+
+    // ══════════════════════════════════════════════════════════════
     // 基金行情（移植自 registerFundQuoteHandlers — 完整多级备用逻辑）
     // ══════════════════════════════════════════════════════════════
 
@@ -728,7 +962,13 @@ object MarketDataService {
      * 旧版 fundf10.eastmoney.com/F10DataApi.aspx?type=lsjz（HTML 表格）已被后端废弃，
      * 现对任意基金代码均返回空响应（HTTP 200，body 仅 "var apidata="），不再更新数据。
      */
-    private data class F10Nav(val date: String, val nav: Double, val changePercent: Double, val prevNav: Double)
+    private data class F10Nav(
+        val date: String,
+        val nav: Double,
+        val changePercent: Double,
+        val prevNav: Double,
+        val cumNav: Double? = null
+    )
 
     private fun fetchF10Nav(code: String): F10Nav? {
         val raw = HttpUtil.get(
@@ -749,7 +989,8 @@ object MarketDataService {
             if (nav <= 0) return null
             val changePct = first.optString("JZZZL", "").toDoubleOrNull() ?: Double.NaN
             val prevNav = if (changePct.isFinite()) nav / (1 + changePct / 100) else Double.NaN
-            F10Nav(date, nav, changePct, prevNav)
+            val cumNav = first.optString("LJJZ", "").toDoubleOrNull()?.takeIf { it > 0 }
+            F10Nav(date, nav, changePct, prevNav, cumNav)
         } catch (_: Exception) { null }
     }
 
@@ -1409,6 +1650,9 @@ object MarketDataService {
     // ══════════════════════════════════════════════════════════════
 
     private const val EM_UT = "bd1d9ddb04089700cf9c27f6f7426281"
+
+    /** 资金流 ulist 接口的轮询域名：push2 限流时换边缘节点，最后用延迟行情域名兜底 */
+    private val EM_FLOW_HOSTS = listOf("push2.eastmoney.com", "88.push2.eastmoney.com", "push2delay.eastmoney.com")
 
     /** 涨跌家数（沪深两市合计）：分别查上证指数(1.000001)、深证综指(0.399106)的成分家数字段后求和 */
     private fun fetchAdvanceDecline(): Triple<Int, Int, Int>? {

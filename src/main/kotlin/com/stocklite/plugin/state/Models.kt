@@ -139,12 +139,83 @@ data class StockQuote(
     val sealLots: Long? = null
 )
 
+/**
+ * A 股单票详情快照（右键「股票详情」）。
+ * 数值为 null 表示接口未提供（亏损股 PE、ETF 财务字段等）。
+ * 单位约定：成交量/盘后量为手，成交额/市值为元，股本为股。
+ */
+data class StockDetail(
+    val symbol: String,
+    val name: String,
+    val price: Double? = null,
+    val change: Double? = null,
+    val changePercent: Double? = null,
+    val high: Double? = null,
+    val low: Double? = null,
+    val open: Double? = null,
+    val prevClose: Double? = null,
+    val volumeLots: Double? = null,
+    val amountYuan: Double? = null,
+    val turnoverRate: Double? = null,
+    val amplitude: Double? = null,
+    val peStatic: Double? = null,
+    val peTtm: Double? = null,
+    val peDynamic: Double? = null,
+    val epsTtm: Double? = null,
+    val bps: Double? = null,
+    val pb: Double? = null,
+    val floatShares: Double? = null,
+    val totalShares: Double? = null,
+    val floatCapYuan: Double? = null,
+    val totalCapYuan: Double? = null,
+    val afterHoursVolumeLots: Double? = null,
+    val afterHoursAmountYuan: Double? = null,
+    val quoteTime: Long? = null,
+    val source: String = "",
+    /** 场内基金（ETF/LOF）：详情页改为展示净值/份额/IOPV 而非估值指标 */
+    val isFund: Boolean = false
+)
+
+/** 所属板块（行业/概念），涨跌幅单位 %. */
+data class StockBoard(
+    val code: String,
+    val name: String,
+    val changePercent: Double? = null
+)
+
+/**
+ * 主力/散户资金博弈（逐笔口径，金额单位：元）。
+ * 主力 = 超大单 + 大单，散户 = 中单 + 小单；流入/流出为成交额，四者之和约等于当日成交额。
+ */
+data class StockFundFlow(
+    val mainIn: Double,
+    val mainOut: Double,
+    val retailIn: Double,
+    val retailOut: Double
+) {
+    val mainNet: Double get() = mainIn - mainOut
+    val retailNet: Double get() = retailIn - retailOut
+    val total: Double get() = mainIn + mainOut + retailIn + retailOut
+    /** 主力成交占比 0..1，NaN 表示无有效数据 */
+    val mainShare: Double get() = if (total <= 0.0) Double.NaN else (mainIn + mainOut) / total
+}
+
 data class FundQuote(
     val code: String,
     val name: String,
     val nav: Double,
     val changePercent: Double,
     val date: String
+)
+
+/** 场内基金（ETF/LOF）补充信息：净值、份额与实时参考净值；items 服务端缺失时为 null */
+data class StockFundInfo(
+    val navUnit: Double? = null,   // 单位净值
+    val navCum: Double? = null,    // 累计净值
+    val shares: Double? = null,    // 基金份额（份）
+    val iopv: Double? = null,      // 实时参考净值（IOPV）
+    val premiumRate: Double? = null, // 折溢价率 %（负数表示折价）
+    val navDate: String = ""       // 净值日期 yyyy-MM-dd
 )
 
 data class FutureQuote(
