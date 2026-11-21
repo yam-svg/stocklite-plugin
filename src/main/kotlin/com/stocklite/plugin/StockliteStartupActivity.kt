@@ -11,6 +11,7 @@ import com.stocklite.plugin.service.StealthTitleService
 import com.stocklite.plugin.service.StockAlertWatcherService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.AlertManager
+import com.stocklite.plugin.util.UpdateChecker
 
 /**
  * IDE 启动时（首个项目打开后）触发后台监听服务实例化。
@@ -37,6 +38,9 @@ class StockliteStartupActivity : StartupActivity.DumbAware {
         // 新老用户以 hadPersistedConfig 判定（老用户升级时 stocklite.xml 存在、loadState 会置位），
         // 不能用"数据是否为空"——面板的内置数据播种同样会写入数据。
         showOnboardingHintOnceForNewUsers()
+
+        // 新版本气泡提醒：启动即查一次，之后每 4 小时后台复查；每个版本只提醒一次
+        UpdateChecker.start()
     }
 
     private fun showOnboardingHintOnceForNewUsers() {

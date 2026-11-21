@@ -490,6 +490,7 @@ object L10n {
     val settingsSealShrinkAlert get() = s("封单快速减少时通知提醒（涨停开板 / 跌停翘板信号）", "Notify when sealed orders drop rapidly (board opening / rebound signal)")
     val settingsSealAlertHoldingOnly get() = s("封单提醒仅覆盖持仓股票（关闭时全部自选股均提醒）", "Only alert on held stocks (off: all watchlist stocks)")
     val settingsPriceAlerts get() = s("启用价格到价提醒", "Enable price alerts (IDE notification)")
+    val settingsUpdateNotify get() = s("新版本发布时气泡提醒（每个版本仅一次）", "Balloon notification for new releases (once per version)")
     val settingsDataMgmt    get() = s("数据管理",             "Data Management")
     val settingsStockCols   get() = s("股票列设置",           "Stock Columns")
     val settingsFundCols    get() = s("基金列设置",           "Fund Columns")
@@ -676,6 +677,13 @@ object L10n {
     val biStNameCorrected  get() = s("名称已按行情修正", "Name corrected")
     val biTipAmbiguous     get() = s("其他同名代码: ", "Other symbols with same name: ")
     val biTipRaw           get() = s("原文: ", "Source text: ")
+
+    // ── 版本更新提醒 ──
+    val updateAvailableTitle get() = s("发现新版本", "New version available")
+    fun updateAvailableMsg(latest: String, current: String) = s(
+        "${StealthName.pluginName()} v$latest 已发布（当前 v$current）。点击「前往更新」查看更新内容并下载，或在 IDE 插件市场更新后重启。",
+        "${StealthName.pluginName()} v$latest is available (current v$current). Click \"Update Now\" to see what's new, or update from the IDE Plugins marketplace and restart.")
+    val btnGoUpdate get() = s("前往更新", "Update Now")
 
     // ── 新手指引 ──
     val onbHintTitle    get() = s("${StealthName.pluginName()} 已就绪", "${StealthName.pluginName()} is ready")

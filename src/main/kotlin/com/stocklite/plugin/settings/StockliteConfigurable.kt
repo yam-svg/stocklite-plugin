@@ -12,6 +12,7 @@ import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.ui.dialogs.ImportExportDialog
 import com.stocklite.plugin.util.HttpUtil
 import com.stocklite.plugin.util.L10n
+import com.stocklite.plugin.util.UpdateChecker
 import java.awt.Color
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
@@ -112,6 +113,7 @@ class StockliteConfigurable : Configurable {
     private val apiLogPanelCheckBox     = JBCheckBox(L10n.settingsApiLogPanel)
     private val alertsCheckBox          = JBCheckBox(L10n.settingsPriceAlerts)
     private val fundNavAlertCheckBox    = JBCheckBox(L10n.settingsFundNavAlert)
+    private val updateNotifyCheckBox    = JBCheckBox(L10n.settingsUpdateNotify)
     private val portfolioBarCheckBox    = JBCheckBox(L10n.settingsPortfolioBar)
     private val stockShowCodeCheckBox   = JBCheckBox(L10n.settingsStockShowCode)
     private val chartMACheckBox         = JBCheckBox(L10n.settingsChartMA)
@@ -395,6 +397,8 @@ class StockliteConfigurable : Configurable {
         // 封单提醒的子选项：更深一级缩进表明从属关系
         gbc.gridy = row; gbc.insets = Insets(2, 44, 2, 8)
         panel.add(sealHoldingOnlyCheckBox, gbc); row++
+        gbc.gridy = row; gbc.insets = Insets(2, 24, 2, 8)
+        panel.add(updateNotifyCheckBox, gbc); row++
         row = group(L10n.settingsGroupDisplay, row)
         listOf(chartMACheckBox, chartVolumeCheckBox, chartZeroLineCheckBox, chartIntradayAvgCheckBox, tradeMarkerCheckBox, sealLotsCheckBox, portfolioBarCheckBox).forEach { cb -> row = cbRow(cb, row) }
         // 隐秘模式三态单选：灰体小标题 + 与复选框同缩进，保持与其他分组一致的视觉层级
@@ -690,6 +694,7 @@ class StockliteConfigurable : Configurable {
                sealLotsCheckBox.isSelected     != state.enableSealLots ||
                sealShrinkCheckBox.isSelected   != state.enableSealShrinkAlert ||
                sealHoldingOnlyCheckBox.isSelected != state.sealAlertHoldingOnly ||
+               updateNotifyCheckBox.isSelected != state.enableUpdateNotify ||
                aiBarCheckBox.isSelected        != state.enableAiAnalysisBar ||
                aiDeepAnalysisCheckBox.isSelected != state.enableAiDeepAnalysis ||
                String(apiKeyField.password)        != state.deepseekApiKey ||
@@ -704,6 +709,7 @@ class StockliteConfigurable : Configurable {
 
     override fun apply() {
         val state = StockliteState.getInstance()
+        val prevUpdateNotify = state.enableUpdateNotify
         val prevStealth = state.stealthMode
         val prevStealthUi = state.stealthUiText
         val prevRenameEnabled = state.stealthRenameEnabled
@@ -754,6 +760,9 @@ class StockliteConfigurable : Configurable {
         state.enableSealLots = sealLotsCheckBox.isSelected
         state.enableSealShrinkAlert = sealShrinkCheckBox.isSelected
         state.sealAlertHoldingOnly  = sealHoldingOnlyCheckBox.isSelected
+        state.enableUpdateNotify    = updateNotifyCheckBox.isSelected
+        // 重新打开「新版本提醒」时立即补查一次，无需等待下一轮周期
+        if (!prevUpdateNotify && state.enableUpdateNotify) UpdateChecker.checkNowAsync()
         state.enableAiAnalysisBar    = aiBarCheckBox.isSelected
         state.enableAiDeepAnalysis   = aiDeepAnalysisCheckBox.isSelected
         state.deepseekApiKey     = String(apiKeyField.password)
@@ -828,6 +837,7 @@ class StockliteConfigurable : Configurable {
         sealLotsCheckBox.isSelected     = state.enableSealLots
         sealShrinkCheckBox.isSelected   = state.enableSealShrinkAlert
         sealHoldingOnlyCheckBox.isSelected = state.sealAlertHoldingOnly
+        updateNotifyCheckBox.isSelected = state.enableUpdateNotify
         aiBarCheckBox.isSelected           = state.enableAiAnalysisBar
         aiDeepAnalysisCheckBox.isSelected  = state.enableAiDeepAnalysis
         apiKeyField.text                = state.deepseekApiKey

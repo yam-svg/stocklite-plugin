@@ -1,5 +1,7 @@
 package com.stocklite.plugin.util
 
+import com.intellij.ide.BrowserUtil
+import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.stocklite.plugin.state.StockQuote
@@ -56,6 +58,25 @@ object AlertManager {
                 .createNotification(L10n.onbHintTitle, L10n.onbHintMsg, NotificationType.INFORMATION)
                 .notify(null)
         } catch (_: Exception) {}
+    }
+
+    /**
+     * 新版本气泡提醒：点击「前往更新」打开插件市场的版本列表。
+     * 去重（每个版本仅一次）由 [StockliteState.lastNotifiedUpdateVersion] 负责。
+     * @return 通知是否成功发出；失败时调用方撤销标记，下一轮检查重试
+     */
+    fun notifyNewVersion(latest: String, current: String): Boolean = try {
+        NotificationGroupManager.getInstance()
+            .getNotificationGroup("StockLite Alerts")
+            .createNotification(L10n.updateAvailableTitle, L10n.updateAvailableMsg(latest, current),
+                NotificationType.INFORMATION)
+            .addAction(NotificationAction.createSimple(L10n.btnGoUpdate) {
+                BrowserUtil.browse(UpdateChecker.marketplaceUrl())
+            })
+            .notify(null)
+        true
+    } catch (_: Exception) {
+        false
     }
 
     /**
