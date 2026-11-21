@@ -790,6 +790,194 @@ object MarketDataService {
         return null
     }
 
+    /**
+     * 资金分时趋势（仅 A 股）：分钟级累计主力净流入与股价涨跌幅。
+     * 主源腾讯逐笔口径（todayFundTrend，与「资金博弈」同源、同口径，域名长期稳定）；
+     * 东财分时 fflow 作降级，两者不可用概率互补。分钟索引统一为 0=09:30、
+     * 120=11:30/13:00、240=15:00（午休压缩），与图表 x 轴一致。
+     */
+    fun getStockFundFlowTrend(symbol: String): StockFundFlowTrend? {
+        val s = symbol.lowercase()
+        // 港股/美股无逐笔资金分时口径
+        if (!(s.startsWith("sh") || s.startsWith("sz") || s.startsWith("bj"))) return null
+        val tencent = try { fetchTencentFundFlowTrend(s) } catch (_: Exception) { null }
+        return tencent ?: fetchEmFundFlowTrend(s)
+    }
+
+    /**
+     * 腾讯分时资金流：data.todayFundTrend.minList 每行含 time(yyyyMMddHHmm)、Price、
+     * 累计 MainNetInflow。收盘末值等于 todayFundFlow.mainNetIn，可直接校验。
+     */
+    private fun fetchTencentFundFlowTrend(symbol: String): StockFundFlowTrend? {
+        for (base in TENCENT_FLOW_BASES) {
+            val raw = HttpUtil.get(
+                "$base?code=$symbol&type=todayFundTrend",
+                referer = "https://gu.qq.com/",
+                label = "资金分时-腾讯"
+            ) ?: continue
+            val list = try {
+                JSONObject(raw).optJSONObject("data")?.optJSONObject("todayFundTrend")
+                    ?.optJSONArray("minList")
+            } catch (_: Exception) { null } ?: continue
+            val net = HashMap<Int, Double>(512)
+            val price = HashMap<Int, Double>(512)
+            var ymd = ""
+            for (i in 0 until list.length()) {
+                val o = list.optJSONObject(i) ?: continue
+                val t = o.optString("time", "")
+                if (t.length < 12) continue
+                val idx = sessionMinuteIndex(t.substring(8, 10) + ":" + t.substring(10, 12)) ?: continue
+                // 停牌/极端值偶发空串或 "-"，跳过该分钟，由前值延续
+                val v = o.optString("MainNetInflow", "").toDoubleOrNull()
+                    ?.takeIf { it.isFinite() } ?: continue
+                if (ymd.isEmpty()) ymd = t.substring(0, 8)
+                net[idx] = v
+                o.optString("Price", "").toDoubleOrNull()?.takeIf { it > 0.0 }?.let { price[idx] = it }
+            }
+            if (net.isEmpty() || ymd.length != 8) continue
+            val date = "${ymd.substring(0, 4)}-${ymd.substring(4, 6)}-${ymd.substring(6, 8)}"
+            // 当日昨收取腾讯快照（约 1KB）；盘前展示的是上一交易日的曲线，改取该日分时自带的 prec
+            val today = ZonedDateTime.now(CN_ZONE).format(DateTimeFormatter.ofPattern("yyyyMMdd"))
+            val prevClose = (if (ymd == today) fetchTencentPrevClose(symbol) else Double.NaN)
+                .takeIf { it.isFinite() && it > 0.0 }
+                ?: fetchTencentDayMinutes(symbol, date).second
+            return buildTrend(date, net, price, prevClose)
+        }
+        return null
+    }
+
+    /** 腾讯快照昨收（qt.gtimg.cn 字段 4），响应约 1KB，比 day/query 全量分时轻得多 */
+    private fun fetchTencentPrevClose(symbol: String): Double {
+        val raw = HttpUtil.getGbk(
+            "https://qt.gtimg.cn/q=$symbol",
+            referer = "https://gu.qq.com",
+            label = "资金分时-昨收"
+        ) ?: return Double.NaN
+        val f = Regex("""v_[^=]+="([^"]*)"""").find(raw)?.groupValues?.getOrNull(1)?.split("~")
+            ?: return Double.NaN
+        return f.getOrElse(4) { "" }.toDoubleOrNull()?.takeIf { it > 0.0 } ?: Double.NaN
+    }
+
+    /** 东财分时资金流降级：klt=1，f52 为累计主力净流入；分钟价用腾讯五日分时 */
+    private fun fetchEmFundFlowTrend(symbol: String): StockFundFlowTrend? {
+        // 东财整体不可达时（部分网络出口被重置）跳过 3 个域名×10s 的重试，60 秒后再试
+        if (System.currentTimeMillis() < emFlowMinuteRetryAt) return null
+        val secid = toEmSecid(symbol) ?: return null
+        val flow = fetchEmFlowMinute(secid) ?: run {
+            emFlowMinuteRetryAt = System.currentTimeMillis() + 60_000
+            return null
+        }
+        emFlowMinuteRetryAt = 0L
+        val (priceMap, prec) = fetchTencentDayMinutes(symbol, flow.first)
+        return buildTrend(flow.first, flow.second, priceMap, prec)
+    }
+
+    /** 按分钟索引补齐缺行（沿用前值）并换算涨跌幅，两个数据源共用 */
+    private fun buildTrend(
+        date: String,
+        net: Map<Int, Double>,
+        price: Map<Int, Double>,
+        prevClose: Double
+    ): StockFundFlowTrend? {
+        var lastMinute = -1
+        for (m in 0..240) if (net.containsKey(m) || price.containsKey(m)) lastMinute = m
+        if (lastMinute < 1) return null
+        val base = prevClose.takeIf { it.isFinite() && it > 0.0 }
+        val out = ArrayList<StockFundFlowTrend.Point>(lastMinute + 1)
+        var lastNet = 0.0
+        var lastPrice = Double.NaN
+        for (m in 0..lastMinute) {
+            net[m]?.let { lastNet = it }
+            price[m]?.let { lastPrice = it }
+            val pct = if (base != null && lastPrice.isFinite()) (lastPrice / base - 1.0) * 100.0
+                      else Double.NaN
+            out.add(StockFundFlowTrend.Point(m, lastNet, pct))
+        }
+        return StockFundFlowTrend(date, out)
+    }
+
+    /** 东财分时资金流（klt=1）：f52 为累计主力净流入；返回 (交易日, 分钟索引 → 净额) */
+    private fun fetchEmFlowMinute(secid: String): Pair<String, Map<Int, Double>>? {
+        for ((i, host) in EM_FLOW_HOSTS.withIndex()) {
+            val raw = HttpUtil.get(
+                "https://$host/api/qt/stock/fflow/kline/get?lmt=0&klt=1&secid=$secid" +
+                    "&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56&ut=$EM_UT",
+                referer = "https://data.eastmoney.com/",
+                label = "资金分时"
+            )
+            if (raw != null) parseEmFlowMinute(raw)?.let { return it }
+            if (i < EM_FLOW_HOSTS.lastIndex) Thread.sleep(400)
+        }
+        return null
+    }
+
+    private fun parseEmFlowMinute(raw: String): Pair<String, Map<Int, Double>>? {
+        val klines = try {
+            JSONObject(raw).optJSONObject("data")?.optJSONArray("klines")
+        } catch (_: Exception) { null } ?: return null
+        val map = HashMap<Int, Double>(512)
+        var date = ""
+        for (i in 0 until klines.length()) {
+            val parts = klines.optString(i, "").split(',')
+            if (parts.size < 2) continue
+            val stamp = parts[0].trim()
+            val sp = stamp.indexOf(' ')
+            if (sp <= 0) continue
+            val idx = sessionMinuteIndex(stamp.substring(sp + 1).trim()) ?: continue
+            // 停牌/极端值偶发 "-"，跳过该分钟，由前值延续
+            val net = parts[1].toDoubleOrNull()?.takeIf { it.isFinite() } ?: continue
+            if (date.isEmpty()) date = stamp.substring(0, sp)
+            map[idx] = net
+        }
+        return if (map.isEmpty()) null else date to map
+    }
+
+    /**
+     * 腾讯五日分时中取指定交易日（flowDate yyyy-MM-dd）的分钟价。
+     * 返回 (分钟索引 → 价格, 当日昨收)；日期对不上时返回空价表，避免涨跌幅跨日错位。
+     */
+    private fun fetchTencentDayMinutes(symbol: String, flowDate: String): Pair<Map<Int, Double>, Double> {
+        val raw = HttpUtil.get(
+            "https://web.ifzq.gtimg.cn/appstock/app/day/query?code=$symbol",
+            referer = "https://gu.qq.com/",
+            label = "资金分时-分钟价"
+        ) ?: return emptyMap<Int, Double>() to Double.NaN
+        return try {
+            val days = JSONObject(raw).optJSONObject("data")?.optJSONObject(symbol)
+                ?.optJSONArray("data") ?: return emptyMap<Int, Double>() to Double.NaN
+            val ymd = flowDate.replace("-", "")
+            for (i in 0 until days.length()) {
+                val day = days.optJSONObject(i) ?: continue
+                if (day.optString("date", "") != ymd) continue
+                val rows = day.optJSONArray("data") ?: continue
+                val prec = day.optString("prec", "").toDoubleOrNull() ?: Double.NaN
+                val map = HashMap<Int, Double>(512)
+                for (j in 0 until rows.length()) {
+                    val parts = rows.optString(j, "").trim().split(Regex("\\s+"))
+                    val hm = parts.getOrNull(0) ?: continue
+                    if (hm.length != 4) continue
+                    val idx = sessionMinuteIndex("${hm.take(2)}:${hm.takeLast(2)}") ?: continue
+                    val px = parts.getOrNull(1)?.toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+                    map[idx] = px
+                }
+                return map to prec
+            }
+            emptyMap<Int, Double>() to Double.NaN
+        } catch (_: Exception) { emptyMap<Int, Double>() to Double.NaN }
+    }
+
+    /** "HH:mm" → 交易分钟索引（09:30–11:30 / 13:00–15:00，午休压缩）；非交易时段返回 null */
+    private fun sessionMinuteIndex(hhmm: String): Int? {
+        val h = hhmm.substringBefore(':').toIntOrNull() ?: return null
+        val m = hhmm.substringAfter(':').toIntOrNull() ?: return null
+        val minute = h * 60 + m
+        return when {
+            minute in 570..690 -> minute - 570
+            minute in 780..900 -> 120 + (minute - 780)
+            else -> null
+        }
+    }
+
     private fun fetchTencentStockFundFlow(symbol: String): StockFundFlow? {
         for (base in TENCENT_FLOW_BASES) {
             val raw = HttpUtil.get(
@@ -1682,6 +1870,8 @@ object MarketDataService {
 
     /** 资金流 ulist 接口的轮询域名：push2 限流时换边缘节点，最后用延迟行情域名兜底 */
     private val EM_FLOW_HOSTS = listOf("push2.eastmoney.com", "88.push2.eastmoney.com", "push2delay.eastmoney.com")
+    /** 分时资金流整体失败后的冷却截止时间，避免每次打开详情都空等 30 秒 */
+    @Volatile private var emFlowMinuteRetryAt = 0L
     /** 腾讯资金流向网页接口；第二个为 gu.qq.com 同源代理，作轻量重试 */
     private val TENCENT_FLOW_BASES = listOf(
         "https://proxy.finance.qq.com/cgi/cgi-bin/fundflow/hsfundtab",

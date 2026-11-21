@@ -6,9 +6,11 @@ import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.state.StockBoard
 import com.stocklite.plugin.state.StockDetail
 import com.stocklite.plugin.state.StockFundFlow
+import com.stocklite.plugin.state.StockFundFlowTrend
 import com.stocklite.plugin.state.StockFundInfo
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.Fmt
+import com.stocklite.plugin.ui.common.FundFlowTrendChart
 import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StealthName
@@ -150,6 +152,18 @@ class StockDetailDialog(
     private val flowRetailIn  = FlowBlock(L10n.flowRetailIn, alignRight = true)
     private val flowRetailOut = FlowBlock(L10n.flowRetailOut)
     private val donut = DonutChart()
+    // 分时资金趋势：环形图下方追加，数据缺失（港股/美股/无分时源）时整块隐藏
+    private val flowChart = FundFlowTrendChart()
+    private val flowChartHost = JPanel(BorderLayout()).apply {
+        isOpaque = false
+        isVisible = false
+        add(flowChart, BorderLayout.CENTER)
+    }
+    /** 已请求过分时趋势的加载序号，避免反复点击 Tab 重复拉取 */
+    private var trendSeq = -1
+    private var lastTrend: StockFundFlowTrend? = null
+    /** 为容纳分时图而撑高窗口前的 (原高度, 撑高后高度)；用户未手动改高度时缩回 */
+    private var chartResize: Pair<Int, Int>? = null
 
     // ── Tab 切换 ─────────────────────────────────────────────────────────
     private val quoteTab = TabLabel(L10n.detailTabQuote) { selectTab(false) }
@@ -260,23 +274,24 @@ class StockDetailDialog(
             c.insets = Insets(0, 0, 0, 0); c.anchor = GridBagConstraints.EAST; add(rightCol, c)
         }
 
-        val body = JPanel(BorderLayout(0, 16)).apply {
+        // 纵向三行：标题 / 环形图区 / 分时图。分时图所在行吃掉卡片剩余高度，
+        // 切到资金 Tab 时不会在图表下方留出空白，同时图表高度随窗口伸缩
+        val body = JPanel(GridBagLayout()).apply {
             isOpaque = false
             border = EmptyBorder(4, 0, 0, 0)
-            add(header, BorderLayout.NORTH)
-            add(center, BorderLayout.CENTER)
-        }
-        // 窗口拉高时余量留在底部，四块金额不会被甩到窗口最上/最下，也不会互相拉远
-        val bodyHost = JPanel(GridBagLayout()).apply {
-            isOpaque = false
             val c = GridBagConstraints().apply {
-                gridx = 0; gridy = 0; weightx = 1.0
+                gridx = 0
+                weightx = 1.0
                 fill = GridBagConstraints.HORIZONTAL
                 anchor = GridBagConstraints.NORTHWEST
             }
-            add(body, c)
-            c.gridy = 1; c.weighty = 1.0; c.fill = GridBagConstraints.BOTH
-            add(JPanel().apply { isOpaque = false }, c)
+            c.gridy = 0; add(header, c)
+            c.gridy = 1; add(center, c)
+            c.gridy = 2
+            c.weighty = 1.0
+            c.fill = GridBagConstraints.BOTH
+            c.insets = Insets(14, 0, 0, 0)
+            add(flowChartHost, c)
         }
         val empty = JPanel(GridBagLayout()).apply {
             isOpaque = false
@@ -289,7 +304,7 @@ class StockDetailDialog(
                 foreground = UIManager.getColor("Label.disabledForeground") ?: Color.GRAY
             })
         }
-        flowCards.add(bodyHost, "body")
+        flowCards.add(body, "body")
         flowCards.add(empty, "empty")
         flowCards.add(loading, "loading")
 
@@ -456,6 +471,9 @@ class StockDetailDialog(
         tabBar.isVisible = false
         updatedLabel.text = ""
         sourceLabel.text = ""
+        trendSeq = -1
+        lastTrend = null
+        renderFlowTrend(null)
         val sym = symbol
         ApplicationManager.getApplication().executeOnPooledThread {
             val detail = try { MarketDataService.getStockDetail(sym) } catch (_: Exception) { null }
@@ -475,6 +493,7 @@ class StockDetailDialog(
                     renderFlow(null, loading = true)
                     tabBar.isVisible = true
                     showCard(if (activeFlow) "flow" else "data")
+                    if (activeFlow) ensureFlowTrend()
                     SwingUtilities.invokeLater { if (!closed && seq == loadSeq) fitHeight(detail.isFund) }
                 }
             }
@@ -489,12 +508,33 @@ class StockDetailDialog(
         }
     }
 
+    /** 分时趋势仅在打开资金 Tab 时拉取：东财分时接口较慢，避免行情 Tab 白等 */
+    private fun ensureFlowTrend() {
+        val seq = loadSeq
+        if (closed || trendSeq == seq) {
+            renderFlowTrend(lastTrend)
+            return
+        }
+        trendSeq = seq
+        val sym = symbol
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val trend = try { MarketDataService.getStockFundFlowTrend(sym) }
+                        catch (_: Exception) { null }
+            SwingUtilities.invokeLater {
+                if (closed || seq != loadSeq) return@invokeLater
+                lastTrend = trend
+                renderFlowTrend(trend)
+            }
+        }
+    }
+
     private fun selectTab(flow: Boolean) {
         if (activeFlow == flow) return
         activeFlow = flow
         quoteTab.selected = !flow
         flowTab.selected = flow
         if (tabBar.isVisible) showCard(if (flow) "flow" else "data")
+        if (flow) ensureFlowTrend()
     }
 
     private fun render(d: StockDetail, fund: StockFundInfo?) {
@@ -651,6 +691,7 @@ class StockDetailDialog(
     /** 资金博弈：四块金额 + 占比环；取不到数据时显示占位 */
     private fun renderFlow(f: StockFundFlow?, loading: Boolean = false) {
         if (loading || f == null || f.total <= 0.0) {
+            // 分时趋势独立拉取，金额缺失时保留已画好的图，不随占位卡一起清掉
             (flowCards.layout as CardLayout).show(flowCards, if (loading) "loading" else "empty")
             return
         }
@@ -678,6 +719,51 @@ class StockDetailDialog(
                 f.mainOut to mainOutColor
             )
         )
+    }
+
+    /** 分时趋势：不足两点时隐藏图表，不影响环形图与四项金额 */
+    private fun renderFlowTrend(trend: StockFundFlowTrend?) {
+        val show = trend != null && trend.points.size >= 2
+        if (trend != null && show) flowChart.setData(trend) else flowChart.clear()
+        if (flowChartHost.isVisible != show) {
+            flowChartHost.isVisible = show
+            flowChartHost.revalidate()
+            flowChartHost.repaint()
+            flowCards.revalidate()
+            if (show) growForChart() else shrinkForChart()
+        }
+    }
+
+    /**
+     * 分时图首次出现时把窗口撑高到能完整显示（受屏幕高度限制）。
+     * fitHeight 已按无图内容固定过 preferredSize，这里重算后再调整窗口高度。
+     */
+    private fun growForChart() {
+        val w = window ?: return
+        if (!w.isShowing || chartResize != null || fittedFundMode == null) return
+        contentPanel.preferredSize = null
+        contentPanel.revalidate()
+        val pref = contentPanel.preferredSize
+        val keepWidth = maxOf(w.width, 600)
+        val screenH = (w.graphicsConfiguration?.bounds?.height ?: 1080) - 80
+        val target = minOf(pref.height, screenH)
+        contentPanel.preferredSize = Dimension(keepWidth, pref.height)
+        if (target > w.height) {
+            chartResize = w.height to target
+            w.size = Dimension(keepWidth, target)
+        }
+    }
+
+    /** 图表隐藏时（切到无分时数据的标的）缩回原高度；用户手动改过高度则保持不动 */
+    private fun shrinkForChart() {
+        val resize = chartResize ?: return
+        chartResize = null
+        val w = window ?: return
+        if (!w.isShowing || w.height != resize.second) return
+        contentPanel.preferredSize = null
+        contentPanel.revalidate()
+        contentPanel.preferredSize = Dimension(600, contentPanel.preferredSize.height)
+        w.size = Dimension(w.width, resize.first)
     }
 
     private fun flowMoney(v: Double): String =

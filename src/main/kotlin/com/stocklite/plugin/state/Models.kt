@@ -201,6 +201,23 @@ data class StockFundFlow(
     val mainShare: Double get() = if (total <= 0.0) Double.NaN else (mainIn + mainOut) / total
 }
 
+/**
+ * 资金分时趋势（仅 A 股）：交易日内的分钟级累计主力净流入与股价涨跌幅。
+ * 主力净流入取东财逐笔口径（大单 + 超大单），涨跌幅用腾讯分钟价与昨收换算。
+ */
+data class StockFundFlowTrend(
+    /** 交易日 yyyy-MM-dd */
+    val date: String,
+    val points: List<Point>
+) {
+    /**
+     * @param minute 交易分钟索引：0 = 09:30，120 = 11:30/13:00，240 = 15:00（午休压缩）
+     * @param mainNet 累计主力净流入（元）
+     * @param pct 股价涨跌幅（%），无昨收或价格缺失时为 NaN
+     */
+    data class Point(val minute: Int, val mainNet: Double, val pct: Double)
+}
+
 data class FundQuote(
     val code: String,
     val name: String,

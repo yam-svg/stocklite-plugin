@@ -569,6 +569,8 @@ object L10n {
           "Main funds net ${if (mainIn) "inflow" else "outflow"}, retail ${if (retailOut) "outflow" else "inflow"} dominates")
     val flowEmpty          get() = s("暂无资金流向数据", "No fund-flow data")
     val flowLoading        get() = s("正在获取资金流向…", "Loading fund flow…")
+    val flowChartMainNet   get() = s("主力净流入", "Main net inflow")
+    val flowChartPrice     get() = s("股价涨跌幅", "Price change")
     val detailHigh         get() = s("最高", "High")
     val detailLow          get() = s("最低", "Low")
     val detailOpen         get() = s("今开", "Open")
