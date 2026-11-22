@@ -94,7 +94,7 @@ object ChartDataService {
 
     // ── Public API ──────────────────────────────────────────────────────
 
-    fun getStockIntraday(symbol: String): List<ChartPoint> {
+    fun getStockIntraday(symbol: String, silent: Boolean = false): List<ChartPoint> {
         // 港股：hk07709 → 腾讯港股分时接口（新浪/Yahoo 均不支持港股 ETF 分时）
         if (symbol.startsWith("hk", ignoreCase = true)) {
             val hkCode = symbol.removePrefix("hk").removePrefix("HK")
@@ -103,9 +103,9 @@ object ChartDataService {
             // 腾讯失败时 fallback 到 Yahoo Finance
             return withApproxAvg(fetchYahooIntraday("$hkCode.HK"))
         }
-        val oneMin = fetchSinaKline(symbol, scale = 1, datalen = 600)
+        val oneMin = fetchSinaKline(symbol, scale = 1, datalen = 600, silent = silent)
         if (oneMin.isNotEmpty()) return withApproxAvg(oneMin)
-        return withApproxAvg(fetchSinaKline(symbol, scale = 5, datalen = 288))
+        return withApproxAvg(fetchSinaKline(symbol, scale = 5, datalen = 288, silent = silent))
     }
 
     fun getFutureIntraday(symbol: String): List<ChartPoint> {
@@ -693,10 +693,11 @@ object ChartDataService {
 
     // ── Sina A-share intraday KLine ─────────────────────────────────────
 
-    private fun fetchSinaKline(symbol: String, scale: Int, datalen: Int): List<ChartPoint> {
+    private fun fetchSinaKline(symbol: String, scale: Int, datalen: Int,
+                               silent: Boolean = false): List<ChartPoint> {
         val url = "https://quotes.sina.cn/cn/api/json_v2.php/" +
             "CN_MarketDataService.getKLineData?symbol=$symbol&scale=$scale&ma=no&datalen=$datalen"
-        val raw = HttpUtil.get(url) ?: return emptyList()
+        val raw = HttpUtil.get(url, silent = silent) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
             // 取返回序列里的最后一个交易日：盘中即今天，周末/盘前/节假日是上一交易日

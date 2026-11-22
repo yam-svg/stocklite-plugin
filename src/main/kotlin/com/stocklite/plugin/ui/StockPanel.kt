@@ -188,6 +188,9 @@ class StockPanel : JPanel(BorderLayout()),
     private val bookFetching = java.util.concurrent.atomic.AtomicBoolean(false)
     private val bookBaseLoading = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val bookBaseRetryAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** 各股基准的成功拉取时间：盘中每分钟重取一次，避免实时拼接拉出长直线 */
+    private val inlineBookBaseAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val inlineBookBaseRefreshMs = 60_000L
     /** 财报日期缓存：纯6位代码 -> (上次财报日, 下次财报日)，当日缓存，不跨天 */
     private val earningsCache = mutableMapOf<String, Pair<String?, String?>>()
     private var earningsCacheDate = ""
@@ -289,8 +292,15 @@ class StockPanel : JPanel(BorderLayout()),
 
     private fun onShown() {
         syncInlineBookPanels()
+        val now = System.currentTimeMillis()
         inlineBookPanels.keys.toList().forEach { id ->
-            if (inlineBookPanels[id]?.hasBase() != true) loadInlineBookBase(id)
+            val panel = inlineBookPanels[id] ?: return@forEach
+            if (!panel.hasBase()) {
+                loadInlineBookBase(id)
+            } else if (now - (inlineBookBaseAt[id] ?: 0L) >= inlineBookBaseRefreshMs) {
+                // 已有基准但已过期时强刷：切回标签页能看到离开期间的完整曲线
+                loadInlineBookBase(id, force = true)
+            }
         }
         fetchBookSnapshots(force = true)
     }
@@ -1227,6 +1237,7 @@ class StockPanel : JPanel(BorderLayout()),
             if (id !in expandedBookIds || id !in visibleIds) {
                 inlineBookPanels.remove(id)?.let { table.remove(it) }
                 bookBaseRetryAt.remove(id)
+                inlineBookBaseAt.remove(id)
             }
         }
         if (!panelActive || !isShowing) {
@@ -1252,19 +1263,19 @@ class StockPanel : JPanel(BorderLayout()),
         return panel
     }
 
-    private fun loadInlineBookBase(id: String) {
+    private fun loadInlineBookBase(id: String, force: Boolean = false) {
         val panel = inlineBookPanels[id] ?: return
         val symbol = rows.firstOrNull { it.first.id == id }?.first?.symbol
             ?: state.stocks.find { it.id == id }?.symbol ?: return
         if (!isCnSymbol(symbol)) return
-        loadInlineBookBase(id, panel, symbol)
+        loadInlineBookBase(id, panel, symbol, force)
     }
 
-    private fun loadInlineBookBase(id: String, panel: IntradayBookPanel, symbol: String) {
+    private fun loadInlineBookBase(id: String, panel: IntradayBookPanel, symbol: String, force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (inlineBookPanels[id] !== panel) return
         if (bookBaseLoading.contains(id)) return
-        if ((bookBaseRetryAt[id] ?: 0) > now) return
+        if (!force && (bookBaseRetryAt[id] ?: 0) > now) return
         bookBaseLoading.add(id)
         // 冷却兜住"新交易日尚无分钟线"与失败重试：基准最迟 20 秒后再次拉取
         bookBaseRetryAt[id] = now + 20_000
@@ -1275,9 +1286,11 @@ class StockPanel : JPanel(BorderLayout()),
                 bookBaseLoading.remove(id)
                 if (inlineBookPanels[id] !== panel) return@invokeLater
                 if (pts.isEmpty()) {
-                    panel.setBase(null)
+                    // 已有基准时保留上一帧，刷新失败不应清空曲线
+                    if (!panel.hasBase()) panel.setBase(null) else inlineBookBaseAt[id] = System.currentTimeMillis()
                 } else {
                     panel.setBase(pts)
+                    inlineBookBaseAt[id] = System.currentTimeMillis()
                 }
             }
         }
@@ -1296,8 +1309,14 @@ class StockPanel : JPanel(BorderLayout()),
     private fun tickBook() {
         if (inlineBookPanels.isEmpty()) return
         if (!panelActive || !isShowing || quoteRefreshPaused) return
-        if (MarketTimeUtil.isStockMarketOpen()) fetchBookSnapshots()
-        else inlineBookPanels.keys.toList().forEach { id ->
+        if (MarketTimeUtil.isStockMarketOpen()) {
+            fetchBookSnapshots()
+            // 实时拼接只补最后一分钟，基准超过 1 分钟未更新就会拉出长直线
+            val now = System.currentTimeMillis()
+            inlineBookPanels.keys.toList().forEach { id ->
+                if (now - (inlineBookBaseAt[id] ?: 0L) >= inlineBookBaseRefreshMs) loadInlineBookBase(id)
+            }
+        } else inlineBookPanels.keys.toList().forEach { id ->
             if (inlineBookPanels[id]?.hasBase() != true) loadInlineBookBase(id)
         }
     }
@@ -1362,6 +1381,7 @@ class StockPanel : JPanel(BorderLayout()),
             fetchBookSnapshots(force = true)
         }
         inlineBookPanels.values.forEach { it.setPaused(quoteRefreshPaused) }
+        chartPanel.setLivePaused(quoteRefreshPaused)
         updatePauseUi()
     }
 
@@ -1380,6 +1400,7 @@ class StockPanel : JPanel(BorderLayout()),
         inlineBookPanels.clear()
         bookBaseLoading.clear()
         bookBaseRetryAt.clear()
+        inlineBookBaseAt.clear()
         chartPanel.disposeResources()
         aiPanel.dispose()
         state.removeColumnListener(this)

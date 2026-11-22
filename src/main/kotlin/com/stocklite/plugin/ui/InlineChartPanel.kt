@@ -34,6 +34,9 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         const val PERIOD_MIN120    = "MIN120"
 
         private val MINUTE_PERIODS = setOf(PERIOD_MIN30, PERIOD_MIN60, PERIOD_MIN120)
+
+        /** 日内基准重取间隔：均价累计与漏掉的分钟都靠它补齐 */
+        private const val BASE_REFRESH_MS = 60_000L
     }
 
     private var chartBrowser: CefChartBrowser? = null
@@ -54,9 +57,13 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
     // 分时盘中实时刷新：整日仍是 1 分钟 K，只把“正在形成”的那根每 3 秒更新
     private var intradayBase: List<ChartDataService.ChartPoint> = emptyList()
+    private var intradayBaseAt = 0L
+    private var baseRefreshing = false
     private var liveTimer: Timer? = null
     private var liveBusy = false
     private var liveSeq = 0
+    private var livePaused = false
+    private var hiddenAt = 0L
     private var staleReloadAt = 0L
     private var staleReloads = 0
 
@@ -193,6 +200,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         updatePeriodButtonTexts()
         staleReloads = 0
         staleReloadAt = 0L
+        hiddenAt = 0L
         stockChart = ChartDataService.isStockSymbol(displaySymbol)
         updatePeriodControlsVisibility()
 
@@ -306,8 +314,22 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     /** A 股分时：每 3 秒用分笔刷新正在形成的那根分钟线（整日仍是 1 分钟 K） */
     private fun startLiveRefresh(id: Int) {
         stopLiveRefresh()
+        if (livePaused) return
         if (!ChartDataService.stockSupportsLiveIntraday(currentSymbol)) return
         liveTimer = Timer(3_000) { refreshLiveBar(id) }.also { it.start() }
+    }
+
+    /** 列表「暂停刷新」时同步停掉分时实时刷新，恢复后继续 */
+    fun setLivePaused(paused: Boolean) {
+        if (paused == livePaused) return
+        livePaused = paused
+        if (paused) {
+            stopLiveRefresh()
+        } else if (isVisible && currentPeriod == PERIOD_INTRADAY) {
+            startLiveRefresh(loadId)
+            // 暂停期间漏掉的分钟一次补回来（同样用于跨收盘恢复）
+            refreshIntradayBase(loadId, force = true)
+        }
     }
 
     private fun stopLiveRefresh() {
@@ -319,10 +341,25 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
     private fun refreshLiveBar(id: Int) {
         if (!isVisible || currentPeriod != PERIOD_INTRADAY || loadId != id) { stopLiveRefresh(); return }
-        if (liveBusy || intradayBase.isEmpty()) return
+        // 工具窗口隐藏/切到其他标签时 isShowing=false：跳过请求但保留 timer，恢复后自动继续
+        if (!isShowing) {
+            if (hiddenAt == 0L) hiddenAt = System.currentTimeMillis()
+            return
+        }
+        // 从隐藏恢复：先补一次基准并回填漏掉的分钟，再恢复 3 秒分笔
+        if (hiddenAt > 0L) {
+            val gap = System.currentTimeMillis() - hiddenAt
+            hiddenAt = 0L
+            if (gap >= BASE_REFRESH_MS) { refreshIntradayBase(id, force = true); return }
+        }
+        if (liveBusy || intradayBase.isEmpty()) {
+            if (intradayBase.isEmpty() && MarketTimeUtil.isStockMarketOpen()) reloadStaleBase()
+            return
+        }
         if (!MarketTimeUtil.isStockMarketOpen()) return
         // 盘前打开时基准还是上一交易日：开市后重载一次，把今天的分时接上
         if (!intradayBaseIsToday()) { reloadStaleBase(); return }
+        refreshIntradayBase(id)
         val browser = chartBrowser ?: return
         val sym = currentSymbol
         val base = intradayBase
@@ -339,6 +376,39 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         }
     }
 
+    /**
+     * 每分钟重取一次日内基准：既修正均价累计（只靠初始基准会漏掉中间分钟的成交量），
+     * 也把漏掉的分钟按原值补进图表（窗口隐藏、请求失败后恢复）。
+     */
+    private fun refreshIntradayBase(id: Int, force: Boolean = false) {
+        if (baseRefreshing || intradayBase.isEmpty() || !intradayBaseIsToday()) return
+        val now = System.currentTimeMillis()
+        if (!force && now - intradayBaseAt < BASE_REFRESH_MS) return
+        intradayBaseAt = now
+        val sym = currentSymbol
+        val oldLast = intradayBase.last().time
+        baseRefreshing = true
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val pts = runCatching { ChartDataService.getStockIntraday(sym, silent = true) }.getOrNull()
+            SwingUtilities.invokeLater {
+                baseRefreshing = false
+                if (pts.isNullOrEmpty() || loadId != id || currentPeriod != PERIOD_INTRADAY ||
+                    currentSymbol != sym) return@invokeLater
+                val zone = ZoneId.of("Asia/Shanghai")
+                if (Instant.ofEpochSecond(pts.last().time).atZone(zone).toLocalDate() != LocalDate.now(zone))
+                    return@invokeLater
+                if (pts.last().time < oldLast) return@invokeLater
+                intradayBase = pts
+                intradayBaseAt = System.currentTimeMillis()
+                val added = pts.filter { it.time > oldLast }
+                if (added.isNotEmpty()) {
+                    val js = added.joinToString("") { "window.__slLive&&window.__slLive(${livePointJs(it)});" }
+                    chartBrowser?.executeJavaScript(js)
+                }
+            }
+        }
+    }
+
     private fun intradayBaseIsToday(): Boolean {
         val zone = ZoneId.of("Asia/Shanghai")
         return Instant.ofEpochSecond(intradayBase.last().time).atZone(zone).toLocalDate() ==
@@ -347,10 +417,10 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
     /**
      * 新浪 1 分钟数据在开盘头一分钟才出现今天的 bar：30 秒重载一次，
-     * 最多 3 次（节假日交易所休市但周中时避免整天反复重载闪屏）。
+     * 最多 12 次（约 6 分钟）。节假日避免整天反复重载闪屏，同时给首根 bar 迟到留出余量。
      */
     private fun reloadStaleBase() {
-        if (staleReloads >= 3) return
+        if (staleReloads >= 12) return
         val now = System.currentTimeMillis()
         if (now - staleReloadAt < 30_000) return
         staleReloadAt = now
@@ -461,10 +531,10 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                 )
                 if (period == PERIOD_INTRADAY) {
                     intradayBase = points
-                    if (points.isNotEmpty()) {
-                        if (intradayBaseIsToday()) staleReloads = 0
-                        startLiveRefresh(id)
-                    }
+                    intradayBaseAt = if (points.isNotEmpty()) System.currentTimeMillis() else 0L
+                    if (points.isNotEmpty() && intradayBaseIsToday()) staleReloads = 0
+                    // 空数据也启动：refreshLiveBar 会按 30 秒节奏重试，避免一次失败后永久停更
+                    startLiveRefresh(id)
                 }
             }
         }
@@ -1172,9 +1242,9 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
       if(b.vol!=null&&isFinite(b.vol)) ex.vol=b.vol;
       if(b.avg!=null&&isFinite(b.avg)) ex.avg=b.avg;
     }else{
-      var last=raw.length?raw[raw.length-1].time:0;
-      if(t<=last) return;
+      // 允许乱序补录：基准每分钟重取时会把中间漏掉的分钟按原值插回
       raw.push({time:t,price:b.price,open:b.open,high:b.high,low:b.low,vol:b.vol,avg:b.avg,prec:null});
+      raw.sort(function(a,b){return a.time-b.time;});
     }
     barByTime={};priceMap={};volMap={};avgMap={};
     raw.forEach(function(d){
