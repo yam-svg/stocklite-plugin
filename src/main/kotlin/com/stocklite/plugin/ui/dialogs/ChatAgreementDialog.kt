@@ -57,7 +57,12 @@ class ChatAgreementDialog(
         }
         root.add(footer, BorderLayout.SOUTH)
 
-        agreeBox.addActionListener { setErrorText(null) }
+        agreeBox.addActionListener {
+            setErrorText(null)
+            // 首次校验失败后平台会禁用 OK，且只在"校验结果变化"时恢复；
+            // setErrorText(null) 已把结果置空，后续轮询不会再触发恢复，需在此手动启用
+            if (agreeBox.isSelected) setOKActionEnabled(true)
+        }
         return root
     }
 
