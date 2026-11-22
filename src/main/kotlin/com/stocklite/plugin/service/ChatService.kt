@@ -13,7 +13,7 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * 聊天室客户端：匿名身份、快照轮询、历史翻页、发言与远程配置。
+ * 聊天室客户端：本机身份、快照轮询、历史翻页、发言与远程配置。
  *
  * 服务端（Vercel Edge Function）负责开关、封禁、5 秒间隔与内容过滤；
  * 本类只做本地体验优化（倒计时、去重、缓存最近一次配置），所有方法均为阻塞调用，
@@ -107,7 +107,6 @@ object ChatService {
 
     fun addConfigListener(l: () -> Unit) { configListeners.addIfAbsent(l) }
     fun removeConfigListener(l: () -> Unit) { configListeners.remove(l) }
-    fun lastConfig(): ChatConfig? = cachedConfig
 
     /** 未查询过远程配置时视为可用；查询到关闭后即使离线也保持关闭 */
     fun isRemoteEnabled(): Boolean {
@@ -129,7 +128,7 @@ object ChatService {
 
     // ── 本机身份 ──
 
-    /** 本机匿名设备号：与反馈身份隔离，首次使用时生成并立即落盘 */
+    /** 本机聊天设备号：与反馈身份隔离，首次使用时生成并立即落盘 */
     fun deviceId(): String {
         val state = StockliteState.getInstance()
         state.chatDeviceId.takeIf { it.isNotBlank() }?.let { return it }
@@ -353,7 +352,7 @@ object ChatService {
 
     private fun parseMessage(o: JSONObject): ChatMessage = ChatMessage(
         id = o.optString("id"),
-        username = o.optString("username").ifBlank { L10n.chatAnonymous },
+        username = o.optString("username").ifBlank { L10n.chatFallbackName },
         avatarSeed = o.optString("avatar_seed"),
         content = o.optString("content"),
         createdAt = parseTime(o.optString("created_at"))

@@ -144,9 +144,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     /** 是否已完成首次上报：用于区分新安装与老用户升级 */
     var usageStatsFirstPingDone: Boolean = false
 
-    // ── 聊天室（默认关闭，设置中开启；纯文本匿名公共聊天）──
+    // ── 聊天室（默认关闭，设置中开启；纯文本公共聊天）──
     var enableChatPanel: Boolean = false
-    /** 聊天室独立匿名身份：与反馈设备号隔离，封禁互不影响；首次进入聊天室时生成 */
+    /** 聊天室独立身份：与反馈设备号隔离，封禁互不影响；首次进入聊天室时生成 */
     var chatDeviceId: String = ""
     /** 服务端生成、写入后不可修改的显示名与头像种子 */
     var chatUsername: String = ""

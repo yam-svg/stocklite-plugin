@@ -611,7 +611,6 @@ object L10n {
     val lblBookColVol         get() = s("量(手)", "Vol")
     val lblBookPaused         get() = s("暂停刷新", "Paused")
     fun lblBookFreq(sec: Int) = s("${sec}s", "${sec}s")
-    val lblBookCnOnly         get() = s("仅支持 A 股", "A-shares only")
     val settingsBookInterval  get() = s("盘口（秒）:", "Book (sec):")
     val settingsBookIntervalTip get() =
         s("行内分时盘口的刷新间隔（交易时段内生效）", "Refresh interval for inline intraday & book during trading hours")
@@ -801,8 +800,8 @@ object L10n {
     // ── 聊天室 ──
     val tabChat          get() = s("聊天", "Chat")
     val settingsChatPanel get() = s(
-        "显示聊天标签页（匿名纯文本公共聊天，默认关闭；开启前需阅读并同意协议）",
-        "Show Chat tab (anonymous plain-text public chat, off by default; agreement required)")
+        "显示聊天标签页（纯文本公共聊天，默认关闭；开启前需阅读并同意协议）",
+        "Show Chat tab (plain-text public chat, off by default; agreement required)")
     val settingsChatPaused get() = s("聊天室已被暂时关闭", "Chat is temporarily unavailable")
     fun settingsChatPausedReason(reason: String) = if (reason.isBlank()) settingsChatPaused
         else s("聊天室已被暂时关闭：$reason", "Chat is temporarily unavailable: $reason")
@@ -812,7 +811,6 @@ object L10n {
     val chatRefresh      get() = s("刷新", "Refresh")
     val chatRefreshing   get() = s("刷新中…", "Refreshing…")
     val chatMutedPlaceholder get() = s("你已被限制发言", "You are restricted from posting")
-    val chatPaused       get() = s("聊天室已暂停，稍后自动恢复", "Chat is paused; it will resume automatically")
     val chatSendFailed   get() = s("发送失败，请重试", "Failed to send, please retry")
     val chatSending      get() = s("发送中…", "Sending…")
     fun chatRateLimited(sec: Int) = s("发送太频繁，请 ${sec}s 后再试", "Too frequent — wait ${sec}s")
@@ -825,9 +823,8 @@ object L10n {
     fun chatCharCount(cur: Int, max: Int) = "$cur/$max"
     val chatNewMessages  get() = s("有新消息 ↓", "New messages ↓")
     val chatLoadEarlier  get() = s("加载更早的消息", "Load earlier messages")
-    val chatNoEarlier    get() = s("没有更早的消息了", "No earlier messages")
-    val chatAnonymous    get() = s("匿名用户", "Anonymous")
-    val chatAnonymousHint get() = s("匿名 · 仅文本", "Anonymous · text only")
+    val chatFallbackName get() = s("用户", "User")
+    val chatHeaderSubtitle get() = s("公共聊天 · 仅文本", "Public chat · text only")
     val chatEmptyHint    get() = s("规则很简单：友善、纯文本、注意间隔", "Keep it friendly, text-only, and spaced out")
     val chatToday        get() = s("今天", "Today")
     val chatYesterday    get() = s("昨天", "Yesterday")
@@ -844,23 +841,23 @@ object L10n {
     val chatNoticeVersionLabel get() = s("协议版本", "Agreement version")
     val chatNoticeText get() = s(
         """
-        聊天室为匿名公共交流区，仅支持纯文本，请遵守以下约定：
+        聊天室为公共交流区，仅支持纯文本，请遵守以下约定：
         1. 禁止发布任何荐股、代客理财、代操盘、带单、收益承诺等内容；
         2. 禁止拉群、添加微信/QQ/公众号，禁止发布二维码或任何站外联系方式；
         3. 禁止发布广告、诈骗、违法、色情、暴力、侮辱诽谤及他人隐私信息；
         4. 聊天室内容由用户发布，不代表插件作者观点，不构成任何投资建议；
-        5. 违规内容将被删除，相关匿名身份可能被禁言或封禁；
-        6. 为保障秩序，系统会记录匿名设备标识与 IP 哈希用于风控，消息保留 180 天；
+        5. 违规内容将被删除，相关身份可能被禁言或封禁；
+        6. 为保障秩序，系统会记录设备标识与 IP 哈希用于风控，消息保留 180 天；
         7. 两次发言之间至少间隔 5 秒，请勿刷屏。
         """.trimIndent(),
         """
-        This chat is an anonymous public channel for plain text only. By continuing you agree:
+        This chat is a public channel for plain text only. By continuing you agree:
         1. No stock recommendations, paid portfolio management, trade calls, or profit promises;
         2. No group invites, WeChat/QQ/official-account IDs, QR codes, or off-platform contacts;
         3. No ads, fraud, illegal, sexual, violent, defamatory, or private content;
         4. Messages are posted by users and do not represent the developer, nor constitute investment advice;
-        5. Violating messages will be removed and the anonymous identity may be muted or banned;
-        6. An anonymous device ID and hashed IP are recorded for moderation; messages are kept for 180 days;
+        5. Violating messages will be removed and the identity may be muted or banned;
+        6. A device ID and hashed IP are recorded for moderation; messages are kept for 180 days;
         7. There is a minimum 5-second interval between messages — no flooding.
         """.trimIndent())
 }

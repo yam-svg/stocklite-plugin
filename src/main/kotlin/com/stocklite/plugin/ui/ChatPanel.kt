@@ -50,7 +50,7 @@ import javax.swing.text.AttributeSet
 import javax.swing.text.DocumentFilter
 
 /**
- * 聊天室面板：匿名公共纯文本聊天。
+ * 聊天室面板：公共纯文本聊天。
  *
  * 视觉结构：顶部身份栏、浅色消息区（日期分隔 + 分组气泡）、圆角输入卡片。
  * - 对方消息靠左、自己靠右，头像由服务端种子确定性生成；连续同一人 5 分钟内合并头像与昵称。
@@ -122,7 +122,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         font = font.deriveFont(Font.BOLD, font.size + 1f)
         foreground = TEXT_FG
     }
-    private val headerSub = JLabel(L10n.chatAnonymousHint).apply {
+    private val headerSub = JLabel(L10n.chatHeaderSubtitle).apply {
         font = font.deriveFont(font.size - 1f)
         foreground = HINT_FG
     }
@@ -500,7 +500,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
     }
 
     private fun updateTexts() {
-        headerSub.text = L10n.chatAnonymousHint
+        headerSub.text = L10n.chatHeaderSubtitle
         emptyTitle.text = L10n.chatEmpty
         emptySub.text = L10n.chatEmptyHint
         sendBtn.text = L10n.btnSend
