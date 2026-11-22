@@ -8,6 +8,7 @@ import java.net.URLEncoder
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -463,29 +464,129 @@ object MarketDataService {
                 referer = "https://gu.qq.com", label = "A股集合竞价行情") ?: continue
             // 腾讯 A 股字段（0 基）：1=名称 3=现价 4=昨收 30=时间戳yyyyMMddHHmmss 31=涨跌 32=涨跌幅%
             for (m in Regex("""v_(\w+)="([^"]*)"""").findAll(raw)) {
-                val symbol    = m.groupValues[1]
-                val f         = m.groupValues[2].split("~")
-                val price     = f.getOrElse(3) { "" }.toDoubleOrNull() ?: continue
-                val prevClose = f.getOrElse(4) { "" }.toDoubleOrNull() ?: continue
-                if (price <= 0 || prevClose <= 0) continue
-                val ts = f.getOrElse(30) { "" }
+                val symbol = m.groupValues[1]
+                val f      = m.groupValues[2].split("~")
+                val ts     = f.getOrElse(30) { "" }
                 if (ts.length != 14 || !ts.startsWith(today)) continue
                 val hhmmss = ts.substring(8).toIntOrNull() ?: continue
                 if (hhmmss < 91500) continue
-                val change    = f.getOrElse(31) { "" }.toDoubleOrNull() ?: (price - prevClose)
-                val changePct = f.getOrElse(32) { "" }.toDoubleOrNull()
-                    ?: if (prevClose > 0) (price - prevClose) / prevClose * 100 else 0.0
-                val name = f.getOrElse(1) { symbol }.ifEmpty { symbol }
-                // 封单量：腾讯字段 47/48=涨停/跌停价，买一量=f[10]、卖一量=f[20]（手）
-                val limitUp   = f.getOrElse(47) { "" }.toDoubleOrNull()
-                val limitDown = f.getOrElse(48) { "" }.toDoubleOrNull()
-                val seal = when {
-                    limitUp != null && price >= limitUp -> f.getOrElse(10) { "" }.toDoubleOrNull()?.let { if (it <= 0) null else (it + 0.5).toLong() }
-                    limitDown != null && price <= limitDown -> f.getOrElse(20) { "" }.toDoubleOrNull()?.let { if (it <= 0) null else -(it + 0.5).toLong() }
-                    else -> null
-                }
+                val q = parseTencentAStock(symbol, f) ?: continue
                 // 9:25 竞价定格后价格即当日开盘价，按正常行情展示，不再带竞价标记
-                result[symbol] = StockQuote(symbol, name, price, prevClose, change, changePct, isAuction = hhmmss < 92500, sealLots = seal)
+                result[symbol] = q.copy(isAuction = hhmmss < 92500)
+            }
+        }
+        return result
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // A 股快照解析
+    // 新浪字段（0 基）：0 名称 2 昨收 3 现价 8 累计量(股) 9 累计额(元)
+    //   10/11 买一量(股)/价 … 18/19 买五量/价，20/21 卖一量/价 … 28/29 卖五量/价，30 日期 31 时间
+    // 腾讯字段（0 基）：1 名称 3 现价 4 昨收 6 累计量(手) 30 时间戳
+    //   9/10 买一价/量 … 17/18 买五价/量，19/20 卖一价/量 … 27/28 卖五价/量，37 累计额(万元) 47/48 涨跌停价
+    // ══════════════════════════════════════════════════════════════
+
+    private fun parseSinaAStock(symbol: String, fields: List<String>): StockQuote? {
+        if (fields.size < 32) return null
+        val name      = fields[0].trim().takeIf { it.isNotEmpty() } ?: return null
+        val prevClose = fields[2].toDoubleOrNull() ?: return null
+        val priceRaw  = fields[3].toDoubleOrNull() ?: return null
+        if (prevClose <= 0) return null
+        val price     = priceRaw.takeIf { it > 0 } ?: prevClose
+        val change    = if (priceRaw > 0) price - prevClose else 0.0
+        val changePct = change / prevClose * 100
+
+        fun level(volIdx: Int, priceIdx: Int): OrderBookLevel? {
+            val p = fields[priceIdx].toDoubleOrNull() ?: return null
+            val lots = fields[volIdx].toDoubleOrNull()?.let { (it / 100 + 0.5).toLong() } ?: return null
+            return if (p > 0 && lots > 0) OrderBookLevel(p, lots) else null
+        }
+        val bids = (0 until 5).mapNotNull { level(10 + it * 2, 11 + it * 2) }
+        val asks = (0 until 5).mapNotNull { level(20 + it * 2, 21 + it * 2) }
+        val book = if (bids.isEmpty() && asks.isEmpty()) null else OrderBook(bids, asks)
+        val seal = cnSealLots(symbol, priceRaw, prevClose,
+            bids.firstOrNull()?.lots?.toDouble(), asks.firstOrNull()?.lots?.toDouble())
+        val quoteTime = try {
+            ZonedDateTime.of(LocalDate.parse(fields[30]), LocalTime.parse(fields[31]), CN_ZONE)
+                .toInstant().toEpochMilli()
+        } catch (_: Exception) { 0L }
+
+        return StockQuote(symbol, name, price, prevClose, change, changePct,
+            sealLots = seal, book = book,
+            volumeShares = fields[8].toDoubleOrNull()?.toLong(),
+            amountYuan = fields[9].toDoubleOrNull(),
+            quoteTime = quoteTime)
+    }
+
+    private fun parseTencentAStock(symbol: String, fields: List<String>): StockQuote? {
+        val name      = fields.getOrElse(1) { symbol }.ifEmpty { symbol }
+        val price     = fields.getOrElse(3) { "" }.toDoubleOrNull() ?: return null
+        val prevClose = fields.getOrElse(4) { "" }.toDoubleOrNull() ?: return null
+        if (price <= 0 || prevClose <= 0) return null
+        val change    = fields.getOrElse(31) { "" }.toDoubleOrNull() ?: (price - prevClose)
+        val changePct = fields.getOrElse(32) { "" }.toDoubleOrNull() ?: (change / prevClose * 100)
+
+        fun level(priceIdx: Int, volIdx: Int): OrderBookLevel? {
+            val p = fields.getOrNull(priceIdx)?.toDoubleOrNull() ?: return null
+            val lots = fields.getOrNull(volIdx)?.toDoubleOrNull()?.let { (it + 0.5).toLong() } ?: return null
+            return if (p > 0 && lots > 0) OrderBookLevel(p, lots) else null
+        }
+        val bids = (0 until 5).mapNotNull { level(9 + it * 2, 10 + it * 2) }
+        val asks = (0 until 5).mapNotNull { level(19 + it * 2, 20 + it * 2) }
+        val book = if (bids.isEmpty() && asks.isEmpty()) null else OrderBook(bids, asks)
+
+        val ts = fields.getOrElse(30) { "" }
+        val quoteTime = if (ts.length == 14) {
+            try {
+                ZonedDateTime.of(
+                    LocalDate.of(ts.substring(0, 4).toInt(), ts.substring(4, 6).toInt(), ts.substring(6, 8).toInt()),
+                    LocalTime.of(ts.substring(8, 10).toInt(), ts.substring(10, 12).toInt(), ts.substring(12, 14).toInt()),
+                    CN_ZONE
+                ).toInstant().toEpochMilli()
+            } catch (_: Exception) { 0L }
+        } else 0L
+
+        val limitUp   = fields.getOrNull(47)?.toDoubleOrNull()
+        val limitDown = fields.getOrNull(48)?.toDoubleOrNull()
+        val seal = when {
+            limitUp != null && price >= limitUp -> bids.firstOrNull()?.lots
+            limitDown != null && price <= limitDown -> asks.firstOrNull()?.lots?.let { -it }
+            else -> null
+        }
+
+        return StockQuote(symbol, name, price, prevClose, change, changePct,
+            sealLots = seal, book = book,
+            volumeShares = fields.getOrNull(6)?.toDoubleOrNull()?.takeIf { it > 0 }?.let { (it * 100).toLong() },
+            amountYuan = fields.getOrNull(37)?.toDoubleOrNull()?.takeIf { it > 0 }?.let { it * 10_000 },
+            quoteTime = quoteTime)
+    }
+
+    /**
+     * A 股实时快照批量拉取（分时盘口轮询专用）：新浪优先，整段失败回退腾讯。
+     * 返回项含五档盘口、累计成交量/额与行情时间；silent 时不写接口日志。
+     */
+    fun getAStockSnapshots(symbols: List<String>, silent: Boolean = true): Map<String, StockQuote> {
+        val cn = symbols.filter { it.startsWith("sh") || it.startsWith("sz") || it.startsWith("bj") }
+        if (cn.isEmpty()) return emptyMap()
+        val result = mutableMapOf<String, StockQuote>()
+        for (chunk in cn.chunked(60)) {
+            val list = chunk.joinToString(",")
+            val raw = HttpUtil.getGbk("https://hq.sinajs.cn/list=$list",
+                    "https://finance.sina.com.cn", "A股实时快照", silent)
+                ?: HttpUtil.getGbk("http://hq.sinajs.cn/list=$list",
+                    "http://finance.sina.com.cn", "A股实时快照", silent)
+            if (raw != null) {
+                for (m in Regex("""var hq_str_([^=]+)="([^"]+)"""").findAll(raw)) {
+                    val symbol = m.groupValues[1].trim()
+                    parseSinaAStock(symbol, m.groupValues[2].split(","))?.let { result[symbol] = it }
+                }
+            } else {
+                val tRaw = HttpUtil.getGbk("https://qt.gtimg.cn/q=$list",
+                    "https://gu.qq.com", "A股实时快照", silent) ?: continue
+                for (m in Regex("""v_(\w+)="([^"]*)"""").findAll(tRaw)) {
+                    val symbol = m.groupValues[1]
+                    parseTencentAStock(symbol, m.groupValues[2].split("~"))?.let { result[symbol] = it }
+                }
             }
         }
         return result
@@ -512,25 +613,19 @@ object MarketDataService {
             aShares - auction.keys
         } else aShares
 
-        // A-shares via Sina
+        // A-shares via Sina（https 优先，部分网络对 http 拦截后再回退）
         if (aSharesViaSina.isNotEmpty()) {
-            val raw = HttpUtil.getGbk("http://hq.sinajs.cn/list=${aSharesViaSina.joinToString(",")}",
-                "http://finance.sina.com.cn", label = "A股行情") ?: ""
-            val re = Regex("""var hq_str_([^=]+)="([^"]+)"""")
-            for (m in re.findAll(raw)) {
-                val symbol = m.groupValues[1].trim()
-                val fields = m.groupValues[2].split(",")
-                if (fields.size < 4) continue
-                val name      = fields[0].trim().takeIf { it.isNotEmpty() } ?: continue
-                val prevClose = fields[2].toDoubleOrNull() ?: continue
-                val price     = fields[3].toDoubleOrNull() ?: continue
-                val change    = if (price != 0.0) price - prevClose else 0.0
-                val changePct = if (prevClose != 0.0) change / prevClose * 100 else 0.0
-                // 封单量取盘口一档量：买一量=fields[10]、卖一量=fields[20]，新浪单位为股，折手除以 100
-                val bidLots = if (fields.size > 21) fields[10].toDoubleOrNull()?.let { it / 100 } else null
-                val askLots = if (fields.size > 21) fields[20].toDoubleOrNull()?.let { it / 100 } else null
-                val seal = cnSealLots(symbol, price, prevClose, bidLots, askLots)
-                result[symbol] = StockQuote(symbol, name, price.takeIf { it != 0.0 } ?: prevClose, prevClose, change, changePct, sealLots = seal)
+            for (chunk in aSharesViaSina.chunked(60)) {
+                val list = chunk.joinToString(",")
+                val raw = HttpUtil.getGbk("https://hq.sinajs.cn/list=$list",
+                        "https://finance.sina.com.cn", label = "A股行情")
+                    ?: HttpUtil.getGbk("http://hq.sinajs.cn/list=$list",
+                        "http://finance.sina.com.cn", label = "A股行情") ?: continue
+                val re = Regex("""var hq_str_([^=]+)="([^"]+)"""")
+                for (m in re.findAll(raw)) {
+                    val symbol = m.groupValues[1].trim()
+                    parseSinaAStock(symbol, m.groupValues[2].split(","))?.let { result[symbol] = it }
+                }
             }
         }
 

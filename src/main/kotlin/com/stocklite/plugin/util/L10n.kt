@@ -594,6 +594,22 @@ object L10n {
     fun detailSource(source: String) =
         s("数据来源：$source，行情可能延迟", "Source: $source, quotes may be delayed")
     val detailUpdated      get() = s("更新:", "Updated:")
+    // ── 行内分时盘口 ──
+    val btnIntradayBook       get() = s("分时盘口", "Intraday & Book")
+    val tipIntradayBook       get() = s("在股票行内展开分时图与买卖五档", "Expand intraday chart and five-level book in the row")
+    val lblIntradayLoading    get() = s("加载分时数据…", "Loading intraday…")
+    val lblIntradayFailed     get() = s("分时数据加载失败，自动重试中…", "Failed to load intraday data; retrying…")
+    val lblIntradayNewDay     get() = s("新交易日，正在加载分时…", "New session, loading intraday…")
+    val lblBookEmpty          get() = s("暂无盘口", "No order book")
+    val lblBookColLevel       get() = s("档位", "Level")
+    val lblBookColPrice       get() = s("价格", "Price")
+    val lblBookColVol         get() = s("量(手)", "Vol")
+    val lblBookPaused         get() = s("暂停刷新", "Paused")
+    fun lblBookFreq(sec: Int) = s("${sec}s", "${sec}s")
+    val lblBookCnOnly         get() = s("仅支持 A 股", "A-shares only")
+    val settingsBookInterval  get() = s("盘口（秒）:", "Book (sec):")
+    val settingsBookIntervalTip get() =
+        s("行内分时盘口的刷新间隔（交易时段内生效）", "Refresh interval for inline intraday & book during trading hours")
     val btnRetry           get() = s("重试", "Retry")
     val aiPanelTitle      get() = s("AI 分析",           "AI Analysis")
     val aiAnalyzing       get() = s("正在分析，请稍候…",  "Analyzing, please wait…")

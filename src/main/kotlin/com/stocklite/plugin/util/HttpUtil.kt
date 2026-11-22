@@ -133,8 +133,9 @@ object HttpUtil {
     }
 
     /** 读取 GBK 编码响应（新浪 API 专用） */
-    fun getGbk(url: String, referer: String? = null, label: String? = null): String? =
-        get(url, referer, "GBK", label)
+    fun getGbk(url: String, referer: String? = null, label: String? = null,
+               silent: Boolean = false): String? =
+        get(url, referer, "GBK", label, silent)
 
     /**
      * JSON POST 请求，用于调用 AI API 等需要发送 Body 的接口。

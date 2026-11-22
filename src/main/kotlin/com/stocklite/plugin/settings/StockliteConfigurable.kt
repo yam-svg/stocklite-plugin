@@ -95,6 +95,9 @@ class StockliteConfigurable : Configurable {
     private val fundIntervalSpinner   = JSpinner(SpinnerNumberModel(30, 10, 120, 5))
     private val globalIntervalSpinner = JSpinner(SpinnerNumberModel(5, 3, 60, 1))
     private val cryptoIntervalSpinner = JSpinner(SpinnerNumberModel(5, 3, 60, 1))
+    private val bookIntervalSpinner   = JSpinner(SpinnerNumberModel(3, 2, 30, 1)).apply {
+        toolTipText = L10n.settingsBookIntervalTip
+    }
 
     // 功能开关
     private val fundPanelCheckBox       = JBCheckBox(L10n.settingsFundPanel)
@@ -350,6 +353,7 @@ class StockliteConfigurable : Configurable {
         // ── 刷新间隔 ──
         sep(L10n.settingsRefreshIntervals, row); row += 2
         intervalRow(L10n.settingsStockInterval,  stockIntervalSpinner,  row++)
+        intervalRow(L10n.settingsBookInterval,   bookIntervalSpinner,   row++)
         intervalRow(L10n.settingsFundInterval,   fundIntervalSpinner,   row++)
         intervalRow(L10n.settingsGlobalInterval, globalIntervalSpinner, row++)
         intervalRow(L10n.settingsCryptoInterval, cryptoIntervalSpinner, row++)
@@ -668,6 +672,7 @@ class StockliteConfigurable : Configurable {
                stealthRenameCheckBox.isSelected != state.stealthRenameEnabled ||
                stealthNameField.text.trim() != state.stealthDisplayName ||
                (stockIntervalSpinner.value as Int)  != state.refreshIntervalStock ||
+               (bookIntervalSpinner.value as Int)   != state.refreshIntervalBook  ||
                (fundIntervalSpinner.value as Int)   != state.refreshIntervalFund  ||
                (globalIntervalSpinner.value as Int) != state.refreshIntervalGlobal ||
                (cryptoIntervalSpinner.value as Int) != state.refreshIntervalCrypto ||
@@ -733,6 +738,7 @@ class StockliteConfigurable : Configurable {
         state.stealthRenameEnabled = stealthRenameCheckBox.isSelected
         state.stealthDisplayName = stealthNameField.text.trim()
         state.refreshIntervalStock  = stockIntervalSpinner.value  as Int
+        state.refreshIntervalBook   = bookIntervalSpinner.value   as Int
         state.refreshIntervalFund   = fundIntervalSpinner.value   as Int
         state.refreshIntervalGlobal = globalIntervalSpinner.value as Int
         state.refreshIntervalCrypto = cryptoIntervalSpinner.value as Int
@@ -810,6 +816,7 @@ class StockliteConfigurable : Configurable {
         stealthNameField.isEnabled = state.stealthRenameEnabled
         stealthNameField.text = state.stealthDisplayName
         stockIntervalSpinner.value  = state.refreshIntervalStock
+        bookIntervalSpinner.value   = state.refreshIntervalBook
         fundIntervalSpinner.value   = state.refreshIntervalFund
         globalIntervalSpinner.value = state.refreshIntervalGlobal
         cryptoIntervalSpinner.value = state.refreshIntervalCrypto

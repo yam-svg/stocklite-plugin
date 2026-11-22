@@ -180,6 +180,14 @@ class StockPanel : JPanel(BorderLayout()),
     private var currentGroupId = SystemGroups.ALL_STOCK_ID
     private var rows: List<Pair<StockData, StockQuote?>> = emptyList()
     private val quotes = mutableMapOf<String, StockQuote>()
+
+    // ── 行内分时盘口（key=StockData.id）──
+    private val expandedBookIds = linkedSetOf<String>()
+    private val inlineBookPanels = linkedMapOf<String, IntradayBookPanel>()
+    private var bookTimer: Timer? = null
+    private val bookFetching = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val bookBaseLoading = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val bookBaseRetryAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** 财报日期缓存：纯6位代码 -> (上次财报日, 下次财报日)，当日缓存，不跨天 */
     private val earningsCache = mutableMapOf<String, Pair<String?, String?>>()
     private var earningsCacheDate = ""
@@ -206,7 +214,15 @@ class StockPanel : JPanel(BorderLayout()),
         }
     }
 
-    private val table        = JBTable(tableModel)
+    private val table = object : JBTable(tableModel) {
+        // 展开行下部让给分时盘口：单元格仍按正常行高绘制，多出的高度由面板覆盖
+        override fun getCellRect(row: Int, column: Int, includeSpacing: Boolean): Rectangle {
+            val rect = super.getCellRect(row, column, includeSpacing)
+            val extra = inlineExtraForViewRow(row)
+            if (extra > 0) rect.height = (rect.height - extra).coerceAtLeast(1)
+            return rect
+        }
+    }
     private val groupCombo   = JComboBox<String>()
     private var updatingCombo = false
     private val summaryLabel   = JLabel("${L10n.lblTotalValue} --   ${L10n.lblTotalPnl} --").apply {
@@ -247,17 +263,41 @@ class StockPanel : JPanel(BorderLayout()),
         rebuildVisibleCols()
         setupTable()
         buildUI()
+        restoreExpandedBooks()
         refreshGroups()
         scheduleRefresh()
+        startBookPoller()
 
         // 生命周期：面板隐藏时暂停刷新
         addHierarchyListener { e ->
             val showing = isShowing
+            // 先更新可见性再补建面板：syncInlineBookPanels 依赖 panelActive
             if (showing != panelActive) {
                 panelActive = showing
                 if (showing) fetchQuotesAsync()
             }
+            // 首次显示时展开集合仍需在此补建面板
+            if (showing) onShown()
         }
+    }
+
+    /** 首次挂到可显示层级时补建展开面板（标签页内容可能在工具窗口已可见后才创建） */
+    override fun addNotify() {
+        super.addNotify()
+        SwingUtilities.invokeLater { if (isShowing) onShown() }
+    }
+
+    private fun onShown() {
+        syncInlineBookPanels()
+        inlineBookPanels.keys.toList().forEach { id ->
+            if (inlineBookPanels[id]?.hasBase() != true) loadInlineBookBase(id)
+        }
+        fetchBookSnapshots(force = true)
+    }
+
+    private fun restoreExpandedBooks() {
+        expandedBookIds.clear()
+        expandedBookIds.addAll(state.expandedBookIds)
     }
 
     /**
@@ -293,6 +333,7 @@ class StockPanel : JPanel(BorderLayout()),
         batchBtn.text   = L10n.btnBatchImport
         deleteBtn.text  = L10n.btnDeleteSelected(table.selectedRowCount)
         refreshBtn.text = L10n.btnRefresh
+        inlineBookPanels.values.forEach { it.applyLanguage() }
         updatePauseUi()
         updateSummary()
         revalidate(); repaint()
@@ -301,6 +342,7 @@ class StockPanel : JPanel(BorderLayout()),
     override fun onRefreshIntervalChanged() {
         refreshTimer?.stop()
         scheduleRefresh()
+        startBookPoller()
     }
 
     private fun rebuildVisibleCols() {
@@ -317,6 +359,10 @@ class StockPanel : JPanel(BorderLayout()),
             })
         }
         table.rowSorter = sorter
+        sorter.addRowSorterListener {
+            adjustRowHeights()
+            reanchorInlineBookPanels()
+        }
         applyRenderers()
         restoreColumnWidths()
         installColumnWidthListener()
@@ -378,6 +424,12 @@ class StockPanel : JPanel(BorderLayout()),
         table.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 val viewRow = table.rowAtPoint(e.point).takeIf { it >= 0 } ?: return
+                // 展开行的行高包含行内面板：面板区域内的点击不触发行点击（图表/五档自带交互）
+                val modelRowIdx = table.convertRowIndexToModel(viewRow)
+                if (modelRowIdx in rows.indices && expandedBookIds.contains(rows[modelRowIdx].first.id)) {
+                    val content = table.getCellRect(viewRow, 0, false)
+                    if (e.point.y >= content.y + content.height) return
+                }
                 val viewCol = table.columnAtPoint(e.point).takeIf { it >= 0 } ?: return
                 if (SwingUtilities.isRightMouseButton(e)) return
                 val modelRow = table.convertRowIndexToModel(viewRow)
@@ -432,6 +484,11 @@ class StockPanel : JPanel(BorderLayout()),
         com.stocklite.plugin.ui.common.TableRowDragHandler.install(table) { from, to ->
             moveRowTo(from, to)
         }
+
+        // 列宽/窗口尺寸变化时让行内面板铺满表格宽度
+        table.addComponentListener(object : java.awt.event.ComponentAdapter() {
+            override fun componentResized(e: java.awt.event.ComponentEvent) = reanchorInlineBookPanels()
+        })
     }
 
     private fun showContextMenu(e: MouseEvent) {
@@ -448,6 +505,11 @@ class StockPanel : JPanel(BorderLayout()),
         popup.add(JMenuItem(L10n.btnStockDetail).also { it.addActionListener {
             showStockDetail(s)
         }})
+        popup.add(JCheckBoxMenuItem(L10n.btnIntradayBook, expandedBookIds.contains(s.id)).apply {
+            isEnabled = isCnSymbol(s.symbol)
+            toolTipText = L10n.tipIntradayBook
+            addActionListener { toggleInlineBook(s) }
+        })
         popup.addSeparator()
 
         popup.add(JMenuItem(L10n.btnEdit).also { it.addActionListener {
@@ -700,7 +762,10 @@ class StockPanel : JPanel(BorderLayout()),
         bottomBar.add(statusLabel)
 
         val centerWrapper = JPanel(BorderLayout())
-        centerWrapper.add(JBScrollPane(table), BorderLayout.CENTER)
+        val tableScroll = JBScrollPane(table)
+        // 横向滚动/视口尺寸变化时面板钉在可视区右侧，避免五档列被推到视口外
+        tableScroll.viewport.addChangeListener { reanchorInlineBookPanels() }
+        centerWrapper.add(tableScroll, BorderLayout.CENTER)
         centerWrapper.add(chartPanel, BorderLayout.SOUTH)
 
         val mainWrapper = JPanel(BorderLayout())
@@ -898,16 +963,19 @@ class StockPanel : JPanel(BorderLayout()),
         tableModel.fireTableDataChanged()
         applyRenderers()
         adjustRowHeights()
+        syncInlineBookPanels()
         updateSummary()
     }
 
-    /** 有盘前/盘后数据的行显示两行文字，需要更高的行高（集合竞价为同行小字，无需加高） */
+    /** 有盘前/盘后数据的行显示两行文字，需要更高的行高（集合竞价为同行小字，无需加高）；展开行再叠加盘口高度 */
     private fun adjustRowHeights() {
-        rows.forEachIndexed { modelRow, (_, q) ->
+        rows.forEachIndexed { modelRow, (s, q) ->
             val viewRow = try { table.convertRowIndexToView(modelRow) } catch (_: Exception) { modelRow }
             if (viewRow >= 0) {
                 val needsTwoLines = q?.extendedSession != null
-                table.setRowHeight(viewRow, if (needsTwoLines) 34 else 24)
+                val base = if (needsTwoLines) 34 else 24
+                val h = if (expandedBookIds.contains(s.id)) base + IntradayBookPanel.PANEL_HEIGHT else base
+                table.setRowHeight(viewRow, h)
             }
         }
     }
@@ -972,6 +1040,8 @@ class StockPanel : JPanel(BorderLayout()),
                 applyRenderers()
                 adjustRowHeights()
                 restoreSelection(selectedIds)
+                pushQuotesToPanels()
+                reanchorInlineBookPanels()
                 updateSummary()
                 aiPanel.updateContext(buildAiContext())
             }
@@ -1112,6 +1182,176 @@ class StockPanel : JPanel(BorderLayout()),
         }
     }
 
+    // ══════════════════════════════════════════════════════════════
+    // 行内分时盘口
+    // ══════════════════════════════════════════════════════════════
+
+    private fun isCnSymbol(symbol: String) =
+        symbol.startsWith("sh") || symbol.startsWith("sz") || symbol.startsWith("bj")
+
+    /** 展开行在单元格高度之外追加的面板高度（供 getCellRect 缩短单元格绘制区） */
+    private fun inlineExtraForViewRow(viewRow: Int): Int {
+        if (inlineBookPanels.isEmpty()) return 0
+        val modelRow = try { table.convertRowIndexToModel(viewRow) } catch (_: Exception) { return 0 }
+        if (modelRow !in rows.indices) return 0
+        return if (expandedBookIds.contains(rows[modelRow].first.id)) IntradayBookPanel.PANEL_HEIGHT else 0
+    }
+
+    private fun toggleInlineBook(s: StockData) {
+        if (!isCnSymbol(s.symbol)) return
+        val expanding = !expandedBookIds.remove(s.id)
+        if (expanding) expandedBookIds.add(s.id)
+        persistExpandedBooks()
+        adjustRowHeights()
+        syncInlineBookPanels()
+        if (expanding) {
+            loadInlineBookBase(s.id)
+            fetchBookSnapshots(force = true)
+        }
+        reanchorInlineBookPanels()
+    }
+
+    private fun persistExpandedBooks() {
+        state.mutation {
+            state.expandedBookIds.clear()
+            state.expandedBookIds.addAll(expandedBookIds)
+            state.notifyDataChanged()
+        }
+    }
+
+    /** 按展开集合创建/回收面板；仅在面板可见时创建，避免启动时对隐藏标签页发请求 */
+    private fun syncInlineBookPanels() {
+        expandedBookIds.removeIf { id -> state.stocks.none { it.id == id } }
+        val visibleIds = rows.map { it.first.id }.toSet()
+        inlineBookPanels.keys.toList().forEach { id ->
+            if (id !in expandedBookIds || id !in visibleIds) {
+                inlineBookPanels.remove(id)?.let { table.remove(it) }
+                bookBaseRetryAt.remove(id)
+            }
+        }
+        if (!panelActive || !isShowing) {
+            reanchorInlineBookPanels()
+            return
+        }
+        rows.forEach { (s, _) ->
+            if (!expandedBookIds.contains(s.id)) return@forEach
+            val panel = inlineBookPanels.getOrPut(s.id) { createInlineBookPanel(s) }
+            panel.setFrequency(state.refreshIntervalBook)
+            panel.setPaused(quoteRefreshPaused)
+        }
+        reanchorInlineBookPanels()
+    }
+
+    private fun createInlineBookPanel(s: StockData): IntradayBookPanel {
+        val panel = IntradayBookPanel()
+        panel.onBaseStale = { loadInlineBookBase(s.id) }
+        panel.setFrequency(state.refreshIntervalBook)
+        panel.setPaused(quoteRefreshPaused)
+        quotes[s.symbol]?.let { panel.setQuote(it) }
+        table.add(panel)
+        return panel
+    }
+
+    private fun loadInlineBookBase(id: String) {
+        val panel = inlineBookPanels[id] ?: return
+        val symbol = rows.firstOrNull { it.first.id == id }?.first?.symbol
+            ?: state.stocks.find { it.id == id }?.symbol ?: return
+        if (!isCnSymbol(symbol)) return
+        loadInlineBookBase(id, panel, symbol)
+    }
+
+    private fun loadInlineBookBase(id: String, panel: IntradayBookPanel, symbol: String) {
+        val now = System.currentTimeMillis()
+        if (inlineBookPanels[id] !== panel) return
+        if (bookBaseLoading.contains(id)) return
+        if ((bookBaseRetryAt[id] ?: 0) > now) return
+        bookBaseLoading.add(id)
+        // 冷却兜住"新交易日尚无分钟线"与失败重试：基准最迟 20 秒后再次拉取
+        bookBaseRetryAt[id] = now + 20_000
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val pts = try { ChartDataService.getStockIntraday(symbol) }
+                      catch (_: Exception) { emptyList() }
+            SwingUtilities.invokeLater {
+                bookBaseLoading.remove(id)
+                if (inlineBookPanels[id] !== panel) return@invokeLater
+                if (pts.isEmpty()) {
+                    panel.setBase(null)
+                } else {
+                    panel.setBase(pts)
+                }
+            }
+        }
+    }
+
+    private fun startBookPoller() {
+        bookTimer?.stop()
+        val sec = state.refreshIntervalBook.coerceIn(1, 60)
+        bookTimer = Timer(sec * 1000) { tickBook() }.also {
+            it.isRepeats = true
+            it.start()
+        }
+        inlineBookPanels.values.forEach { it.setFrequency(sec) }
+    }
+
+    private fun tickBook() {
+        if (inlineBookPanels.isEmpty()) return
+        if (!panelActive || !isShowing || quoteRefreshPaused) return
+        if (MarketTimeUtil.isStockMarketOpen()) fetchBookSnapshots()
+        else inlineBookPanels.keys.toList().forEach { id ->
+            if (inlineBookPanels[id]?.hasBase() != true) loadInlineBookBase(id)
+        }
+    }
+
+    /** 单飞批量拉取展开行的 A 股快照；失败静默，保留上一帧 */
+    private fun fetchBookSnapshots(force: Boolean = false) {
+        if (inlineBookPanels.isEmpty()) return
+        if (!force && (quoteRefreshPaused || !panelActive)) return
+        if (!bookFetching.compareAndSet(false, true)) return
+        val symbolById = inlineBookPanels.keys.mapNotNull { id ->
+            state.stocks.find { it.id == id }?.symbol?.takeIf { isCnSymbol(it) }?.let { id to it }
+        }.toMap()
+        val symbols = symbolById.values.distinct()
+        if (symbols.isEmpty()) {
+            bookFetching.set(false)
+            return
+        }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val fetched = try { MarketDataService.getAStockSnapshots(symbols, silent = true) }
+                          catch (_: Exception) { emptyMap() }
+            SwingUtilities.invokeLater {
+                bookFetching.set(false)
+                if (!panelActive && !force) return@invokeLater
+                for ((id, sym) in symbolById) {
+                    val q = fetched[sym] ?: continue
+                    inlineBookPanels[id]?.setQuote(q)
+                }
+                reanchorInlineBookPanels()
+            }
+        }
+    }
+
+    private fun pushQuotesToPanels() {
+        if (inlineBookPanels.isEmpty()) return
+        rows.forEach { (s, q) -> if (q != null) inlineBookPanels[s.id]?.setQuote(q) }
+    }
+
+    /** 把面板放到展开行的单元格下方；排序/筛选/列宽/滚动后必须重新定位 */
+    private fun reanchorInlineBookPanels() {
+        if (inlineBookPanels.isEmpty()) return
+        // 表格可能宽于视口（列多时出现横向滚动），面板按可视区铺满，保证五档始终可见
+        val vis = table.visibleRect
+        if (vis.width <= 0) return
+        inlineBookPanels.forEach { (id, panel) ->
+            val modelRow = rows.indexOfFirst { it.first.id == id }
+            if (modelRow < 0) { panel.isVisible = false; return@forEach }
+            val viewRow = try { table.convertRowIndexToView(modelRow) } catch (_: Exception) { -1 }
+            if (viewRow < 0) { panel.isVisible = false; return@forEach }
+            val rect = table.getCellRect(viewRow, 0, false)
+            panel.setBounds(vis.x, rect.y + rect.height, vis.width, IntradayBookPanel.PANEL_HEIGHT)
+            panel.isVisible = true
+        }
+    }
+
     private fun toggleRefreshPaused() {
         quoteRefreshPaused = !quoteRefreshPaused
         if (quoteRefreshPaused) {
@@ -1119,7 +1359,9 @@ class StockPanel : JPanel(BorderLayout()),
         } else {
             refreshTimer?.start()
             fetchQuotesAsync()
+            fetchBookSnapshots(force = true)
         }
+        inlineBookPanels.values.forEach { it.setPaused(quoteRefreshPaused) }
         updatePauseUi()
     }
 
@@ -1133,6 +1375,11 @@ class StockPanel : JPanel(BorderLayout()),
     /** 工具窗口销毁时释放全部跨重建存活的注册与重资源（StocklitePanel.dispose 级联调用） */
     fun dispose() {
         refreshTimer?.stop()
+        bookTimer?.stop()
+        inlineBookPanels.values.forEach { table.remove(it) }
+        inlineBookPanels.clear()
+        bookBaseLoading.clear()
+        bookBaseRetryAt.clear()
         chartPanel.disposeResources()
         aiPanel.dispose()
         state.removeColumnListener(this)

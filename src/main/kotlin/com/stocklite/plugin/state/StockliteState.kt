@@ -72,6 +72,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     // ── 名称列同时显示代码（如 贵州茅台 (sh600519)）──
     var showStockCodeInName: Boolean = false
 
+    // ── 行内「分时盘口」展开的股票 id（跨重启保留）──
+    var expandedBookIds: MutableList<String> = ArrayList()
+
     // ── 界面语言 ──
     var language: String = "ZH"
 
@@ -80,6 +83,8 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     var refreshIntervalFund: Int = 30
     var refreshIntervalGlobal: Int = 5
     var refreshIntervalCrypto: Int = 5
+    /** 行内分时盘口刷新间隔（秒） */
+    var refreshIntervalBook: Int = 3
 
     // ── A股大盘概览快照持久化（跨IDE重启保留最后一次成功获取的数据，收盘/重启后不至于变成"--"）──
     var breadthSnapshotJson: String = ""

@@ -119,6 +119,15 @@ class ColumnWidthEntry {
 /** 盘前/盘后会话标识 */
 enum class ExtendedSession { PRE_MARKET, POST_MARKET }
 
+/** 盘口单档：价格（元）与挂单量（手） */
+data class OrderBookLevel(val price: Double, val lots: Long)
+
+/** 五档盘口：bids/asks 均按一档到五档排列 */
+data class OrderBook(
+    val bids: List<OrderBookLevel> = emptyList(),
+    val asks: List<OrderBookLevel> = emptyList()
+)
+
 data class StockQuote(
     val symbol: String,
     val name: String,
@@ -136,7 +145,15 @@ data class StockQuote(
     /** true 表示价格/涨跌来自 A 股早盘集合竞价撮合（9:15–9:30 窗口内，腾讯源） */
     val isAuction: Boolean = false,
     /** A 股封单手数：涨停时为买一挂单量（正），跌停时为卖一挂单量（负）；未封板为 null */
-    val sealLots: Long? = null
+    val sealLots: Long? = null,
+    /** A 股五档盘口；非 A 股或盘口缺失时为 null */
+    val book: OrderBook? = null,
+    /** A 股当日累计成交量（股） */
+    val volumeShares: Long? = null,
+    /** A 股当日累计成交额（元） */
+    val amountYuan: Double? = null,
+    /** 行情出处时间（毫秒时间戳，交易所侧），0 表示未知 */
+    val quoteTime: Long = 0L
 )
 
 /**
