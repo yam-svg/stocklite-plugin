@@ -419,6 +419,11 @@ object L10n {
     val settingsGroupAlerts get() = s("提醒通知",         "Alerts & Notifications")
     val settingsGroupDisplay get() = s("行情显示",        "Display")
     val settingsGroupAi     get() = s("AI 分析",         "AI Analysis")
+    val settingsGroupPrivacy get() = s("隐私",           "Privacy")
+    val settingsUsageStats  get() = s(
+        "<html>匿名使用统计<br><font color='gray' size='2'>仅上报插件版本、IDE 类型、系统类型与已启用的面板名称，不含股票、持仓或 API Key；每 5 分钟一次在线心跳，可随时关闭</font></html>",
+        "<html>Anonymous usage stats<br><font color='gray' size='2'>Sends only plugin version, IDE type, OS type and enabled panel names — never stocks, holdings or API keys. One heartbeat every 5 minutes; can be turned off anytime</font></html>"
+    )
     val settingsAiBar          get() = s("显示各面板底部 AI 分析栏（关闭后不占用面板空间）",
                                           "Show the AI analysis bar at the bottom of each panel (hidden bar takes no space)")
     val settingsAiDeepAnalysis get() = s("右键菜单显示「AI 深度分析」", "Show \"AI Deep Analysis\" in context menu")

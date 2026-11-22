@@ -137,6 +137,13 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     /** 反馈设备标识：匿名 UUID，用户不登录也能凭它查询自己反馈的回复；首次提交时生成 */
     var feedbackDeviceId: String = ""
 
+    // ── 匿名使用统计（仅版本、系统与面板开关；可在设置中关闭）──
+    var enableUsageStats: Boolean = true
+    /** 统计专用匿名设备号，与反馈/聊天身份隔离；首次上报时生成 */
+    var usageStatsDeviceId: String = ""
+    /** 是否已完成首次上报：用于区分新安装与老用户升级 */
+    var usageStatsFirstPingDone: Boolean = false
+
     // ── 聊天室（默认关闭，设置中开启；纯文本匿名公共聊天）──
     var enableChatPanel: Boolean = false
     /** 聊天室独立匿名身份：与反馈设备号隔离，封禁互不影响；首次进入聊天室时生成 */

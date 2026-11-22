@@ -9,6 +9,7 @@ import com.stocklite.plugin.service.FundNavWatcherService
 import com.stocklite.plugin.service.PortfolioWatcherService
 import com.stocklite.plugin.service.StealthTitleService
 import com.stocklite.plugin.service.StockAlertWatcherService
+import com.stocklite.plugin.service.UsageStatsService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.AlertManager
 import com.stocklite.plugin.util.UpdateChecker
@@ -41,6 +42,9 @@ class StockliteStartupActivity : StartupActivity.DumbAware {
 
         // 新版本气泡提醒：启动即查一次，之后每 4 小时后台复查；每个版本只提醒一次
         UpdateChecker.start()
+
+        // 匿名使用统计：启动后延时上报一次，之后每 5 分钟心跳；关闭时服务内部直接跳过
+        app.getService(UsageStatsService::class.java)
     }
 
     private fun showOnboardingHintOnceForNewUsers() {

@@ -7,6 +7,7 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.ui.table.JBTable
 import com.stocklite.plugin.service.ChatService
 import com.stocklite.plugin.service.FeedbackService
+import com.stocklite.plugin.service.UsageStatsService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.PortfolioStatusWidget
 import com.stocklite.plugin.ui.common.QuoteRenderer
@@ -140,6 +141,7 @@ class StockliteConfigurable : Configurable {
     private val sealHoldingOnlyCheckBox = JBCheckBox(L10n.settingsSealAlertHoldingOnly)
     private val aiBarCheckBox           = JBCheckBox(L10n.settingsAiBar)
     private val aiDeepAnalysisCheckBox  = JBCheckBox(L10n.settingsAiDeepAnalysis)
+    private val usageStatsCheckBox      = JBCheckBox(L10n.settingsUsageStats)
 
     // 支持作者（打赏）：无状态设置项，仅弹赞赏码对话框
     private val donateButton = javax.swing.JButton(L10n.donateButton)
@@ -449,6 +451,10 @@ class StockliteConfigurable : Configurable {
             add(JLabel("<html><font color='gray' size='2'>${L10n.settingsStealthNameHint}</font></html>"))
         }, gbc); row++
         gbc.insets = Insets(2, 8, 2, 8)  // 恢复后续区块的默认缩进
+
+        // 隐私：匿名使用统计（只含版本/系统/面板开关，关闭后彻底停止上报）
+        row = group(L10n.settingsGroupPrivacy, row)
+        row = cbRow(usageStatsCheckBox, row)
 
         // AI 分析入口：底部栏与右键菜单各自独立开关
         row = group(L10n.settingsGroupAi, row)
@@ -779,12 +785,14 @@ class StockliteConfigurable : Configurable {
                String(tavilyKeyField.password)     != state.aiTavilyApiKey           ||
                (webSearchRoundsSpinner.value as Int) != state.aiWebSearchMaxRounds   ||
                aiDeepReasonCheckBox.isSelected  != state.aiEnableDeepReasoning ||
-               (aiMaxTokensSpinner.value as Int) != state.aiMaxTokens
+               (aiMaxTokensSpinner.value as Int) != state.aiMaxTokens ||
+               usageStatsCheckBox.isSelected   != state.enableUsageStats
     }
 
     override fun apply() {
         val state = StockliteState.getInstance()
         val prevUpdateNotify = state.enableUpdateNotify
+        val prevUsageStats = state.enableUsageStats
         val prevStealth = state.stealthMode
         val prevStealthUi = state.stealthUiText
         val prevRenameEnabled = state.stealthRenameEnabled
@@ -850,6 +858,11 @@ class StockliteConfigurable : Configurable {
         state.aiWebSearchMaxRounds  = webSearchRoundsSpinner.value as Int
         state.aiEnableDeepReasoning = aiDeepReasonCheckBox.isSelected
         state.aiMaxTokens           = aiMaxTokensSpinner.value as Int
+        state.enableUsageStats      = usageStatsCheckBox.isSelected
+        // 面板开关或统计开关变化后立即刷新一次；重新开启统计时绕过节流
+        if (state.enableUsageStats) {
+            UsageStatsService.getInstance().requestPing(force = !prevUsageStats)
+        }
         state.notifyColumnSettingsChanged()
         state.notifyLanguageChanged()
         state.notifyRefreshIntervalChanged()
@@ -933,6 +946,7 @@ class StockliteConfigurable : Configurable {
         webSearchRoundsSpinner.value     = state.aiWebSearchMaxRounds
         aiDeepReasonCheckBox.isSelected  = state.aiEnableDeepReasoning
         aiMaxTokensSpinner.value         = state.aiMaxTokens
+        usageStatsCheckBox.isSelected    = state.enableUsageStats
         loadFeedbackHistory()
         if (::tavilyRow.isInitialized) updateTavilyVisibility()
     }
