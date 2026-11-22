@@ -157,5 +157,9 @@ class StocklitePanel : JPanel(BorderLayout()),
     }
 
     // 只改标题不动结构：增删/重建会导致工具窗口尺寸抖动
-    override fun onLanguageChanged() { refreshTabTitles() }
+    override fun onLanguageChanged() {
+        refreshTabTitles()
+        // 各面板先按新语言重写原始文案，最后统一套用隐秘档位（含表格表头）
+        StealthChrome.refresh(this)
+    }
 }
