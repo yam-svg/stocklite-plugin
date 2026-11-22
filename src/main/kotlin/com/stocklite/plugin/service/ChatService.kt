@@ -62,7 +62,7 @@ object ChatService {
     sealed class SendResult {
         data class Ok(val message: ChatMessage) : SendResult()
         data class RateLimited(val retryAfterSec: Int) : SendResult()
-        data class Banned(val reason: String, val untilMs: Long) : SendResult()
+        data class Banned(val reason: String) : SendResult()
         data class Disabled(val reason: String) : SendResult()
         /** 服务端已无本机身份（被清理/换了设备号），需重新建号后重试一次 */
         object NoProfile : SendResult()
@@ -278,15 +278,19 @@ object ChatService {
                 (obj?.optInt("retry_after", intervalSec()) ?: intervalSec()).coerceIn(0, 3600)
             )
             code == 403 -> when (obj?.optString("error")) {
-                "chat_disabled" -> SendResult.Disabled(obj.optString("reason"))
-                else -> {
-                    val untilMs = if (obj?.optString("until").isNullOrBlank()) 0L
-                                  else parseTime(obj.optString("until"))
-                    val banned = Ban(obj?.optString("reason") ?: "", untilMs)
-                    banChecked = true
-                    applyBan(banned)
-                    SendResult.Banned(banned.reason, banned.untilMs)
+                "chat_disabled" -> SendResult.Disabled(obj?.optString("reason") ?: "")
+                // 只有明确的 banned 才落地禁言；网关/WAF 的 403（HTML 或其它错误）按普通失败处理
+                "banned" -> {
+                    val banned = parseBan(obj)
+                    if (banned != null) {
+                        banChecked = true
+                        applyBan(banned)
+                        SendResult.Banned(banned.reason)
+                    } else {
+                        SendResult.Failed(code, body)
+                    }
                 }
+                else -> SendResult.Failed(code, body)
             }
             code == 400 && obj?.optString("error") == "no_profile" -> SendResult.NoProfile
             code == 422 -> SendResult.Rejected(obj?.optString("error") ?: "")
