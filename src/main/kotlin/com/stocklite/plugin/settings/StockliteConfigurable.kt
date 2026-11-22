@@ -5,10 +5,12 @@ import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.table.JBTable
+import com.stocklite.plugin.service.ChatService
 import com.stocklite.plugin.service.FeedbackService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.PortfolioStatusWidget
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.dialogs.ChatAgreementDialog
 import com.stocklite.plugin.ui.dialogs.ImportExportDialog
 import com.stocklite.plugin.util.HttpUtil
 import com.stocklite.plugin.util.L10n
@@ -114,6 +116,15 @@ class StockliteConfigurable : Configurable {
     private val ipoPanelCheckBox        = JBCheckBox(L10n.settingsIpoPanel)
     private val usMarketPanelCheckBox   = JBCheckBox(L10n.settingsUsMarketPanel)
     private val apiLogPanelCheckBox     = JBCheckBox(L10n.settingsApiLogPanel)
+    // 聊天室：默认关闭；开启前弹协议，远程关闭时置灰并显示原因
+    private val chatPanelCheckBox       = JBCheckBox(L10n.settingsChatPanel)
+    private val chatRemoteHint          = JLabel().apply {
+        font = font.deriveFont(font.size - 1f)
+        foreground = Color(0xCC3333)
+        isVisible = false
+    }
+    private var chatCheckReverting = false
+    private val chatConfigListener: () -> Unit = { applyChatRemoteState() }
     private val alertsCheckBox          = JBCheckBox(L10n.settingsPriceAlerts)
     private val fundNavAlertCheckBox    = JBCheckBox(L10n.settingsFundNavAlert)
     private val updateNotifyCheckBox    = JBCheckBox(L10n.settingsUpdateNotify)
@@ -373,20 +384,21 @@ class StockliteConfigurable : Configurable {
         }
 
         row = group(L10n.settingsGroupPanels, row)
-        // 股票标签页固定显示不可关，其余按展示顺序排列
-        listOf(fundPanelCheckBox, futurePanelCheckBox, globalPanelCheckBox, cryptoPanelCheckBox,
-               sectorPanelCheckBox, shortTermPanelCheckBox, ipoPanelCheckBox, usMarketPanelCheckBox,
-               apiLogPanelCheckBox).forEach { cb -> row = cbRow(cb, row) }
-        // 短线题材的子选项：AI 精选（更深一级缩进表明从属关系）
-        gbc.gridy = row; gbc.insets = Insets(2, 44, 2, 8)
-        panel.add(shortTermAiCheckBox, gbc); row++
-        // 全球标签页的子选项：选择显示哪些全球指数（更深一级缩进表明从属关系）
-        gbc.gridy = row; gbc.insets = Insets(2, 44, 2, 8)
+        // 股票标签页固定显示不可关，其余按展示顺序排列；子选项紧跟所属复选项
+        fun subRow(cb: JComponent, row: Int): Int {
+            gbc.gridy = row; gbc.insets = Insets(2, 44, 2, 8)
+            panel.add(cb, gbc)
+            return row + 1
+        }
+        row = cbRow(fundPanelCheckBox, row)
+        row = cbRow(futurePanelCheckBox, row)
+        row = cbRow(globalPanelCheckBox, row)
+        // 全球标签页的子选项：选择显示哪些全球指数
         val globalIndexRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
             add(JLabel(L10n.settingsGlobalIndexPicker))
             add(globalIndexPickerBtn)
         }
-        panel.add(globalIndexRow, gbc); row++
+        row = subRow(globalIndexRow, row)
         globalIndexPickerBtn.addActionListener {
             val dlg = com.stocklite.plugin.ui.dialogs.GlobalIndexPickerDialog(
                 pendingHiddenGlobalIndexes, pendingOptionalGlobalIndexes)
@@ -396,6 +408,19 @@ class StockliteConfigurable : Configurable {
                 updateGlobalIndexPickerText()
             }
         }
+        row = cbRow(cryptoPanelCheckBox, row)
+        row = cbRow(sectorPanelCheckBox, row)
+        row = cbRow(shortTermPanelCheckBox, row)
+        // 短线题材的子选项：AI 精选
+        row = subRow(shortTermAiCheckBox, row)
+        row = cbRow(ipoPanelCheckBox, row)
+        row = cbRow(usMarketPanelCheckBox, row)
+        row = cbRow(apiLogPanelCheckBox, row)
+        // 聊天室（默认关闭）：勾选时先弹协议；远程关闭时置灰并在下方说明原因
+        row = cbRow(chatPanelCheckBox, row)
+        gbc.gridy = row; gbc.insets = Insets(0, 44, 2, 8)
+        panel.add(chatRemoteHint, gbc); row++
+        gbc.insets = Insets(2, 8, 2, 8)
         row = group(L10n.settingsGroupAlerts, row)
         listOf(alertsCheckBox, fundNavAlertCheckBox, sealShrinkCheckBox).forEach { cb -> row = cbRow(cb, row) }
         // 封单提醒的子选项：更深一级缩进表明从属关系
@@ -573,8 +598,52 @@ class StockliteConfigurable : Configurable {
         gbc.gridy = row; gbc.weighty = 1.0; gbc.fill = GridBagConstraints.BOTH
         panel.add(JPanel(), gbc)
 
+        chatPanelCheckBox.addActionListener { onChatCheckToggled() }
+        ChatService.addConfigListener(chatConfigListener)
+        // 打开设置时后台刷新远程开关，失败保持上次已知状态（离线也能看到正确置灰）
+        ChatService.refreshConfigAsync()
+
         reset()
         return JBScrollPane(panel).apply { border = null }
+    }
+
+    /** 勾选聊天室先弹协议；拒绝则回滚勾选。取消勾选无需协议 */
+    private fun onChatCheckToggled() {
+        if (chatCheckReverting || !chatPanelCheckBox.isSelected) return
+        val state = StockliteState.getInstance()
+        if (state.chatNoticeAcceptedVersion == ChatService.noticeVersion()) return
+        val accepted = ChatAgreementDialog(ChatService.noticeVersion(), ChatService.noticeText()).showAndGet()
+        if (accepted) {
+            state.mutation { state.chatNoticeAcceptedVersion = ChatService.noticeVersion() }
+        } else {
+            chatCheckReverting = true
+            try {
+                chatPanelCheckBox.isSelected = !chatPanelCheckBox.isSelected
+            } finally {
+                chatCheckReverting = false
+            }
+        }
+    }
+
+    /** 远程关闭时置灰并附带原因；恢复后重新可用，保留用户原有勾选 */
+    private fun applyChatRemoteState() {
+        val state = StockliteState.getInstance()
+        val available = !state.chatRemoteChecked || state.chatRemoteEnabled
+        chatPanelCheckBox.isEnabled = available
+        if (!available) {
+            val reason = L10n.settingsChatPausedReason(ChatService.disabledReason())
+                .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            chatRemoteHint.text = "<html><div style='width:420px'>$reason</div></html>"
+            chatRemoteHint.isVisible = true
+            chatPanelCheckBox.toolTipText = L10n.settingsChatPausedReason(ChatService.disabledReason())
+        } else {
+            chatRemoteHint.isVisible = false
+            chatPanelCheckBox.toolTipText = null
+        }
+    }
+
+    override fun disposeUIResources() {
+        ChatService.removeConfigListener(chatConfigListener)
     }
 
     /** 打开系统取色器；选完自动勾选"自定义"并即时刷新色块/预览 */
@@ -688,6 +757,7 @@ class StockliteConfigurable : Configurable {
                ipoPanelCheckBox.isSelected     != state.enableIpoPanel   ||
                usMarketPanelCheckBox.isSelected != state.enableUsMarketPanel ||
                apiLogPanelCheckBox.isSelected  != state.enableApiLogPanel   ||
+               chatPanelCheckBox.isSelected    != state.enableChatPanel      ||
                alertsCheckBox.isSelected       != state.enablePriceAlerts ||
                fundNavAlertCheckBox.isSelected != state.enableFundNavAlert ||
                portfolioBarCheckBox.isSelected != state.enablePortfolioStatusBar ||
@@ -754,6 +824,7 @@ class StockliteConfigurable : Configurable {
         state.enableIpoPanel      = ipoPanelCheckBox.isSelected
         state.enableUsMarketPanel = usMarketPanelCheckBox.isSelected
         state.enableApiLogPanel   = apiLogPanelCheckBox.isSelected
+        state.enableChatPanel     = chatPanelCheckBox.isSelected
         state.enablePriceAlerts        = alertsCheckBox.isSelected
         state.enableFundNavAlert       = fundNavAlertCheckBox.isSelected
         state.enablePortfolioStatusBar = portfolioBarCheckBox.isSelected
@@ -833,6 +904,8 @@ class StockliteConfigurable : Configurable {
         ipoPanelCheckBox.isSelected      = state.enableIpoPanel
         usMarketPanelCheckBox.isSelected = state.enableUsMarketPanel
         apiLogPanelCheckBox.isSelected   = state.enableApiLogPanel
+        chatPanelCheckBox.isSelected     = state.enableChatPanel
+        applyChatRemoteState()
         alertsCheckBox.isSelected       = state.enablePriceAlerts
         fundNavAlertCheckBox.isSelected = state.enableFundNavAlert
         portfolioBarCheckBox.isSelected = state.enablePortfolioStatusBar

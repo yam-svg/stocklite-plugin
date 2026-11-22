@@ -137,6 +137,21 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     /** 反馈设备标识：匿名 UUID，用户不登录也能凭它查询自己反馈的回复；首次提交时生成 */
     var feedbackDeviceId: String = ""
 
+    // ── 聊天室（默认关闭，设置中开启；纯文本匿名公共聊天）──
+    var enableChatPanel: Boolean = false
+    /** 聊天室独立匿名身份：与反馈设备号隔离，封禁互不影响；首次进入聊天室时生成 */
+    var chatDeviceId: String = ""
+    /** 服务端生成、写入后不可修改的显示名与头像种子 */
+    var chatUsername: String = ""
+    var chatAvatarSeed: String = ""
+    /** 已同意的协议版本：远程更新 notice_version 后需重新同意才能进入 */
+    var chatNoticeAcceptedVersion: String = ""
+    /** 远程开关最近一次查询结果：未查询过视为可用，查询到关闭后离线也保持关闭 */
+    var chatRemoteChecked: Boolean = false
+    var chatRemoteEnabled: Boolean = true
+    /** 上次成功发言时间（毫秒）：跨重启显示 5 秒倒计时，服务端仍会最终校验 */
+    var chatLastSentAt: Long = 0L
+
     // ── AI 分析 ──
     var deepseekApiKey: String   = ""
     var deepseekModel:  String   = "deepseek-chat"

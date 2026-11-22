@@ -792,4 +792,67 @@ object L10n {
     val onbTAi        get() = s("AI 深度分析", "AI Deep Analysis")
     val onbTToggle    get() = s("功能开关", "Feature Toggles")
     val onbTImport    get() = s("数据导入导出", "Import / Export")
+
+    // ── 聊天室 ──
+    val tabChat          get() = s("聊天", "Chat")
+    val settingsChatPanel get() = s(
+        "显示聊天标签页（匿名纯文本公共聊天，默认关闭；开启前需阅读并同意协议）",
+        "Show Chat tab (anonymous plain-text public chat, off by default; agreement required)")
+    val settingsChatPaused get() = s("聊天室已被暂时关闭", "Chat is temporarily unavailable")
+    fun settingsChatPausedReason(reason: String) = if (reason.isBlank()) settingsChatPaused
+        else s("聊天室已被暂时关闭：$reason", "Chat is temporarily unavailable: $reason")
+    val chatLoading      get() = s("聊天室连接中…", "Connecting to chat…")
+    val chatEmpty        get() = s("还没有人说话，来打个招呼吧", "No messages yet — say hello")
+    val chatLoadFailed   get() = s("连接失败，将自动重试", "Connection failed; retrying automatically")
+    val chatPaused       get() = s("聊天室已暂停，稍后自动恢复", "Chat is paused; it will resume automatically")
+    val chatSendFailed   get() = s("发送失败，请重试", "Failed to send, please retry")
+    val chatSending      get() = s("发送中…", "Sending…")
+    fun chatRateLimited(sec: Int) = s("发送太频繁，请 ${sec}s 后再试", "Too frequent — wait ${sec}s")
+    val chatBanned       get() = s("你已被限制发言", "You are restricted from posting")
+    fun chatBannedReason(reason: String) = if (reason.isBlank()) chatBanned
+        else s("你已被限制发言：$reason", "You are restricted from posting: $reason")
+    val chatPlaceholder  get() = s("说点什么…", "Type a message…")
+    val chatSendHint     get() = s("Enter 发送 · Shift+Enter 换行", "Enter to send · Shift+Enter for new line")
+    fun chatCountdown(sec: Int) = s("请稍候，${sec}s 后可发送", "Wait ${sec}s before sending")
+    fun chatCharCount(cur: Int, max: Int) = "$cur/$max"
+    val chatNewMessages  get() = s("有新消息 ↓", "New messages ↓")
+    val chatLoadEarlier  get() = s("加载更早的消息", "Load earlier messages")
+    val chatNoEarlier    get() = s("没有更早的消息了", "No earlier messages")
+    val chatAnonymous    get() = s("匿名用户", "Anonymous")
+    val chatAnonymousHint get() = s("匿名 · 仅文本", "Anonymous · text only")
+    val chatEmptyHint    get() = s("规则很简单：友善、纯文本、注意间隔", "Keep it friendly, text-only, and spaced out")
+    val chatToday        get() = s("今天", "Today")
+    val chatYesterday    get() = s("昨天", "Yesterday")
+    val chatNoticeTitle  get() = s("聊天室使用协议与风险提示", "Chat Usage Agreement & Risk Notice")
+    val chatAgreeRequired get() = s("请先阅读并勾选同意", "Please read and accept the agreement first")
+    val chatAgreeAndEnable get() = s("同意并开启", "Agree & Enable")
+    val chatAgreeCheckbox get() = s("我已阅读并同意上述协议与风险提示", "I have read and accept the agreement and risk notice")
+    val chatReviewAgreement get() = s("阅读协议并继续", "Read agreement & continue")
+    val chatAgreementRequired get() = s(
+        "进入聊天室前，请先阅读并同意使用协议与风险提示",
+        "Please read and accept the agreement and risk notice before entering the chat")
+    val chatContentBlocked get() = s("内容包含违规信息，已被拦截", "Message blocked: prohibited content")
+    val chatTooLong get() = s("内容过长，请精简后再发", "Message too long, please shorten it")
+    val chatNoticeVersionLabel get() = s("协议版本", "Agreement version")
+    val chatNoticeText get() = s(
+        """
+        聊天室为匿名公共交流区，仅支持纯文本，请遵守以下约定：
+        1. 禁止发布任何荐股、代客理财、代操盘、带单、收益承诺等内容；
+        2. 禁止拉群、添加微信/QQ/公众号，禁止发布二维码或任何站外联系方式；
+        3. 禁止发布广告、诈骗、违法、色情、暴力、侮辱诽谤及他人隐私信息；
+        4. 聊天室内容由用户发布，不代表插件作者观点，不构成任何投资建议；
+        5. 违规内容将被删除，相关匿名身份可能被禁言或封禁；
+        6. 为保障秩序，系统会记录匿名设备标识与 IP 哈希用于风控，消息保留 180 天；
+        7. 两次发言之间至少间隔 5 秒，请勿刷屏。
+        """.trimIndent(),
+        """
+        This chat is an anonymous public channel for plain text only. By continuing you agree:
+        1. No stock recommendations, paid portfolio management, trade calls, or profit promises;
+        2. No group invites, WeChat/QQ/official-account IDs, QR codes, or off-platform contacts;
+        3. No ads, fraud, illegal, sexual, violent, defamatory, or private content;
+        4. Messages are posted by users and do not represent the developer, nor constitute investment advice;
+        5. Violating messages will be removed and the anonymous identity may be muted or banned;
+        6. An anonymous device ID and hashed IP are recorded for moderation; messages are kept for 180 days;
+        7. There is a minimum 5-second interval between messages — no flooding.
+        """.trimIndent())
 }

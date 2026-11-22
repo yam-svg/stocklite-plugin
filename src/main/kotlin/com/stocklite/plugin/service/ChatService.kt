@@ -1,0 +1,339 @@
+package com.stocklite.plugin.service
+
+import com.intellij.openapi.application.ApplicationManager
+import com.stocklite.plugin.state.StockliteState
+import com.stocklite.plugin.util.HttpUtil
+import com.stocklite.plugin.util.L10n
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * 聊天室客户端：匿名身份、快照轮询、历史翻页、发言与远程配置。
+ *
+ * 服务端（Vercel Edge Function）负责开关、封禁、5 秒间隔与内容过滤；
+ * 本类只做本地体验优化（倒计时、去重、缓存最近一次配置），所有方法均为阻塞调用，
+ * 必须在后台线程执行，只有 [applyConfig] 派发监听时才切回 EDT。
+ *
+ * 列表接口是固定 URL 的共享快照，服务端加了 CDN 缓存；客户端 5 秒轮询即可，
+ * 不需要也不应该带游标参数，否则会击穿缓存。向上翻历史走独立接口。
+ */
+object ChatService {
+
+    private const val RELAY_URL = "https://fb.fanshu.xyz/api"
+    /** 内置协议版本：远程不到 notice_version 时使用 */
+    const val LOCAL_NOTICE_VERSION = "1"
+    private const val SEND_INTERVAL_DEFAULT = 5
+
+    data class ChatConfig(
+        val enabled: Boolean = true,
+        val intervalSec: Int = SEND_INTERVAL_DEFAULT,
+        val maxLen: Int = 300,
+        val noticeVersion: String = LOCAL_NOTICE_VERSION,
+        val noticeText: String = "",
+        val disabledReason: String = ""
+    )
+
+    data class ChatProfile(
+        val deviceId: String,
+        val username: String,
+        val avatarSeed: String
+    )
+
+    data class ChatMessage(
+        val id: String,
+        val username: String,
+        val avatarSeed: String,
+        val content: String,
+        val createdAt: Long
+    )
+
+    data class Snapshot(val config: ChatConfig, val messages: List<ChatMessage>)
+
+    sealed class SendResult {
+        data class Ok(val message: ChatMessage) : SendResult()
+        data class RateLimited(val retryAfterSec: Int) : SendResult()
+        data class Banned(val reason: String) : SendResult()
+        data class Disabled(val reason: String) : SendResult()
+        /** 服务端已无本机身份（被清理/换了设备号），需重新建号后重试一次 */
+        object NoProfile : SendResult()
+        data class Rejected(val code: String) : SendResult()
+        data class Failed(val code: Int, val detail: String?) : SendResult()
+    }
+
+    @Volatile private var cachedConfig: ChatConfig? = null
+    private val configListeners = CopyOnWriteArrayList<() -> Unit>()
+
+    // ── 远程开关状态 ──
+
+    fun addConfigListener(l: () -> Unit) { configListeners.addIfAbsent(l) }
+    fun removeConfigListener(l: () -> Unit) { configListeners.remove(l) }
+    fun lastConfig(): ChatConfig? = cachedConfig
+
+    /** 未查询过远程配置时视为可用；查询到关闭后即使离线也保持关闭 */
+    fun isRemoteEnabled(): Boolean {
+        val s = StockliteState.getInstance()
+        return !s.chatRemoteChecked || s.chatRemoteEnabled
+    }
+
+    /** 标签页实际可见条件：本地开启且远程未关闭 */
+    fun isAvailable(): Boolean =
+        StockliteState.getInstance().enableChatPanel && isRemoteEnabled()
+
+    fun intervalSec(): Int = cachedConfig?.intervalSec ?: SEND_INTERVAL_DEFAULT
+    fun maxLen(): Int = cachedConfig?.maxLen ?: 300
+    fun noticeVersion(): String =
+        cachedConfig?.noticeVersion?.takeIf { it.isNotBlank() } ?: LOCAL_NOTICE_VERSION
+    fun noticeText(): String =
+        cachedConfig?.noticeText?.takeIf { it.isNotBlank() } ?: L10n.chatNoticeText
+    fun disabledReason(): String = cachedConfig?.disabledReason ?: ""
+
+    // ── 本机身份 ──
+
+    /** 本机匿名设备号：与反馈身份隔离，首次使用时生成并立即落盘 */
+    fun deviceId(): String {
+        val state = StockliteState.getInstance()
+        state.chatDeviceId.takeIf { it.isNotBlank() }?.let { return it }
+        synchronized(this) {
+            val again = state.chatDeviceId
+            if (again.isNotBlank()) return again
+            val id = UUID.randomUUID().toString()
+            state.mutation { state.chatDeviceId = id }
+            return id
+        }
+    }
+
+    /**
+     * 幂等创建/返回服务端身份。用户名与头像由服务端生成，写入后不可修改；
+     * 本地缓存只是展示加速，服务端消息里仍以 profile 为准。
+     */
+    fun ensureProfile(force: Boolean = false): ChatProfile? {
+        val state = StockliteState.getInstance()
+        val deviceId = deviceId()
+        if (!force && state.chatUsername.isNotBlank() && state.chatAvatarSeed.isNotBlank()) {
+            return ChatProfile(deviceId, state.chatUsername, state.chatAvatarSeed)
+        }
+        val base = baseUrl() ?: return null
+        val (code, body) = HttpUtil.post(
+            "$base/chat/profile", "{}", timeoutMs = 15_000,
+            label = "chat-profile", headers = authHeaders(), silent = true
+        )
+        if (code !in 200..299 || body.isNullOrBlank()) return null
+        return try {
+            val p = JSONObject(body).optJSONObject("profile") ?: return null
+            val username = p.optString("username")
+            val seed = p.optString("avatar_seed")
+            if (username.isBlank() || seed.isBlank()) return null
+            val profile = ChatProfile(p.optString("device_id", deviceId), username, seed)
+            if (state.chatUsername != username || state.chatAvatarSeed != seed) {
+                state.mutation {
+                    state.chatUsername = username
+                    state.chatAvatarSeed = seed
+                }
+            }
+            profile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // ── 读取 ──
+
+    /** 拉取固定快照（最近 50 条 + 当前配置）；服务端 5 秒 CDN 缓存 */
+    fun fetchSnapshot(): Snapshot? {
+        val base = baseUrl() ?: return null
+        val (code, body) = HttpUtil.getWithStatus(
+            "$base/chat/list", label = "chat-list",
+            headers = authHeaders(), silent = true
+        )
+        if (code != 200 || body.isNullOrBlank()) return null
+        return try {
+            val obj = JSONObject(body)
+            val cfg = parseConfig(obj.optJSONObject("config"))
+            applyConfig(cfg)
+            Snapshot(cfg, parseMessages(obj.optJSONArray("messages")))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** 按时间游标向上翻页；失败返回 null，空列表表示没有更早的消息 */
+    fun fetchHistory(beforeCreatedAt: Long): List<ChatMessage>? {
+        if (beforeCreatedAt <= 0L) return emptyList()
+        val base = baseUrl() ?: return null
+        val cursor = URLEncoder.encode(Instant.ofEpochMilli(beforeCreatedAt).toString(), "UTF-8")
+        val (code, body) = HttpUtil.getWithStatus(
+            "$base/chat/history?before=$cursor", label = "chat-history",
+            headers = authHeaders(), silent = true
+        )
+        if (code != 200 || body.isNullOrBlank()) return null
+        return try {
+            parseMessages(JSONObject(body).optJSONArray("messages"))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun fetchConfig(): ChatConfig? {
+        val base = baseUrl() ?: return null
+        val (code, body) = HttpUtil.getWithStatus(
+            "$base/chat/config", label = "chat-config",
+            headers = authHeaders(), silent = true
+        )
+        if (code != 200 || body.isNullOrBlank()) return null
+        return try {
+            val cfg = parseConfig(JSONObject(body).optJSONObject("config"))
+            applyConfig(cfg)
+            cfg
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** 启动/打开设置时后台刷新远程开关，避免阻塞 EDT */
+    fun refreshConfigAsync() {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            runCatching { fetchConfig() }
+        }
+    }
+
+    // ── 发送 ──
+
+    fun send(content: String, clientMsgId: String = UUID.randomUUID().toString()): SendResult {
+        val base = baseUrl() ?: return SendResult.Failed(-1, null)
+        val payload = JSONObject()
+            .put("content", content)
+            .put("client_msg_id", clientMsgId)
+            .toString()
+        val (code, body) = HttpUtil.post(
+            "$base/chat/send", payload, timeoutMs = 15_000,
+            label = "chat-send", headers = authHeaders()
+        )
+        val obj = try {
+            if (body.isNullOrBlank()) null else JSONObject(body)
+        } catch (_: Exception) {
+            null
+        }
+        return when {
+            code in 200..299 -> {
+                val msg = obj?.optJSONObject("message")?.let { parseMessage(it) }
+                if (msg == null) {
+                    SendResult.Failed(code, body)
+                } else {
+                    markSent()
+                    SendResult.Ok(msg)
+                }
+            }
+            code == 429 -> SendResult.RateLimited(
+                (obj?.optInt("retry_after", intervalSec()) ?: intervalSec()).coerceIn(0, 3600)
+            )
+            code == 403 -> when (obj?.optString("error")) {
+                "chat_disabled" -> SendResult.Disabled(obj.optString("reason"))
+                else -> SendResult.Banned(obj?.optString("reason") ?: "")
+            }
+            code == 400 && obj?.optString("error") == "no_profile" -> SendResult.NoProfile
+            code == 422 -> SendResult.Rejected(obj?.optString("error") ?: "")
+            else -> SendResult.Failed(code, body)
+        }
+    }
+
+    /** 本地倒计时剩余秒数；服务端仍会做最终校验，客户端时钟偏移不影响正确性 */
+    fun secondsUntilSend(): Int {
+        val last = StockliteState.getInstance().chatLastSentAt
+        if (last <= 0L) return 0
+        val elapsed = ((System.currentTimeMillis() - last) / 1000L).toInt()
+        return (intervalSec() - elapsed).coerceAtLeast(0)
+    }
+
+    /** 服务端返回 429 时按 retry_after 对齐本地倒计时，避免连点 */
+    fun markRateLimited(retryAfterSec: Int) {
+        val state = StockliteState.getInstance()
+        val remain = retryAfterSec.coerceIn(0, intervalSec())
+        val aligned = System.currentTimeMillis() - (intervalSec() - remain) * 1000L
+        state.mutation { state.chatLastSentAt = aligned }
+    }
+
+    private fun markSent() {
+        val state = StockliteState.getInstance()
+        state.mutation { state.chatLastSentAt = System.currentTimeMillis() }
+    }
+
+    // ── 解析 ──
+
+    private fun baseUrl(): String? {
+        val override = System.getProperty("stocklite.chat.baseUrl")?.trim()?.trimEnd('/')
+        val base = override?.takeIf { it.isNotBlank() } ?: RELAY_URL
+        return base.takeIf { it.isNotBlank() }
+    }
+
+    private fun authHeaders() = mapOf("x-device-id" to deviceId())
+
+    private fun parseConfig(o: JSONObject?): ChatConfig {
+        if (o == null) return ChatConfig()
+        return ChatConfig(
+            enabled = o.optBoolean("enabled", true),
+            intervalSec = o.optInt("interval_sec", SEND_INTERVAL_DEFAULT).coerceIn(5, 3600),
+            maxLen = o.optInt("max_len", 300).coerceIn(1, 500),
+            noticeVersion = o.optString("notice_version").ifBlank { LOCAL_NOTICE_VERSION },
+            noticeText = o.optString("notice_text"),
+            disabledReason = o.optString("disabled_reason")
+        )
+    }
+
+    private fun parseMessages(arr: JSONArray?): List<ChatMessage> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<ChatMessage>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(parseMessage(o))
+        }
+        return out
+    }
+
+    private fun parseMessage(o: JSONObject): ChatMessage = ChatMessage(
+        id = o.optString("id"),
+        username = o.optString("username").ifBlank { L10n.chatAnonymous },
+        avatarSeed = o.optString("avatar_seed"),
+        content = o.optString("content"),
+        createdAt = parseTime(o.optString("created_at"))
+    )
+
+    private fun parseTime(raw: String): Long = try {
+        OffsetDateTime.parse(raw).toInstant().toEpochMilli()
+    } catch (_: Exception) {
+        0L
+    }
+
+    /**
+     * 应用远程配置：开关变化立即持久化并通知标签页/设置页；
+     * 协议版本或说明变化也通知设置页刷新。网络线程调用，监听派发切回 EDT。
+     */
+    private fun applyConfig(cfg: ChatConfig) {
+        val prev = cachedConfig
+        cachedConfig = cfg
+        val state = StockliteState.getInstance()
+        val enabledChanged = !state.chatRemoteChecked || state.chatRemoteEnabled != cfg.enabled
+        if (enabledChanged) {
+            state.mutation {
+                state.chatRemoteChecked = true
+                state.chatRemoteEnabled = cfg.enabled
+            }
+        }
+        val contentChanged = prev == null ||
+            prev.enabled != cfg.enabled ||
+            prev.intervalSec != cfg.intervalSec ||
+            prev.maxLen != cfg.maxLen ||
+            prev.noticeVersion != cfg.noticeVersion ||
+            prev.noticeText != cfg.noticeText ||
+            prev.disabledReason != cfg.disabledReason
+        if (enabledChanged || contentChanged) {
+            ApplicationManager.getApplication().invokeLater {
+                configListeners.forEach { runCatching { it() } }
+            }
+        }
+    }
+}

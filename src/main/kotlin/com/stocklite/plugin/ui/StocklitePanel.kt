@@ -1,6 +1,7 @@
 package com.stocklite.plugin.ui
 
 import com.intellij.ui.components.JBTabbedPane
+import com.stocklite.plugin.service.ChatService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StealthChrome
@@ -25,9 +26,16 @@ class StocklitePanel : JPanel(BorderLayout()),
     val ipoPanel      = IpoPanel()
     val usMarketPanel = UsMarketPanel()
     val apiLogPanel   = ApiLogPanel()
+    val chatPanel     = ChatPanel()
 
     private val tabs = JBTabbedPane()
     private val state = StockliteState.getInstance()
+
+    /** 远程开关变化：增删聊天 tab 并刷新标题（ChatService 已在 EDT 派发） */
+    private val chatConfigListener: () -> Unit = {
+        syncTabsFromToggles()
+        refreshTabTitles()
+    }
 
     /** 除股票外的标签页规格：固定展示顺序 + 各自的开关与标题（股票固定第 0 位不可关闭） */
     private data class TabSpec(val component: JComponent, val enabled: () -> Boolean, val label: () -> String)
@@ -42,6 +50,8 @@ class StocklitePanel : JPanel(BorderLayout()),
         TabSpec(ipoPanel,      { state.enableIpoPanel },      { L10n.tabIpo }),
         TabSpec(usMarketPanel, { state.enableUsMarketPanel }, { L10n.tabUsMarket }),
         TabSpec(apiLogPanel,   { state.enableApiLogPanel },   { L10n.tabApiLog }),
+        // 聊天室：本地开关 + 远程开关同时满足才显示；远程关闭时自动撤下
+        TabSpec(chatPanel,     { ChatService.isAvailable() }, { L10n.tabChat }),
     )
 
     /** 按清单顺序把组件插回规范位置：排在它之后且当前存在的第一个组件之前 */
@@ -78,6 +88,8 @@ class StocklitePanel : JPanel(BorderLayout()),
 
         tabs.addChangeListener {
             state.syncExternalChanges()
+            // 聊天室仅在标签页可见时轮询，切走立即停
+            chatPanel.setActive(tabs.selectedComponent === chatPanel)
             when (tabs.selectedComponent) {
                 stockPanel    -> stockPanel.fetchQuotesAsync()
                 fundPanel     -> fundPanel.fetchQuotesAsync()
@@ -102,6 +114,9 @@ class StocklitePanel : JPanel(BorderLayout()),
         state.addLanguageListener(this)
         state.addFeatureToggleListener(this)
         state.addStealthListener(this)
+        ChatService.addConfigListener(chatConfigListener)
+        // 启动即查询远程开关：关闭状态下已存在的聊天 tab 会被立即撤下
+        ChatService.refreshConfigAsync()
         // 重开工具窗口时持久化的隐秘设置立即生效（构建期文案都是原文）
         refreshTabTitles(); StealthChrome.refresh(this)
     }
@@ -151,9 +166,11 @@ class StocklitePanel : JPanel(BorderLayout()),
         globalPanel.dispose();   sectorPanel.dispose();  cryptoPanel.dispose()
         shortTermPanel.dispose()
         ipoPanel.dispose();      usMarketPanel.dispose(); apiLogPanel.dispose()
+        chatPanel.dispose()
         state.removeLanguageListener(this)
         state.removeFeatureToggleListener(this)
         state.removeStealthListener(this)
+        ChatService.removeConfigListener(chatConfigListener)
     }
 
     // 只改标题不动结构：增删/重建会导致工具窗口尺寸抖动
