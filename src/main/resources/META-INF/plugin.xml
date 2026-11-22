@@ -5,7 +5,7 @@
     <vendor email="1436393509@qq.com" url="https://github.com/yam-svg/stocklite-plugin">超大只番薯</vendor>
 
     <description><![CDATA[
-<p><b>StockLite</b> — stock, crypto, fund &amp; futures quotes with portfolio tracking, charts and AI analysis, right inside your JetBrains IDE. Native &amp; free. 2024.1+.</p>
+<p><b>StockLite</b> — stock, crypto, fund &amp; futures quotes with portfolio tracking, charts, AI analysis, stock details, inline intraday order book and an optional public chat, right inside your JetBrains IDE. Native &amp; free. 2024.1+.</p>
 <p>完整功能介绍见下方中文 · Details in Chinese below</p>
 
 <hr/>
@@ -97,17 +97,6 @@
   <li>隐秘模式下汇总栏等动态文案保持拼音转换</li>
 </ul>
 <p>若新功能出现问题，请及时在 设置 → 反馈建议 中提交相关问题。</p>
-<h3>1.23.0</h3>
-<h4>新增</h4>
-<ul>
-  <li><b>自定义插件名称</b>：设置中可开启独立开关并把插件显示名替换为自定义名称，工具窗口标题、侧边栏与状态栏同步生效；插件 ID、数据与更新不受影响</li>
-</ul>
-<h4>优化</h4>
-<ul>
-  <li><b>三市成交额</b>：A 股大盘成交额纳入北交所，总量按沪 / 深 / 北三市合计；悬浮显示分市成交额，量能环比与上一交易日同期对比同步改为三市口径</li>
-  <li><b>列设置自由勾选</b>：股票与基金表格的全部列（含名称、价格、涨跌幅、净值日期）均可勾选显示或隐藏，至少保留一列；隐藏代码列时仍可在名称列显示代码</li>
-  <li><b>开市状态更准确</b>：全球指数开市状态结合交易所实际行情时间校正，延迟开市、临时延后收盘自动识别；韩国高考日按推迟一小时的特殊交易时段处理</li>
-</ul>
     ]]></change-notes>
 
     <depends>com.intellij.modules.platform</depends>
