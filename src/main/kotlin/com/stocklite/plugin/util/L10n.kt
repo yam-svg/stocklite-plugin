@@ -637,8 +637,8 @@ object L10n {
     val tabIpo get() = s("新股", "New IPOs")
     val settingsSectorPanel get() = s("显示板块标签页（A股行业/概念/地域板块涨跌幅全览，默认关闭）",
                                       "Show Sectors tab (A-share industry/concept/region board overview, off by default)")
-    val settingsShortTermPanel get() = s("显示短线题材标签页（热榜 + AI 聚合当前炒作题材与名称派系，默认开启）",
-                                         "Show Hot Themes tab (hot-list + AI aggregation of current speculative themes, on by default)")
+    val settingsShortTermPanel get() = s("显示短线题材标签页（热榜 + AI 聚合当前炒作题材与名称派系，默认关闭）",
+                                         "Show Hot Themes tab (hot-list + AI aggregation of current speculative themes, off by default)")
     val settingsShortTermAi get() = s("短线题材启用 AI 精选（需配置 DeepSeek Key；关闭后仅用热榜聚合）",
                                       "Enable AI curation for Hot Themes (needs a DeepSeek key; off = hot-list aggregation only)")
     val settingsIpoPanel get() = s("显示新股标签页（新股申购日历与新股/次新股表现，默认关闭）",

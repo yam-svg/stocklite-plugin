@@ -110,7 +110,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     var enableIpoPanel: Boolean = false      // 新股标签页（申购日历+次新股表现），默认关闭
     var enableCryptoPanel: Boolean = false   // 加密货币标签页，默认关闭（依赖网络可直连交易所公开接口）
     var enableSectorPanel: Boolean = false   // A股板块标签页（行业/概念/地域全览），默认关闭
-    var enableShortTermPanel: Boolean = true  // 短线题材标签页（热榜+AI聚合当前炒作题材），默认开启
+    var enableShortTermPanel: Boolean = false // 短线题材标签页（热榜+AI聚合当前炒作题材），默认关闭
     var enableShortTermAi: Boolean = true     // 短线题材启用 AI 精选（需 DeepSeek Key），默认开启
     var enableFundPanel: Boolean = true      // 基金标签页，默认开启（股票/基金/期货/全球为默认四页）
     var enableFuturePanel: Boolean = true    // 期货标签页，默认开启
