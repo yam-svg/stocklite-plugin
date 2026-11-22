@@ -129,7 +129,17 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
     private val statusLabel = JLabel().apply {
         font = font.deriveFont(font.size - 1f)
         foreground = HINT_FG
+        horizontalAlignment = SwingConstants.RIGHT
         isVisible = false
+    }
+    private val refreshBtn = JButton(L10n.chatRefresh).apply {
+        isContentAreaFilled = false
+        isBorderPainted = false
+        isFocusPainted = false
+        foreground = LINK_FG
+        font = font.deriveFont(font.size - 1f)
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        border = JBUI.Borders.empty(JBUI.scale(2), JBUI.scale(6))
     }
 
     // ── 消息列表 ──
@@ -223,6 +233,8 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
 
     // ── 状态 ──
     private val messages = LinkedHashMap<String, ChatService.ChatMessage>()
+    /** 刚发出、快照尚未带回的消息：保护 20 秒，避免被 CDN 滞后快照误删 */
+    private val localSentAt = HashMap<String, Long>()
     private val bubbles = mutableListOf<ChatMessageRow>()
     private var wantedActive = false
     private var running = false
@@ -289,6 +301,11 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                 add(headerSub)
             }, BorderLayout.CENTER)
         }
+        val right = JPanel(BorderLayout(JBUI.scale(4), 0)).apply {
+            isOpaque = false
+            add(statusLabel, BorderLayout.CENTER)
+            add(refreshBtn, BorderLayout.EAST)
+        }
         return JPanel(BorderLayout(JBUI.scale(10), 0)).apply {
             background = PANEL_BG
             border = BorderFactory.createCompoundBorder(
@@ -297,7 +314,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                     JBUI.scale(9), JBUI.scale(14), JBUI.scale(9), JBUI.scale(14))
             )
             add(identity, BorderLayout.WEST)
-            add(statusLabel, BorderLayout.EAST)
+            add(right, BorderLayout.EAST)
         }
     }
 
@@ -394,6 +411,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
             }
         })
         sendBtn.addActionListener { sendMessage() }
+        refreshBtn.addActionListener { refreshNow() }
         newMsgBtn.addActionListener { scrollToBottom() }
         loadEarlierBtn.addActionListener { loadEarlier() }
     }
@@ -486,6 +504,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         emptyTitle.text = L10n.chatEmpty
         emptySub.text = L10n.chatEmptyHint
         sendBtn.text = L10n.btnSend
+        refreshBtn.text = L10n.chatRefresh
         sendHint.text = L10n.chatSendHint
         newMsgBtn.text = L10n.chatNewMessages
         loadEarlierBtn.text = L10n.chatLoadEarlier
@@ -494,13 +513,37 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
     }
 
     private fun updateInputState() {
+        val ban = ChatService.currentBan()
+        val muted = ban != null
+        if (input.isEnabled == muted) input.isEnabled = !muted
+        if (input.isEditable == muted) input.isEditable = !muted
         val remain = ChatService.secondsUntilSend()
-        input.placeholder = if (remain > 0) L10n.chatCountdown(remain) else L10n.chatPlaceholder
+        input.placeholder = when {
+            muted -> L10n.chatMutedPlaceholder
+            remain > 0 -> L10n.chatCountdown(remain)
+            else -> L10n.chatPlaceholder
+        }
         input.repaint()
         val len = input.text.codePointCount(0, input.text.length)
         countLabel.text = L10n.chatCharCount(len, maxLen)
-        sendBtn.isEnabled = running && profileReady && !sending &&
+        sendBtn.isEnabled = running && profileReady && !sending && !muted &&
             remain == 0 && input.text.isNotBlank() && ChatService.isRemoteEnabled()
+    }
+
+    /** 空闲态状态栏：禁言时持续展示原因，否则清空 */
+    private fun updateIdleStatus() {
+        val b = ChatService.currentBan()
+        setStatus(b?.let { L10n.chatBannedReason(it.reason) }, b != null)
+    }
+
+    private fun refreshNow() {
+        if (!running) {
+            applyActive()
+            return
+        }
+        setStatus(L10n.chatRefreshing)
+        ensureProfileAsync(force = true)
+        pollNow(fresh = true)
     }
 
     private fun setStatus(text: String?, error: Boolean = false) {
@@ -512,28 +555,28 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
 
     // ── 网络 ──
 
-    private fun ensureProfileAsync() {
+    private fun ensureProfileAsync(force: Boolean = false) {
         if (profileLoading) return
         profileLoading = true
         ApplicationManager.getApplication().executeOnPooledThread {
-            val profile = runCatching { ChatService.ensureProfile() }.getOrNull()
+            val profile = runCatching { ChatService.ensureProfile(force) }.getOrNull()
             ApplicationManager.getApplication().invokeLater {
                 profileLoading = false
                 profileReady = profile != null
                 updateProfileUi()
                 // 身份到达后重绘一次：此前渲染的本人历史消息需要改到右侧
                 if (profileReady && messages.isNotEmpty()) renderMessages()
-                if (!profileReady) setStatus(L10n.chatLoadFailed, true) else if (!running) setStatus(null)
+                if (!profileReady) setStatus(L10n.chatLoadFailed, true) else updateIdleStatus()
                 updateInputState()
             }
         }
     }
 
-    private fun pollNow() {
+    private fun pollNow(fresh: Boolean = false) {
         if (polling || !running) return
         polling = true
         ApplicationManager.getApplication().executeOnPooledThread {
-            val snap = runCatching { ChatService.fetchSnapshot() }.getOrNull()
+            val snap = runCatching { ChatService.fetchSnapshot(fresh) }.getOrNull()
             ApplicationManager.getApplication().invokeLater {
                 polling = false
                 if (!running) return@invokeLater
@@ -546,33 +589,56 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                     showBlocked(L10n.settingsChatPausedReason(snap.config.disabledReason), null, null)
                     return@invokeLater
                 }
-                setStatus(null)
                 if (maxLen != snap.config.maxLen) maxLen = snap.config.maxLen
                 mergeMessages(snap.messages)
                 updateProfileUi()
+                updateIdleStatus()
                 updateInputState()
             }
         }
     }
 
     private fun mergeMessages(incoming: List<ChatService.ChatMessage>) {
+        val incomingIds = HashSet<String>(incoming.size)
+        for (m in incoming) if (m.id.isNotBlank()) incomingIds.add(m.id)
+        val oldest = incoming.minOfOrNull { it.createdAt } ?: Long.MAX_VALUE
+        val now = System.currentTimeMillis()
+        // 快照只包含可见消息：窗口内被后台隐藏/删除的必须同步移除；
+        // 当快照不足 50 条时它就是全量可见集合，此前的历史若不在其中同样已不可见
+        val authoritative = incoming.size < SNAPSHOT_LIMIT
+        var removed = 0
+        val it = messages.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (e.key in incomingIds) continue
+            // 自己刚发的消息可能还没进 CDN 快照，宽限期内不删
+            val sentAt = localSentAt[e.key]
+            if (sentAt != null && now - sentAt < 20_000) continue
+            if (authoritative || incoming.isEmpty() || e.value.createdAt >= oldest) {
+                it.remove()
+                removed++
+            }
+        }
+        localSentAt.entries.removeIf { now - it.value >= 20_000 }
         var added = 0
         for (m in incoming) {
             if (m.id.isBlank()) continue
-            if (!messages.containsKey(m.id)) {
-                messages[m.id] = m
-                added++
-            }
+            if (messages.put(m.id, m) == null) added++
+            localSentAt.remove(m.id)
         }
         if (incoming.size < SNAPSHOT_LIMIT) historyExhausted = true
         if (added > 0 && bubbles.isNotEmpty() && !isAtBottom()) pendingNew = true
-        if (added > 0 || bubbles.isEmpty()) renderMessages()
+        if (added > 0 || removed > 0 || bubbles.isEmpty()) renderMessages()
         updateHistoryButton()
     }
 
     private fun sendMessage() {
         val text = input.text.trim()
         if (text.isEmpty() || sending || !profileReady) return
+        if (ChatService.currentBan() != null) {
+            updateInputState()
+            return
+        }
         if (ChatService.secondsUntilSend() > 0) return
 
         sending = true
@@ -610,8 +676,9 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                 if (input.text.trim() == sentText) input.text = ""
                 retryMsgId = null
                 retryMsgText = null
-                setStatus(null)
+                updateIdleStatus()
                 messages[r.message.id] = r.message
+                localSentAt[r.message.id] = System.currentTimeMillis()
                 pendingNew = false
                 renderMessages()
                 scrollToBottom()
@@ -702,7 +769,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                 if (day.isNotEmpty() && day != lastDay) {
                     lastDay = day
                     prev = null
-                    listPanel.add(DayLabel(day).apply { alignmentX = Component.CENTER_ALIGNMENT })
+                    listPanel.add(DayRow(day))
                 }
                 val mine = myName.isNotBlank() && m.username == myName
                 val grouped = prev != null &&
@@ -841,19 +908,17 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
 
         init {
             isOpaque = false
-            border = BorderFactory.createEmptyBorder(
-                JBUI.scale(3), JBUI.scale(14), JBUI.scale(3), JBUI.scale(14))
+            // 与顶部身份栏相同的左右边距，保证头像与标题栏对齐
+            border = JBUI.Borders.empty(JBUI.scale(4), JBUI.scale(14))
             alignmentX = Component.LEFT_ALIGNMENT
 
-            val avatar: JPanel = if (showAvatar) {
-                JPanel(BorderLayout()).apply {
-                    isOpaque = false
-                    preferredSize = JBUI.size(28, 28)
-                    add(JLabel(ChatAvatar.icon(avatarSeed, JBUI.scale(28))), BorderLayout.NORTH)
-                }
-            } else JPanel().apply {
+            // 头像始终顶对齐；合并分组时保留同宽占位，气泡缩进不跳动
+            val avatar = JPanel(BorderLayout()).apply {
                 isOpaque = false
-                preferredSize = JBUI.size(28, 28)
+                preferredSize = JBUI.size(32, 32)
+                if (showAvatar) {
+                    add(JLabel(ChatAvatar.icon(avatarSeed, JBUI.scale(32))), BorderLayout.NORTH)
+                }
             }
 
             val content = JPanel().apply {
@@ -861,15 +926,17 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                 isOpaque = false
                 alignmentX = if (mine) Component.RIGHT_ALIGNMENT else Component.LEFT_ALIGNMENT
                 if (showMeta) {
-                    val meta = JLabel("${message.username} · ${formatTime(message.createdAt)}").apply {
+                    // 微信式：昵称/时间紧贴气泡一侧，自己的消息只显示时间
+                    val label = if (mine) formatTime(message.createdAt)
+                                else "${message.username} · ${formatTime(message.createdAt)}"
+                    add(JLabel(label).apply {
                         font = font.deriveFont(font.size - 2f)
                         foreground = HINT_FG
-                        horizontalAlignment = if (mine) SwingConstants.RIGHT else SwingConstants.LEFT
                         alignmentX = if (mine) Component.RIGHT_ALIGNMENT else Component.LEFT_ALIGNMENT
-                    }
-                    add(meta)
-                    add(Box.createVerticalStrut(JBUI.scale(3)))
+                    })
+                    add(Box.createVerticalStrut(JBUI.scale(4)))
                 }
+                bubble.alignmentX = if (mine) Component.RIGHT_ALIGNMENT else Component.LEFT_ALIGNMENT
                 add(bubble)
             }
 
@@ -883,16 +950,18 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
             }
             bubble.add(textLabel, BorderLayout.CENTER)
 
-            val side = JPanel(FlowLayout(if (mine) FlowLayout.RIGHT else FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
+            // 整行只占内容宽度并贴左/贴右，气泡随文本自然收缩
+            val side = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
                 isOpaque = false
-                if (mine) { add(content); add(avatar) } else { add(avatar); add(content) }
+                if (mine) { add(content, BorderLayout.CENTER); add(avatar, BorderLayout.EAST) }
+                else { add(avatar, BorderLayout.WEST); add(content, BorderLayout.CENTER) }
             }
             add(side, if (mine) BorderLayout.EAST else BorderLayout.WEST)
 
             applyText()
         }
 
-        /** 让整行铺满列表宽度，气泡内部再按左右对齐；否则 BoxLayout 会把整行缩到内容宽度 */
+        /** 整行铺满列表宽度供左右对齐，但高度锁死为首选高度，避免 BoxLayout 纵向拉伸 */
         override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
 
         fun setMaxWidth(px: Int) {
@@ -903,16 +972,58 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
             repaint()
         }
 
+        /**
+         * 按文本实际宽度决定是否换行：短消息自然包裹（不拉满整行），
+         * 超过上限才固定宽度换行，与微信气泡一致。
+         * 中文不能依赖 HTML 的 width 断行（Swing 会按整段不可断词撑开），
+         * 这里用 FontMetrics 逐字测量后插入 <br>。
+         */
         private fun applyText() {
-            val textWidth = (maxWidth - JBUI.scale(28)).coerceAtLeast(JBUI.scale(120))
-            val html = escapeHtml(message.content).replace("\n", "<br>")
-            textLabel.text = "<html><div style='width:${textWidth}px'>$html</div></html>"
+            val fm = textLabel.getFontMetrics(textLabel.font)
+            val textMax = (maxWidth - JBUI.scale(32 + 8) - JBUI.scale(22))
+                .coerceAtLeast(JBUI.scale(96))
+            textLabel.text = "<html>${wrapHtml(message.content, fm, textMax)}</html>"
+        }
+
+        private fun wrapHtml(text: String, fm: java.awt.FontMetrics, maxPx: Int): String {
+            val sb = StringBuilder(text.length + 16)
+            val paragraphs = text.split('\n')
+            paragraphs.forEachIndexed { pi, para ->
+                if (pi > 0) sb.append("<br>")
+                if (para.isEmpty()) return@forEachIndexed
+                var start = 0
+                while (start < para.length) {
+                    var end = start
+                    var lastSpace = -1
+                    var width = 0
+                    while (end < para.length) {
+                        val cp = para.codePointAt(end)
+                        val next = end + Character.charCount(cp)
+                        val w = fm.stringWidth(para.substring(end, next))
+                        if (width + w > maxPx && end > start) break
+                        width += w
+                        if (cp == ' '.code) lastSpace = end
+                        end = next
+                        if (width > maxPx) break
+                    }
+                    // 英文尽量在空格处断行，避免把单词拦腰截断
+                    var cut = end
+                    if (cut < para.length && lastSpace > start && end - lastSpace <= 12) cut = lastSpace + 1
+                    sb.append(escapeHtml(para.substring(start, cut)))
+                    start = cut
+                    if (start < para.length) sb.append("<br>")
+                }
+            }
+            return sb.toString()
         }
     }
 
     /** 圆角气泡背景：只画底色/描边，不拦截子组件绘制 */
     private class BubblePanel(private val mine: Boolean) : JPanel(BorderLayout()) {
         init { isOpaque = false }
+
+        /** 气泡高度贴合内容，避免被 BoxLayout 纵向拉伸 */
+        override fun getMaximumSize(): Dimension = preferredSize
 
         override fun paintComponent(g: Graphics) {
             val g2 = g.create() as Graphics2D
@@ -957,6 +1068,22 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         }
     }
 
+    /**
+     * 日期整行：自身左对齐铺满宽度，内部把胶囊居中。
+     * 不能直接给胶囊设 CENTER_ALIGNMENT——BoxLayout 会把日期和消息行的对齐线取平均，
+     * 导致所有消息整体右移、日期反而贴到最左侧。
+     */
+    private class DayRow(text: String) : JPanel(FlowLayout(FlowLayout.CENTER, 0, 0)) {
+        init {
+            isOpaque = false
+            alignmentX = Component.LEFT_ALIGNMENT
+            border = JBUI.Borders.empty(JBUI.scale(5), 0)
+            add(DayLabel(text))
+        }
+
+        override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
+    }
+
     /** 日期分隔：居中的浅色小胶囊 */
     private class DayLabel(text: String) : RoundedPanel(JBUI.scale(8), DAY_BG, null) {
         init {
@@ -967,6 +1094,9 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                 foreground = HINT_FG
             })
         }
+
+        /** 锁死宽高，否则 BoxLayout 会把胶囊拉伸成一大块空白区 */
+        override fun getMaximumSize(): Dimension = preferredSize
     }
 
     /** 主按钮：自绘圆角强调色，悬停提亮，禁用降饱和 */

@@ -25,6 +25,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 object ChatService {
 
     private const val RELAY_URL = "https://fb.fanshu.xyz/api"
+    // 聊天接口挂在同一个 relay 的 /rest/v1/chat/ 下，与反馈接口风格一致
+    private const val CHAT_PATH = "/rest/v1/chat"
     /** 内置协议版本：远程不到 notice_version 时使用 */
     const val LOCAL_NOTICE_VERSION = "1"
     private const val SEND_INTERVAL_DEFAULT = 5
@@ -54,10 +56,13 @@ object ChatService {
 
     data class Snapshot(val config: ChatConfig, val messages: List<ChatMessage>)
 
+    /** 服务端禁言状态；untilMs = 0 表示永久，否则为解除时间 */
+    data class Ban(val reason: String, val untilMs: Long)
+
     sealed class SendResult {
         data class Ok(val message: ChatMessage) : SendResult()
         data class RateLimited(val retryAfterSec: Int) : SendResult()
-        data class Banned(val reason: String) : SendResult()
+        data class Banned(val reason: String, val untilMs: Long) : SendResult()
         data class Disabled(val reason: String) : SendResult()
         /** 服务端已无本机身份（被清理/换了设备号），需重新建号后重试一次 */
         object NoProfile : SendResult()
@@ -67,6 +72,36 @@ object ChatService {
 
     @Volatile private var cachedConfig: ChatConfig? = null
     private val configListeners = CopyOnWriteArrayList<() -> Unit>()
+
+    // ── 禁言状态 ──
+
+    @Volatile private var ban: Ban? = null
+    /** 本会话是否已向服务端确认过禁言状态；未确认时打开面板会强制查一次 */
+    @Volatile private var banChecked = false
+
+    /** 当前生效的禁言；到期自动失效，永久禁言的 untilMs = 0 */
+    fun currentBan(): Ban? {
+        val b = ban ?: return null
+        if (b.untilMs != 0L && b.untilMs <= System.currentTimeMillis()) {
+            ban = null
+            return null
+        }
+        return b
+    }
+
+    private fun applyBan(next: Ban?) {
+        val cur = currentBan()
+        if (cur?.reason == next?.reason && cur?.untilMs == next?.untilMs) return
+        ban = next
+    }
+
+    private fun parseBan(o: JSONObject?): Ban? {
+        if (o == null) return null
+        val untilRaw = o.optString("until").trim()
+        val untilMs = if (untilRaw.isBlank()) 0L else parseTime(untilRaw).takeIf { it > 0L } ?: 0L
+        val b = Ban(o.optString("reason"), untilMs)
+        return if (b.untilMs == 0L || b.untilMs > System.currentTimeMillis()) b else null
+    }
 
     // ── 远程开关状态 ──
 
@@ -114,20 +149,25 @@ object ChatService {
     fun ensureProfile(force: Boolean = false): ChatProfile? {
         val state = StockliteState.getInstance()
         val deviceId = deviceId()
-        if (!force && state.chatUsername.isNotBlank() && state.chatAvatarSeed.isNotBlank()) {
+        val cached = state.chatUsername.isNotBlank() && state.chatAvatarSeed.isNotBlank()
+        // 本会话还没查过禁言状态时也走一次网络，避免重启后对已封禁账号放开输入框
+        if (!force && cached && banChecked) {
             return ChatProfile(deviceId, state.chatUsername, state.chatAvatarSeed)
         }
         val base = baseUrl() ?: return null
         val (code, body) = HttpUtil.post(
-            "$base/chat/profile", "{}", timeoutMs = 15_000,
+            "$base$CHAT_PATH/profile", "{}", timeoutMs = 15_000,
             label = "chat-profile", headers = authHeaders(), silent = true
         )
         if (code !in 200..299 || body.isNullOrBlank()) return null
         return try {
-            val p = JSONObject(body).optJSONObject("profile") ?: return null
+            val obj = JSONObject(body)
+            val p = obj.optJSONObject("profile") ?: return null
             val username = p.optString("username")
             val seed = p.optString("avatar_seed")
             if (username.isBlank() || seed.isBlank()) return null
+            applyBan(parseBan(obj.optJSONObject("ban")))
+            banChecked = true
             val profile = ChatProfile(p.optString("device_id", deviceId), username, seed)
             if (state.chatUsername != username || state.chatAvatarSeed != seed) {
                 state.mutation {
@@ -143,11 +183,16 @@ object ChatService {
 
     // ── 读取 ──
 
-    /** 拉取固定快照（最近 50 条 + 当前配置）；服务端 5 秒 CDN 缓存 */
-    fun fetchSnapshot(): Snapshot? {
+    /**
+     * 拉取固定快照（最近 50 条 + 当前配置）；服务端 5 秒 CDN 缓存。
+     * [fresh] 用于手动刷新：带时间戳参数绕过 CDN，立即读到后台刚隐藏/新增的消息。
+     */
+    fun fetchSnapshot(fresh: Boolean = false): Snapshot? {
         val base = baseUrl() ?: return null
+        val url = if (fresh) "$base$CHAT_PATH/list?t=${System.currentTimeMillis()}"
+                  else "$base$CHAT_PATH/list"
         val (code, body) = HttpUtil.getWithStatus(
-            "$base/chat/list", label = "chat-list",
+            url, label = "chat-list",
             headers = authHeaders(), silent = true
         )
         if (code != 200 || body.isNullOrBlank()) return null
@@ -167,7 +212,7 @@ object ChatService {
         val base = baseUrl() ?: return null
         val cursor = URLEncoder.encode(Instant.ofEpochMilli(beforeCreatedAt).toString(), "UTF-8")
         val (code, body) = HttpUtil.getWithStatus(
-            "$base/chat/history?before=$cursor", label = "chat-history",
+            "$base$CHAT_PATH/history?before=$cursor", label = "chat-history",
             headers = authHeaders(), silent = true
         )
         if (code != 200 || body.isNullOrBlank()) return null
@@ -181,7 +226,7 @@ object ChatService {
     fun fetchConfig(): ChatConfig? {
         val base = baseUrl() ?: return null
         val (code, body) = HttpUtil.getWithStatus(
-            "$base/chat/config", label = "chat-config",
+            "$base$CHAT_PATH/config", label = "chat-config",
             headers = authHeaders(), silent = true
         )
         if (code != 200 || body.isNullOrBlank()) return null
@@ -210,7 +255,7 @@ object ChatService {
             .put("client_msg_id", clientMsgId)
             .toString()
         val (code, body) = HttpUtil.post(
-            "$base/chat/send", payload, timeoutMs = 15_000,
+            "$base$CHAT_PATH/send", payload, timeoutMs = 15_000,
             label = "chat-send", headers = authHeaders()
         )
         val obj = try {
@@ -220,6 +265,7 @@ object ChatService {
         }
         return when {
             code in 200..299 -> {
+                applyBan(null)
                 val msg = obj?.optJSONObject("message")?.let { parseMessage(it) }
                 if (msg == null) {
                     SendResult.Failed(code, body)
@@ -233,7 +279,14 @@ object ChatService {
             )
             code == 403 -> when (obj?.optString("error")) {
                 "chat_disabled" -> SendResult.Disabled(obj.optString("reason"))
-                else -> SendResult.Banned(obj?.optString("reason") ?: "")
+                else -> {
+                    val untilMs = if (obj?.optString("until").isNullOrBlank()) 0L
+                                  else parseTime(obj.optString("until"))
+                    val banned = Ban(obj?.optString("reason") ?: "", untilMs)
+                    banChecked = true
+                    applyBan(banned)
+                    SendResult.Banned(banned.reason, banned.untilMs)
+                }
             }
             code == 400 && obj?.optString("error") == "no_profile" -> SendResult.NoProfile
             code == 422 -> SendResult.Rejected(obj?.optString("error") ?: "")
