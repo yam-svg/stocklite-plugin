@@ -56,6 +56,10 @@ tasks {
     buildSearchableOptions {
         enabled = false
     }
+    // 固定签名器版本：联网解析 GitHub latest 时，部分代理环境取不到 Location 头会抛 NPE
+    downloadZipSigner {
+        version.set("0.1.45")
+    }
     // 签名只在明确开启 SIGN_PLUGIN 时才启用（环境变量或 local.properties）。
     // 日常 buildPlugin 不签名，避免触发 downloadZipSigner 下载失败。
     // 发布前在 local.properties 配好 SIGN_PLUGIN=true 与 PUBLISH_TOKEN，直接 gradlew publishPlugin
