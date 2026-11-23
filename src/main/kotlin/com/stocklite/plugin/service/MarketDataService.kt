@@ -453,7 +453,8 @@ object MarketDataService {
      * 只收录行情时间戳落在当天 9:15 之后的标的：北交所等品种竞价期间时间戳仍冻结在
      * 9:15 前、无竞价数据，不收录，由调用方回退新浪的默认表现。
      */
-    private fun getAStockAuctionQuotes(symbols: List<String>, now: Long = System.currentTimeMillis()): Map<String, StockQuote> {
+    private fun getAStockAuctionQuotes(symbols: List<String>, silent: Boolean = false,
+                                       now: Long = System.currentTimeMillis()): Map<String, StockQuote> {
         if (symbols.isEmpty()) return emptyMap()
         // 注意不能用 BASIC_ISO_DATE：格式化 ZonedDateTime 会带上 "+0800" 偏移后缀，导致与 14 位行情时间戳前缀比对永远失败
         val today = ZonedDateTime.ofInstant(Instant.ofEpochMilli(now), CN_ZONE)
@@ -461,7 +462,7 @@ object MarketDataService {
         val result = mutableMapOf<String, StockQuote>()
         for (chunk in symbols.chunked(50)) {
             val raw = HttpUtil.getGbk("https://qt.gtimg.cn/q=${chunk.joinToString(",")}",
-                referer = "https://gu.qq.com", label = "A股集合竞价行情") ?: continue
+                referer = "https://gu.qq.com", label = "A股集合竞价行情", silent = silent) ?: continue
             // 腾讯 A 股字段（0 基）：1=名称 3=现价 4=昨收 30=时间戳yyyyMMddHHmmss 31=涨跌 32=涨跌幅%
             for (m in Regex("""v_(\w+)="([^"]*)"""").findAll(raw)) {
                 val symbol = m.groupValues[1]
@@ -477,6 +478,10 @@ object MarketDataService {
         }
         return result
     }
+
+    /** 竞价窗口内的 A 股竞价快照（分时竞价图、行内盘口）；非窗口返回空，由调用方回退常规源 */
+    fun getAStockAuctionSnapshots(symbols: List<String>, silent: Boolean = true): Map<String, StockQuote> =
+        getAStockAuctionQuotes(symbols, silent)
 
     // ══════════════════════════════════════════════════════════════
     // A 股快照解析
@@ -569,7 +574,10 @@ object MarketDataService {
         val cn = symbols.filter { it.startsWith("sh") || it.startsWith("sz") || it.startsWith("bj") }
         if (cn.isEmpty()) return emptyMap()
         val result = mutableMapOf<String, StockQuote>()
-        for (chunk in cn.chunked(60)) {
+        // 竞价窗口：新浪现价为 0、盘口为空，优先腾讯竞价源（含撮合价/匹配量/虚拟盘口）
+        val auction = if (isInAStockAuction()) getAStockAuctionQuotes(cn, silent) else emptyMap()
+        result.putAll(auction)
+        for (chunk in (cn - auction.keys).chunked(60)) {
             val list = chunk.joinToString(",")
             val raw = HttpUtil.getGbk("https://hq.sinajs.cn/list=$list",
                     "https://finance.sina.com.cn", "A股实时快照", silent)

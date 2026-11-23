@@ -351,6 +351,16 @@ object L10n {
     val dlgExportSuccess  get() = s("数据已导出至",  "Data exported to")
     // 图表
     val chartLoading     get() = s("数据加载中…", "Loading…")
+    // ── 集合竞价分时 ──
+    val auctionTitle     get() = s("集合竞价", "Call auction")
+    val auctionCanCancel get() = s("可撤单", "cancellable")
+    val auctionNoCancel  get() = s("不可撤单", "locked")
+    val auctionFrozen    get() = s("已定格", "fixed")
+    val auctionMatch     get() = s("匹配", "matched")
+    val auctionBid1      get() = s("买一", "Bid1")
+    val auctionAsk1      get() = s("卖一", "Ask1")
+    val lblAuctionNewDay get() = s("集合竞价中，开盘后显示分时", "Call auction, intraday after open")
+    fun auctionLots(n: Long) = s("${lotsText(n)}手", "${lotsText(n)} lots")
     val chartNoData      get() = s("暂无当日数据", "No data for today")
     val dlgPortfolioPnl  get() = s("总持仓盈亏走势", "Portfolio P&L History")
     val tabTradeDetail   get() = s("交易明细", "Trade Records")

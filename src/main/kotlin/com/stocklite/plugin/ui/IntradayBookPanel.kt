@@ -2,6 +2,7 @@ package com.stocklite.plugin.ui
 
 import com.stocklite.plugin.service.ChartDataService.ChartPoint
 import com.stocklite.plugin.service.IntradayLiveSeries
+import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.state.StockQuote
 import com.stocklite.plugin.ui.common.BookCaptionView
 import com.stocklite.plugin.ui.common.Fmt
@@ -194,7 +195,8 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
         }
         val qSec = q.quoteTime / 1000
         if (q.quoteTime > 0 && IntradayLiveSeries.dayKey(qSec) != IntradayLiveSeries.dayKey(pts.last().time)) {
-            chart.setSeries(emptyList(), q.prevClose, L10n.lblIntradayNewDay)
+            val placeholder = if (MarketDataService.isInAStockAuction()) L10n.lblAuctionNewDay else L10n.lblIntradayNewDay
+            chart.setSeries(emptyList(), q.prevClose, placeholder)
             onBaseStale?.invoke()
             return
         }

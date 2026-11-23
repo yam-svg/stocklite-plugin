@@ -1309,8 +1309,11 @@ class StockPanel : JPanel(BorderLayout()),
     private fun tickBook() {
         if (inlineBookPanels.isEmpty()) return
         if (!panelActive || !isShowing || quoteRefreshPaused) return
-        if (MarketTimeUtil.isStockMarketOpen()) {
+        val auction = MarketDataService.isInAStockAuction()
+        if (MarketTimeUtil.isStockMarketOpen() || auction) {
             fetchBookSnapshots()
+            // 竞价期：五档/撮合价照常刷新，但分时基准仍是上一交易日，不重载以免闪烁
+            if (auction) return
             // 实时拼接只补最后一分钟，基准超过 1 分钟未更新就会拉出长直线
             val now = System.currentTimeMillis()
             inlineBookPanels.keys.toList().forEach { id ->

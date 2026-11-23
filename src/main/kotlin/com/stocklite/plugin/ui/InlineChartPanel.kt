@@ -2,6 +2,8 @@ package com.stocklite.plugin.ui
 
 import com.intellij.openapi.application.ApplicationManager
 import com.stocklite.plugin.service.ChartDataService
+import com.stocklite.plugin.service.MarketDataService
+import com.stocklite.plugin.state.StockQuote
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.CefChartBrowser
 import com.stocklite.plugin.ui.common.Fmt
@@ -66,6 +68,15 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     private var hiddenAt = 0L
     private var staleReloadAt = 0L
     private var staleReloads = 0
+
+    // 集合竞价分时：9:15–9:30 窗口内用腾讯竞价快照（约 3 秒/笔）累积当日竞价曲线
+    private data class AuctionSample(val time: Long, val price: Double, val lots: Double)
+    private var auctionMode = false
+    private var auctionSamples = mutableListOf<AuctionSample>()
+    private var auctionLastQuoteMs = 0L
+    private var auctionLastCumShares = 0.0
+    private var auctionBusy = false
+    private var auctionExitBusy = false
 
     private val infoLabel     = JLabel("", SwingConstants.LEFT)
     private val closeBtn      = JButton("✕")
@@ -201,6 +212,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         staleReloads = 0
         staleReloadAt = 0L
         hiddenAt = 0L
+        resetAuctionState()
         stockChart = ChartDataService.isStockSymbol(displaySymbol)
         updatePeriodControlsVisibility()
 
@@ -327,9 +339,23 @@ class InlineChartPanel : JPanel(BorderLayout()) {
             stopLiveRefresh()
         } else if (isVisible && currentPeriod == PERIOD_INTRADAY) {
             startLiveRefresh(loadId)
+            // 暂停期间竞价可能已结束：保留定格竞价图，等今日首根分钟线再切回
+            if (auctionMode) {
+                if (!MarketDataService.isInAStockAuction()) tryExitAuction(loadId)
+                return
+            }
             // 暂停期间漏掉的分钟一次补回来（同样用于跨收盘恢复）
             refreshIntradayBase(loadId, force = true)
         }
+    }
+
+    private fun resetAuctionState() {
+        auctionMode = false
+        auctionSamples.clear()
+        auctionLastQuoteMs = 0L
+        auctionLastCumShares = 0.0
+        auctionBusy = false
+        auctionExitBusy = false
     }
 
     private fun stopLiveRefresh() {
@@ -350,7 +376,18 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         if (hiddenAt > 0L) {
             val gap = System.currentTimeMillis() - hiddenAt
             hiddenAt = 0L
-            if (gap >= BASE_REFRESH_MS) { refreshIntradayBase(id, force = true); return }
+            if (gap >= BASE_REFRESH_MS && !auctionMode) { refreshIntradayBase(id, force = true); return }
+        }
+        // 集合竞价：9:15–9:30 走独立竞价图；开盘瞬间切回正常日内，竞价开始也会自动切入
+        val auctionNow = currentMarket == "CN" && MarketDataService.isInAStockAuction()
+        if (auctionMode) {
+            if (!auctionNow) { tryExitAuction(id); return }
+            pollAuction(id)
+            return
+        }
+        if (auctionNow && ChartDataService.stockSupportsLiveIntraday(currentSymbol)) {
+            loadCurrentPeriod()
+            return
         }
         if (liveBusy || intradayBase.isEmpty()) {
             if (intradayBase.isEmpty() && MarketTimeUtil.isStockMarketOpen()) reloadStaleBase()
@@ -374,6 +411,227 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                 browser.executeJavaScript("window.__slLive&&window.__slLive(${livePointJs(point)});")
             }
         }
+    }
+
+    /** 进入竞价图：用首笔快照种下第一个点，随后由 3 秒实时循环追加 */
+    private fun enterAuctionMode(id: Int, q: StockQuote) {
+        auctionMode = true
+        auctionSamples.clear()
+        auctionLastQuoteMs = 0L
+        auctionLastCumShares = 0.0
+        val prev = if (q.prevClose > 0) q.prevClose else currentPrevClose
+        addAuctionSample(q)
+        val b = chartBrowser ?: return
+        b.loadHtml(buildAuctionChartHtml(prev, auctionStatus(q)), "http://stocklite.local/")
+        startLiveRefresh(id)
+    }
+
+    /**
+     * 竞价结束切回正常分时：新浪今日第一根分钟线约 9:31 才出现，
+     * 在此之前保留定格竞价图，避免闪一下上一交易日的曲线。
+     */
+    private fun tryExitAuction(id: Int) {
+        if (auctionExitBusy) return
+        val sym = currentSymbol
+        auctionExitBusy = true
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val pts = runCatching { ChartDataService.getStockIntraday(sym, silent = true) }.getOrNull()
+            val zone = ZoneId.of("Asia/Shanghai")
+            val today = LocalDate.now(zone)
+            val hasToday = pts != null && pts.isNotEmpty() &&
+                Instant.ofEpochSecond(pts.last().time).atZone(zone).toLocalDate() == today
+            SwingUtilities.invokeLater {
+                auctionExitBusy = false
+                if (loadId != id || !auctionMode) return@invokeLater
+                if (hasToday) loadCurrentPeriod()
+            }
+        }
+    }
+
+    /** 竞价快照轮询（3 秒/次，与腾讯竞价源刷新节奏一致） */
+    private fun pollAuction(id: Int) {
+        if (auctionBusy) return
+        val sym = currentSymbol
+        auctionBusy = true
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val q = runCatching {
+                MarketDataService.getAStockAuctionSnapshots(listOf(sym)).values.firstOrNull()
+            }.getOrNull()
+            SwingUtilities.invokeLater {
+                auctionBusy = false
+                if (loadId != id || !auctionMode || currentPeriod != PERIOD_INTRADAY) return@invokeLater
+                if (q == null) return@invokeLater
+                addAuctionSample(q)
+                pushAuction(auctionStatus(q))
+            }
+        }
+    }
+
+    /** 追加竞价采样点：行情时间未前进则跳过；量柱取累计匹配量的增量（手） */
+    private fun addAuctionSample(q: StockQuote) {
+        if (q.quoteTime <= 0 || q.quoteTime <= auctionLastQuoteMs) return
+        val cum = q.volumeShares?.toDouble()?.takeIf { it > 0 } ?: 0.0
+        val lots = (cum - auctionLastCumShares).coerceAtLeast(0.0) / 100.0
+        if (cum > 0) auctionLastCumShares = cum
+        auctionLastQuoteMs = q.quoteTime
+        // 9:25 定格后的行情时间仍可能落在 9:25:0x：统一钳到 9:25，避免点落在固定轴之外
+        val zone = ZoneId.of("Asia/Shanghai")
+        val zdt = Instant.ofEpochMilli(q.quoteTime).atZone(zone)
+        val cap = zdt.toLocalDate().atTime(9, 25).atZone(zone).toEpochSecond()
+        val t = minOf(q.quoteTime / 1000, cap)
+        val last = auctionSamples.lastOrNull()
+        if (last != null && t <= last.time) {
+            // 同一秒只保留最新一帧（定格后的重复快照），匹配量累加
+            auctionSamples[auctionSamples.size - 1] = last.copy(price = q.price, lots = last.lots + lots)
+        } else {
+            auctionSamples.add(AuctionSample(t, q.price, lots))
+        }
+    }
+
+    private fun pushAuction(status: String) {
+        val b = chartBrowser ?: return
+        val arr = auctionSamples.joinToString(",") {
+            """{"t":${it.time},"p":${"%.4f".format(it.price)},"v":${"%.4f".format(it.lots)}}"""
+        }
+        b.executeJavaScript("window.__slAuction&&window.__slAuction([$arr],\"${jsEsc(status)}\");")
+    }
+
+    private fun auctionStatus(q: StockQuote): String {
+        val zdt = Instant.ofEpochMilli(q.quoteTime).atZone(ZoneId.of("Asia/Shanghai"))
+        val m = zdt.hour * 60 + zdt.minute
+        val phase = when {
+            m >= 9 * 60 + 25 -> L10n.auctionFrozen
+            m >= 9 * 60 + 20 -> L10n.auctionNoCancel
+            else             -> L10n.auctionCanCancel
+        }
+        val parts = mutableListOf("${L10n.auctionTitle} $phase", Fmt.price(q.price))
+        q.volumeShares?.takeIf { it > 0 }?.let { parts += "${L10n.auctionMatch} ${L10n.auctionLots(it / 100)}" }
+        q.book?.bids?.firstOrNull()?.let {
+            parts += "${L10n.auctionBid1} ${Fmt.price(it.price)}×${L10n.auctionLots(it.lots)}"
+        }
+        q.book?.asks?.firstOrNull()?.let {
+            parts += "${L10n.auctionAsk1} ${Fmt.price(it.price)}×${L10n.auctionLots(it.lots)}"
+        }
+        parts += "%02d:%02d:%02d".format(zdt.hour, zdt.minute, zdt.second)
+        return parts.joinToString(" · ")
+    }
+
+    private fun jsEsc(s: String) =
+        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "")
+
+    /**
+     * 竞价图：固定 9:15–9:25 时间轴，竞价撮合价折线（带圆点）+ 底部匹配量柱。
+     * 数据点由 3 秒轮询以全量覆盖方式推入，9:25 定格、9:30 自动切回正常分时。
+     */
+    private fun buildAuctionChartHtml(prevClose: Double, status: String): String {
+        val scheme = StockliteState.getInstance().colorScheme
+        val up: String
+        val dn: String
+        when (scheme) {
+            "RED_DOWN" -> { up = "#26a69a"; dn = "#ef5350" }
+            "BLACK_UP" -> { up = "#e6e6e6"; dn = "#9c9c9c" }
+            "NONE"     -> { up = "#4e9af1"; dn = "#4e9af1" }
+            "CUSTOM"   -> { up = QuoteRenderer.customUpHex(); dn = QuoteRenderer.customDownHex() }
+            else       -> { up = "#ef5350"; dn = "#26a69a" }
+        }
+        val zone = ZoneId.of("Asia/Shanghai")
+        val today = LocalDate.now(zone)
+        val t915 = today.atTime(9, 15).atZone(zone).toEpochSecond()
+        val t925 = today.atTime(9, 25).atZone(zone).toEpochSecond()
+        val samplesJs = auctionSamples.joinToString(",") {
+            """{"t":${it.time},"p":${"%.4f".format(it.price)},"v":${"%.4f".format(it.lots)}}"""
+        }
+        val prevLabel = L10n.chartPrevClose.replace("'", "\\'")
+        val lotUnit = if (L10n.isEn()) " lots" else "手"
+        return """<!DOCTYPE html><html><head><meta charset="UTF-8">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+html,body{height:100%;}
+body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
+#infobar{height:22px;flex-shrink:0;padding:0 8px;
+  font:11px/22px system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  color:#888aaa;border-bottom:1px solid #252538;}
+#chart{width:100%;flex:1;min-height:0;position:relative;}
+#span{position:absolute;left:50%;transform:translateX(-50%);bottom:2px;
+  font:11px/16px system-ui,sans-serif;color:#1e1e2e;background:#cdd6f4;
+  padding:0 8px;border-radius:9px;pointer-events:none;z-index:5;}
+</style>
+</head><body>
+<div id="infobar">${status.replace("<", "&lt;")}</div>
+<div id="chart"><div id="span">09:15~25</div></div>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+(function(){
+  var T915=$t915,T925=$t925,PREV=${"%.6f".format(prevClose)},UP='$up',DN='$dn';
+  var SAMPLES=[$samplesJs];
+  var el=document.getElementById('chart'),tip=document.getElementById('infobar');
+  var TIP=tip.textContent;
+  function pad(n){return String(n).padStart(2,'0');}
+  var chart=LightweightCharts.createChart(el,{
+    width:el.clientWidth,height:el.clientHeight,
+    layout:{background:{color:'#1e1e2e'},textColor:'#cdd6f4'},
+    grid:{vertLines:{color:'#252538'},horzLines:{color:'#252538'}},
+    crosshair:{mode:LightweightCharts.CrosshairMode.Normal},
+    rightPriceScale:{visible:false},
+    leftPriceScale:{visible:true,borderColor:'#3a3a5a'},
+    timeScale:{timeVisible:true,secondsVisible:false,borderColor:'#3a3a5a',
+      tickMarkFormatter:function(){return '';}},
+    localization:{priceFormatter:function(p){return p.toFixed(2);},
+      timeFormatter:function(t){var d=new Date(t*1000);
+        return pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());}}
+  });
+  var line=chart.addLineSeries({color:'#4e9af1',lineWidth:2,priceScaleId:'left',
+    priceLineVisible:false,lastValueVisible:true});
+  if(PREV>0) line.createPriceLine({price:PREV,color:'#666688',lineWidth:1,
+    lineStyle:LightweightCharts.LineStyle.Dashed,axisLabelVisible:true,title:'$prevLabel'});
+  var vols=chart.addHistogramSeries({priceFormat:{type:'volume'},priceScaleId:'',
+    priceLineVisible:false,lastValueVisible:false});
+  vols.priceScale().applyOptions({scaleMargins:{top:0.8,bottom:0}});
+
+  function render(){
+    var pts=[],bars=[];
+    for(var i=0;i<SAMPLES.length;i++){
+      var s=SAMPLES[i];
+      var col=(i>0&&s.p<SAMPLES[i-1].p)?DN:((i===0&&PREV>0&&s.p<PREV)?DN:UP);
+      pts.push({time:s.t,value:s.p});
+      bars.push({time:s.t,value:s.v,color:col});
+    }
+    if(!pts.length){
+      pts=[{time:T915},{time:T925}];bars=[{time:T915},{time:T925}];
+    }else{
+      if(pts[0].time>T915){pts.unshift({time:T915});bars.unshift({time:T915});}
+      if(pts[pts.length-1].time<T925){pts.push({time:T925});bars.push({time:T925});}
+    }
+    line.setData(pts);
+    vols.setData(bars);
+    try{ line.setMarkers(SAMPLES.map(function(s){
+      return {time:s.t,position:'inBar',shape:'circle',color:'#4e9af1',size:0.7};
+    })); }catch(e){}
+    chart.timeScale().setVisibleRange({from:T915,to:T925});
+  }
+  render();
+
+  window.__slAuction=function(list,status){
+    if(list&&list.length) SAMPLES=list;
+    if(status!=null){TIP=status;tip.textContent=status;}
+    render();
+  };
+
+  chart.subscribeCrosshairMove(function(p){
+    if(!p.point||p.time==null){tip.textContent=TIP;return;}
+    var s=null;
+    for(var i=0;i<SAMPLES.length;i++){if(SAMPLES[i].t===p.time){s=SAMPLES[i];break;}}
+    if(!s){tip.textContent=TIP;return;}
+    var d=new Date(s.t*1000);
+    tip.textContent=pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())
+      +'  '+s.p.toFixed(2)+'  '+Math.round(s.v)+'$lotUnit';
+  });
+
+  new ResizeObserver(function(){
+    chart.applyOptions({width:el.clientWidth,height:el.clientHeight});
+  }).observe(el);
+})();
+</script></body></html>"""
     }
 
     /**
@@ -447,6 +705,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
     private fun loadCurrentPeriod() {
         stopLiveRefresh()
+        resetAuctionState()
         val b = ensureChartBrowser() ?: return
         b.loadHtml(loadingHtml(), "http://stocklite.local/")
         val id = ++loadId
@@ -490,6 +749,20 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                     )
                 }
                 return@executeOnPooledThread
+            }
+            // 集合竞价窗口：新浪 1 分钟今日无数据，改画腾讯竞价快照曲线（9:15 起，约 3 秒/笔）
+            if (period == PERIOD_INTRADAY && market == "CN" &&
+                ChartDataService.stockSupportsLiveIntraday(sym) && MarketDataService.isInAStockAuction()) {
+                val aq = runCatching {
+                    MarketDataService.getAStockAuctionSnapshots(listOf(sym)).values.firstOrNull()
+                }.getOrNull()
+                if (aq != null && aq.price > 0 && aq.quoteTime > 0) {
+                    SwingUtilities.invokeLater {
+                        if (loadId != id || currentPeriod != PERIOD_INTRADAY || currentSymbol != sym) return@invokeLater
+                        enterAuctionMode(id, aq)
+                    }
+                    return@executeOnPooledThread
+                }
             }
             val points = when (period) {
                 PERIOD_INTRADAY   -> fetchIntraday?.invoke() ?: emptyList()
