@@ -110,11 +110,13 @@ object MarketDataService {
      * 注：原 ^N225 的新浪键 gb_nky 已死（实测返回空串），由 b_NKY 接管；
      *     GLOBAL_FORCE_YAHOO（日经/韩综合"不信任新浪"旧集合）随 gb_nky 一并移除。
      *     2026-11 实测 b_KOSPI/b_NKY 盘中实时且涨跌幅口径正确，两者改为新浪优先（见 SINA_B_PREFERRED）；
-     *     其余 b_ 与东财代码并存时仍以东财为主源（b_TWSE 等行仍停在 2025-09-26）。
+     *     其余 b_ 与东财代码并存时仍以东财为主源。
+     *     ^TWII→b_TWSE 已移除：该行冻结在 2025-09-26，兜底时会把一年前的点位当今日行情显示；
+     *     台湾加权改走台交所官方实时源（见 TWSE_TAIEX_URL），东财为兜底。
      */
     private val SINA_B_MAP = mapOf(
         "^N225" to "b_NKY",       "^KS11" to "b_KOSPI",   "^GDAXI" to "b_DAX",     "^FCHI" to "b_CAC",
-        "^FTSE" to "b_FTSE",      "^TWII" to "b_TWSE",    "^BSESN" to "b_SENSEX",  "^SSMI" to "b_SMI",
+        "^FTSE" to "b_FTSE",      "^BSESN" to "b_SENSEX", "^SSMI" to "b_SMI",
         "^AEX"  to "b_AEX",       "^IBEX" to "b_IBEX",    "^GSPTSE" to "b_GSPTSE", "^STI"  to "b_STI",
         "^SET.BK" to "b_SET",     "^VNINDEX.VN" to "b_VNINDEX",
         "^NSEI" to "b_NIFTY",     "^J203.JO" to "b_TOP40",
@@ -125,7 +127,8 @@ object MarketDataService {
      * 同时有新浪 b_ 与东财代码、但以新浪优先的指数。
      * 2026-11-12 实测：b_KOSPI/b_NKY 盘中数据时间只滞后数分钟且涨跌幅正确，
      * 而东财批量是共用缓存（见 EM_QUOTE_FRESH_TTL），会明显更滞后。
-     * 台湾 b_TWSE 等行仍停在 2025-09-26，不得加入本集合。
+     * 注意：休市日（如日本 2026-11-23 勤労感謝の日）新浪仍会产出一条带当地"今日"日期的
+     * 假行情，覆盖前必须经 sinaPreferredTrusted 与东财交叉校验，不能只依赖行内日期。
      */
     private val SINA_B_PREFERRED = setOf("^KS11", "^N225")
 
@@ -364,7 +367,7 @@ object MarketDataService {
 
     /**
      * 新浪 b_ 行内嵌的交易日期：仅当日期等于该市场当地"今天"时，才认为这条行情是活的。
-     * 用作"新浪优先"的准入条件，避免 b_TWSE 那种停在 2025-09-26 的冻结行被当成实时值。
+     * 用作"新浪优先"的准入条件，避免已冻结的 b_ 行被当成实时值。
      * b_ 行内可能混有旧日期字段（如 b_DAX 带 2025-09-26），取其中最大的 ISO 日期作为该行日期。
      */
     private fun parseSinaBFreshKeys(text: String, now: Long): Set<String> {
@@ -1491,6 +1494,41 @@ object MarketDataService {
         return emQuoteCache
     }
 
+    // ── 台湾加权：台交所官方实时快照 ──────────────────────────────────
+    // mis.twse.com.tw 返回约 5 秒延迟的官方行情（t00.tw = 发行量加权股价指数），大陆可直连。
+    // 东财批量对台湾滞后数分钟（2026-11-23 早盘快速跳水时涨跌幅符号都反了），新浪 b_TWSE 行
+    // 冻结在 2025-09-26 不可用，因此官方源为台湾的一级来源，失败时落东财，再落 Yahoo。
+    // 字段：msgArray[0].z=最新价、y=昨收、d/t=行情日期时间（台北）；休市日返回的仍是最近收盘。
+    private const val TWSE_TAIEX_URL = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_t00.tw"
+    private const val TWSE_REFERER = "https://mis.twse.com.tw/stock/index.jsp"
+    private data class TwseQuote(val price: Double, val pct: Double, val tickMs: Long)
+    private var twseQuoteCache: TwseQuote? = null
+    private var twseQuoteCacheAt = 0L
+    private val TWSE_QUOTE_FRESH_TTL = 5_000L
+
+    /** 返回 null 表示本次取不到（调用方落东财）；5 秒内的重复调用复用上一份成功结果。 */
+    private fun fetchTwseTaiexQuote(now: Long): TwseQuote? {
+        if (now - twseQuoteCacheAt < TWSE_QUOTE_FRESH_TTL) return twseQuoteCache
+        val raw = HttpUtil.get(TWSE_TAIEX_URL, referer = TWSE_REFERER, label = "全球指数-台交所")
+            ?: return null
+        val parsed = try {
+            val row = JSONObject(raw).optJSONArray("msgArray")?.optJSONObject(0) ?: return null
+            val price = row.optString("z").toDoubleOrNull() ?: return null
+            val prev  = row.optString("y").toDoubleOrNull() ?: return null
+            if (price <= 0 || prev <= 0) return null
+            val tickMs = try {
+                java.time.LocalDateTime.parse(
+                    row.optString("d") + row.optString("t"),
+                    DateTimeFormatter.ofPattern("yyyyMMddHH:mm:ss")
+                ).atZone(ZoneId.of("Asia/Taipei")).toInstant().toEpochMilli()
+            } catch (_: Exception) { 0L }
+            TwseQuote(price, (price - prev) / prev * 100,
+                tickMs.takeIf { it in 1..(now + 10 * 60_000L) } ?: 0L)
+        } catch (_: Exception) { null }
+        if (parsed != null) { twseQuoteCache = parsed; twseQuoteCacheAt = now }
+        return parsed
+    }
+
     // ── 数据源网络健康度 ──────────────────────────────────────────────
     // 背景：query1.finance.yahoo.com 在大陆网络整站不可达（见 EM_INDEX_CODE 注释），纯 Yahoo 源的指数
     // （VIX/STOXX50/MERV/NIFTY/TASI/TA125/南非/埃及等）会一直显示 0.00 空行，且每轮刷新吃满连接超时拖慢面板。
@@ -1500,6 +1538,7 @@ object MarketDataService {
     //       ③ 设置页"选择显示指数"逐个标注网络状态。网络环境变化（换出口/挂代理）后源恢复，指数自动回来。
     const val SRC_TENCENT = "tencent"; const val SRC_SINA = "sina"; const val SRC_EM = "em"
     const val SRC_YAHOO = "yahoo"; const val SRC_CBOE = "cboe"; const val SRC_THS = "ths"
+    const val SRC_TWSE = "twse"
     private val srcOkTs      = java.util.concurrent.ConcurrentHashMap<String, Long>()   // 最近一次真实成功
     private val srcDownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()   // 失败拉黑截止
     private val srcProbeTs   = java.util.concurrent.ConcurrentHashMap<String, Long>()   // 最近一次主动探测
@@ -1547,6 +1586,8 @@ object MarketDataService {
         }
         SRC_THS -> HttpUtil.get(THS_SENTIMENT_URL, referer = "https://q.10jqka.com.cn/",
             label = "源探测-同花顺") != null
+        SRC_TWSE -> HttpUtil.get(TWSE_TAIEX_URL, referer = TWSE_REFERER, label = "源探测-台交所")
+            ?.contains("\"rtcode\":\"0000\"") == true
         else -> true
     }
 
@@ -1581,6 +1622,7 @@ object MarketDataService {
     fun indexSourceKeys(symbol: String): List<String> = when {
         symbol == THS_SENTIMENT_SYMBOL     -> listOf(SRC_THS)
         symbol == "^VIX"                    -> listOf(SRC_CBOE, SRC_YAHOO)
+        symbol == "^TWII"                   -> listOf(SRC_TWSE, SRC_EM, SRC_YAHOO)  // 台交所官方实时优先
         TENCENT_HK_MAP.containsKey(symbol)  -> listOf(SRC_TENCENT, SRC_SINA, SRC_YAHOO)
         SINA_SYMBOL_MAP.containsKey(symbol) -> listOf(SRC_SINA, SRC_YAHOO)
         SINA_B_MAP.containsKey(symbol) && symbol in SINA_B_PREFERRED ->
@@ -1661,10 +1703,23 @@ object MarketDataService {
             ths?.let { quoteMap[THS_SENTIMENT_SYMBOL] = it; delayMap[THS_SENTIMENT_SYMBOL] = false }
         }
 
+        // 1.6 台湾加权：台交所官方实时（约 5 秒延迟，大陆可直连）。东财批量滞后数分钟，
+        //     早盘快速波动时涨跌幅符号都会反；成功后东财批量不再覆盖、也不再走新浪 b_。
+        val twseFresh = if (visibleIndexes.any { it.symbol == "^TWII" } && sourceReachable(SRC_TWSE, now)) {
+            val q = fetchTwseTaiexQuote(now)
+            recordSourceResult(SRC_TWSE, q != null)
+            q?.let {
+                quoteMap["^TWII"] = it.price to it.pct
+                delayMap["^TWII"] = false
+                if (it.tickMs > 0) tickMap.merge("^TWII", it.tickMs) { a, b -> maxOf(a, b) }
+            }
+            q != null
+        } else false
+
         // 2. 新浪批量（A 股 / 美股粗行情 / 全球指数 b_ 兜底位）
         // 沪深（sh/sz）、港股新浪兜底（rt_hk）为实时行情；海外指数（gb_/b_）新浪标明"至少延时15分钟"
         // b_ 码与常规批量合并为同一请求，不增加接口调用次数；数值先入表，后面由东财批量覆盖，
-        // 但 SINA_B_PREFERRED 中当日有值的新浪行不再被覆盖（见 2.5）。
+        // 但 SINA_B_PREFERRED 中经交叉校验可信的新浪行不再被覆盖（见 2.5）。
         val bSymbols = SINA_B_MAP.filterKeys { s -> visibleIndexes.any { it.symbol == s } }.values
         val sinaSymbols = (SINA_SYMBOL_MAP.values + bSymbols).joinToString(",")
         val sinaRaw = HttpUtil.getGbk("http://hq.sinajs.cn/list=$sinaSymbols", "https://finance.sina.com.cn",
@@ -1687,15 +1742,19 @@ object MarketDataService {
         } ?: emptySet()
 
         // 2.5 东财批量（无新浪实时源指数的行情主源，覆盖第 2 步的新浪 b_ 值；大陆网络下 Yahoo 不可达，全靠这层）
-        // 例外：新浪已取到当日实时值的优先指数不覆盖——东财批量共用缓存，可能比新浪更滞后。
+        // 例外：新浪优先指数经 sinaPreferredTrusted 校验可信时不被覆盖——东财批量共用缓存可能更滞后；
+        //       校验不通过（休市日新浪假行情）则退回东财的最近收盘。台交所官方值成功时台湾也不被覆盖。
         val emSymbols = visibleIndexes.map { it.symbol }
             .filter { EM_INDEX_CODE.containsKey(it) && SINA_SYMBOL_MAP[it] == null }
         val emBatch = fetchEmGlobalQuotes(emSymbols.mapNotNull { EM_INDEX_CODE[it] }, now)
         for (sym in emSymbols) {
             val q = emBatch[sym]
             if (q != null && q.tickMs > 0) tickMap.merge(sym, q.tickMs) { a, b -> maxOf(a, b) }
-            if (sym in sinaFreshPreferred) continue
             if (q == null) continue
+            if (sym == "^TWII" && twseFresh) continue
+            val sinaBody = quoteMap[sym]
+            if (sym in sinaFreshPreferred && sinaBody != null &&
+                sinaPreferredTrusted(sym, sinaBody.first, q)) continue
             quoteMap[sym] = q.price to q.pct
             delayMap[sym] = true
         }
@@ -1783,6 +1842,24 @@ object MarketDataService {
             }
         }
         return GlobalQuoteResult(visibleQuotes, yahooRateLimited, hiddenOffline)
+    }
+
+    /**
+     * "新浪优先"指数的可信度校验：休市日（如日本 2026-11-23 勤労感謝の日）交易所数据已停止，
+     * 但新浪 b_ 行仍会产出一条带当地"今日"日期的假行情（b_NKY 报 59,319.35/+5.11%，
+     * 而日经期货与官方前收都在 56,400 一线），只靠行内日期无法识别。
+     * 判定：东财时间戳是当地今天 → 两源都在交易，采信更新的新浪；否则价差 ≤3% 视为口径一致；
+     * 其余（东财无今日时间戳且价差明显）→ 判新浪行不可信，改用东财（即最近收盘价）。
+     */
+    private fun sinaPreferredTrusted(symbol: String, sinaPrice: Double, em: EmQuote): Boolean {
+        if (sinaPrice <= 0) return false
+        if (em.tickMs > 0) {
+            val zone = GLOBAL_INDEXES.firstOrNull { it.symbol == symbol }?.let { ZoneId.of(it.timezone) }
+            if (zone != null &&
+                Instant.ofEpochMilli(em.tickMs).atZone(zone).toLocalDate() == LocalDate.now(zone))
+                return true
+        }
+        return Math.abs(em.price - sinaPrice) <= sinaPrice * 0.03
     }
 
     // ── 同花顺情绪指数 883404 ──────────────────────────────────────────

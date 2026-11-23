@@ -208,8 +208,8 @@ object L10n {
     val cellOpen        get() = s("交易中", "Open")
     val cellClosed      get() = s("休市",   "Closed")
     val globalDelayNotice get() = s(
-        "⏱ A股、港股为实时行情；其余指数（含美股）约有15分钟数据延迟（Yahoo/新浪海外行情免费接口限制）",
-        "⏱ CN & HK indices are real-time; others (incl. US) lag ~15 min (free Yahoo/Sina overseas feed limitation)"
+        "⏱ A股、港股为实时行情，台湾加权为台交所官方约5秒延迟行情；其余指数（含美股）约有15分钟数据延迟（Yahoo/新浪海外行情免费接口限制）",
+        "⏱ CN & HK indices are real-time; Taiwan weighted is ~5s delayed via TWSE official; others (incl. US) lag ~15 min (free Yahoo/Sina overseas feed limitation)"
     )
     val lblMarketBreadthTitle get() = s("A股大盘", "CN Market")
     val lblAdvanceDecline     get() = s("涨跌家数", "Adv/Dec")
@@ -461,6 +461,7 @@ object L10n {
         "yahoo"   -> "Yahoo"
         "cboe"    -> "CBOE"
         "ths"     -> s("同花顺", "THS")
+        "twse"    -> s("台交所", "TWSE")
         else      -> key
     }
     val settingsUsMarketPanel get() = s("显示美股板块标签页（ETF板块涨跌幅，使用频率低可关闭）",
