@@ -196,6 +196,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     var ipoAppliedCodes: MutableList<String> = ArrayList()       // 已申购标记（纯6位代码）
     var ipoNotifiedDates: MutableMap<String, String> = HashMap() // 代码 -> 最近提醒日 yyyy-MM-dd，同日不重复弹
 
+    /** 底部 AI 分析栏是否实际展示：需开启开关且已配置 DeepSeek Key；未填 Key 时视同关闭 */
+    fun isAiAnalysisBarActive(): Boolean = enableAiAnalysisBar && deepseekApiKey.isNotBlank()
+
     override fun getState(): StockliteState = this
 
     override fun loadState(state: StockliteState) {

@@ -143,6 +143,10 @@ class StockliteConfigurable : Configurable {
     private val aiDeepAnalysisCheckBox  = JBCheckBox(L10n.settingsAiDeepAnalysis)
     private val usageStatsCheckBox      = JBCheckBox(L10n.settingsUsageStats)
 
+    /** 未填 API Key 时 AI 分析栏开关不可用且显示为关闭；填入 Key 后恢复上次设定 */
+    private var apiKeyPresentAtReset = false
+    private var resettingAiBar       = false
+
     // 支持作者（打赏）：无状态设置项，仅弹赞赏码对话框
     private val donateButton = javax.swing.JButton(L10n.donateButton)
 
@@ -610,7 +614,27 @@ class StockliteConfigurable : Configurable {
         ChatService.refreshConfigAsync()
 
         reset()
+        // API Key 变化时同步「底部 AI 分析栏」开关：无 Key 置灰并关闭，填入 Key 恢复上次设定
+        apiKeyField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent)  = onApiKeyEdited()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent)  = onApiKeyEdited()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = onApiKeyEdited()
+        })
         return JBScrollPane(panel).apply { border = null }
+    }
+
+    private fun onApiKeyEdited() {
+        if (resettingAiBar) return
+        val hasKey = String(apiKeyField.password).isNotBlank()
+        aiBarCheckBox.isEnabled = hasKey
+        aiBarCheckBox.toolTipText = if (hasKey) null else "请先填写 DeepSeek API Key"
+        when {
+            !hasKey             -> aiBarCheckBox.isSelected = false
+            // 新填入 Key：按上次保存的开关设定恢复（默认开启）
+            !apiKeyPresentAtReset -> aiBarCheckBox.isSelected =
+                StockliteState.getInstance().enableAiAnalysisBar
+        }
+        apiKeyPresentAtReset = hasKey
     }
 
     /** 勾选聊天室先弹协议；拒绝则回滚勾选。取消勾选无需协议 */
@@ -776,7 +800,7 @@ class StockliteConfigurable : Configurable {
                sealShrinkCheckBox.isSelected   != state.enableSealShrinkAlert ||
                sealHoldingOnlyCheckBox.isSelected != state.sealAlertHoldingOnly ||
                updateNotifyCheckBox.isSelected != state.enableUpdateNotify ||
-               aiBarCheckBox.isSelected        != state.enableAiAnalysisBar ||
+               aiBarCheckBox.isSelected        != state.isAiAnalysisBarActive() ||
                aiDeepAnalysisCheckBox.isSelected != state.enableAiDeepAnalysis ||
                String(apiKeyField.password)        != state.deepseekApiKey ||
                modelCombo.selectedItem?.toString() != state.deepseekModel  ||
@@ -848,7 +872,8 @@ class StockliteConfigurable : Configurable {
         state.enableUpdateNotify    = updateNotifyCheckBox.isSelected
         // 重新打开「新版本提醒」时立即补查一次，无需等待下一轮周期
         if (!prevUpdateNotify && state.enableUpdateNotify) UpdateChecker.checkNowAsync()
-        state.enableAiAnalysisBar    = aiBarCheckBox.isSelected
+        // 未填 API Key 时开关显示为关闭，此时不覆写已保存的设定，填入 Key 后自动恢复
+        if (String(apiKeyField.password).isNotBlank()) state.enableAiAnalysisBar = aiBarCheckBox.isSelected
         state.enableAiDeepAnalysis   = aiDeepAnalysisCheckBox.isSelected
         state.deepseekApiKey     = String(apiKeyField.password)
         state.deepseekModel      = modelCombo.selectedItem?.toString() ?: "deepseek-chat"
@@ -931,9 +956,16 @@ class StockliteConfigurable : Configurable {
         sealShrinkCheckBox.isSelected   = state.enableSealShrinkAlert
         sealHoldingOnlyCheckBox.isSelected = state.sealAlertHoldingOnly
         updateNotifyCheckBox.isSelected = state.enableUpdateNotify
-        aiBarCheckBox.isSelected           = state.enableAiAnalysisBar
-        aiDeepAnalysisCheckBox.isSelected  = state.enableAiDeepAnalysis
-        apiKeyField.text                = state.deepseekApiKey
+        resettingAiBar = true
+        try {
+            apiKeyField.text = state.deepseekApiKey
+            apiKeyPresentAtReset = state.deepseekApiKey.isNotBlank()
+            // 未填 Key 时开关置灰并显示为关闭：底部 AI 栏无 Key 不生效
+            aiBarCheckBox.isSelected = state.isAiAnalysisBarActive()
+            aiBarCheckBox.isEnabled  = apiKeyPresentAtReset
+            aiBarCheckBox.toolTipText = if (apiKeyPresentAtReset) null else "请先在下方填写 DeepSeek API Key"
+            aiDeepAnalysisCheckBox.isSelected  = state.enableAiDeepAnalysis
+        } finally { resettingAiBar = false }
         // 若 combo 为空（首次打开），先用保存的值填入作为占位；有 Key 时自动拉取列表
         val savedModel = state.deepseekModel.ifBlank { "deepseek-chat" }
         if (modelCombo.itemCount == 0) modelCombo.addItem(savedModel)

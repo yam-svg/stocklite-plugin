@@ -104,7 +104,7 @@ class AiAnalysisPanel(
         refreshBtn.addActionListener { doAnalyze() }
 
         state.addFeatureToggleListener(this)
-        isVisible = state.enableAiAnalysisBar
+        isVisible = state.isAiAnalysisBarActive()
     }
 
     // ── Public API ────────────────────────────────────────────────────
@@ -121,9 +121,9 @@ class AiAnalysisPanel(
     /** 父面板 dispose 时调用：注销功能开关监听。 */
     fun dispose() { state.removeFeatureToggleListener(this) }
 
-    /** 设置中关闭「底部 AI 分析栏」：隐藏后 BorderLayout 不再为其分配高度，面板空间即时回收 */
+    /** 设置中关闭「底部 AI 分析栏」或清空 API Key：隐藏后 BorderLayout 不再为其分配高度，面板空间即时回收 */
     override fun onFeatureToggleChanged() {
-        val show = state.enableAiAnalysisBar
+        val show = state.isAiAnalysisBarActive()
         if (!show) setExpanded(false)
         isVisible = show
         (parent as? JComponent)?.revalidate()
