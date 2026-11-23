@@ -166,11 +166,12 @@ class OrderBookView : JComponent() {
 
     private fun priceColor(price: Double): Color {
         if (prevClose <= 0) return flat
+        // 正负色为 null 表示隐秘模式/素色设置，抹平为中性灰（不能回退红绿，否则隐秘失效）
         return when {
             price > prevClose -> QuoteRenderer.positiveColor(StockliteState.getInstance().colorScheme)
-                ?: QuoteRenderer.RED
+                ?: flat
             price < prevClose -> QuoteRenderer.negativeColor(StockliteState.getInstance().colorScheme)
-                ?: QuoteRenderer.GREEN
+                ?: flat
             else -> flat
         }
     }

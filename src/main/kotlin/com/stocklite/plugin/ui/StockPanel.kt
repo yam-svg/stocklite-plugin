@@ -952,6 +952,12 @@ class StockPanel : JPanel(BorderLayout()),
     private fun isSystemGroup(id: String) =
         id == SystemGroups.ALL_STOCK_ID || id == SystemGroups.HOLDING_STOCK_ID
 
+    /** 隐秘模式切换：表格重绘，并按当前快照立即重刷行内分时盘口（不等下一轮轮询） */
+    fun stealthRefresh() {
+        refreshGroups()
+        pushQuotesToPanels()
+    }
+
     fun refreshGroups() {
         val ids = groupIdList(); val names = groupNameList()
         val prevId = currentGroupId

@@ -123,7 +123,7 @@ class StocklitePanel : JPanel(BorderLayout()),
 
     /** 隐秘模式切换：各页表格/卡片重刷（颜色由渲染器实时读取，重绘即生效） */
     override fun onStealthChanged() {
-        stockPanel.refreshGroups();  fundPanel.refreshGroups()
+        stockPanel.stealthRefresh(); fundPanel.refreshGroups()
         futurePanel.refreshGroups(); cryptoPanel.refreshGroups()
         globalPanel.stealthRefresh(); sectorPanel.stealthRefresh()
         shortTermPanel.stealthRefresh()

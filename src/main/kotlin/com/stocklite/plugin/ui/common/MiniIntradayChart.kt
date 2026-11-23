@@ -263,10 +263,11 @@ class MiniIntradayChart : JComponent() {
         return base.deriveFont(10f)
     }
 
+    // null 表示隐秘模式/素色设置：量柱与末点抹平为中性色，不回退红绿
     private fun upColor(): Color =
-        QuoteRenderer.positiveColor(StockliteState.getInstance().colorScheme) ?: QuoteRenderer.RED
+        QuoteRenderer.positiveColor(StockliteState.getInstance().colorScheme) ?: QuoteRenderer.FLAT
     private fun downColor(): Color =
-        QuoteRenderer.negativeColor(StockliteState.getInstance().colorScheme) ?: QuoteRenderer.GREEN
+        QuoteRenderer.negativeColor(StockliteState.getInstance().colorScheme) ?: QuoteRenderer.FLAT
 
     private fun withAlpha(c: Color, alpha: Int) = Color(c.red, c.green, c.blue, alpha)
 
