@@ -68,6 +68,13 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
     private var freqSec = 3
     private var paused = false
 
+    /** 集合竞价采样：时间（秒）、撮合价、增量匹配量（手）；仅竞价窗口内累积 */
+    private data class AuctionSample(val time: Long, val price: Double, val lots: Double)
+    private val auctionSamples = mutableListOf<AuctionSample>()
+    private var auctionLastQuoteMs = 0L
+    private var auctionLastCumShares = 0.0
+    private var auctionStarted = false
+
     /** 展开中的行进入新交易日时通知 StockPanel 重载基准（内部做冷却） */
     var onBaseStale: (() -> Unit)? = null
 
@@ -156,6 +163,7 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
             if (prev != null && q.quoteTime > 0 && prev.quoteTime > 0 && q.quoteTime < prev.quoteTime) return
         }
         quote = q
+        if (q != null) collectAuctionSample(q)
         rebuild()
     }
 
@@ -187,6 +195,10 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
         updateHeader(q)
         book.setData(q.book, q.prevClose)
 
+        val prev = q.prevClose.takeIf { it > 0 }
+            ?: base?.firstOrNull()?.prec?.takeIf { it > 0 } ?: 0.0
+        if (renderAuctionIfNeeded(prev)) return
+
         val pts = base
         if (pts == null || pts.isEmpty()) {
             chart.setSeries(emptyList(), q.prevClose,
@@ -200,7 +212,6 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
             onBaseStale?.invoke()
             return
         }
-        val prev = q.prevClose.takeIf { it > 0 } ?: pts.first().prec
         if (q.quoteTime <= 0) {
             // 无交易所时间（停牌/源缺字段）时不做实时拼接，只展示基准
             chart.setSeries(pts, prev, null)
@@ -209,6 +220,82 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
         val merged = IntradayLiveSeries.merge(
             pts, q.price, prev, q.volumeShares, q.amountYuan, q.quoteTime)
         chart.setSeries(merged, prev, null)
+    }
+
+    /** 竞价窗口内累积腾讯竞价快照；过滤非当日、非竞价时段与新浪回退的昨收帧 */
+    private fun collectAuctionSample(q: StockQuote) {
+        if (!MarketDataService.isInAStockAuction() || q.quoteTime <= 0 || q.price <= 0) return
+        val zdt = Instant.ofEpochMilli(q.quoteTime).atZone(CN_ZONE)
+        val today = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(CN_ZONE).toLocalDate()
+        if (zdt.toLocalDate() != today) return
+        val hm = zdt.hour * 60 + zdt.minute
+        if (hm < 9 * 60 + 15 || hm >= 9 * 60 + 30) return
+        if (q.quoteTime <= auctionLastQuoteMs) return
+        // 面板常驻到新交易日时，先丢弃上一交易日的残留采样
+        val dayKey = IntradayLiveSeries.dayKey(q.quoteTime / 1000)
+        if (auctionSamples.firstOrNull()?.let { IntradayLiveSeries.dayKey(it.time) } != dayKey) resetAuction()
+        // 首帧必须来自竞价源：9:15–9:25 带 isAuction 标记；9:25–9:30 定格帧无标记，
+        // 以有撮合量放行，避免把新浪竞价期「现价 0 → 昨收」的回退帧当成竞价点
+        if (!auctionStarted) {
+            if (!q.isAuction && (q.volumeShares ?: 0) <= 0) return
+            auctionStarted = true
+        }
+
+        val cum = q.volumeShares?.toDouble()?.takeIf { it > 0 } ?: 0.0
+        val lots = (cum - auctionLastCumShares).coerceAtLeast(0.0) / 100.0
+        if (cum > 0) auctionLastCumShares = cum
+        auctionLastQuoteMs = q.quoteTime
+        // 9:25 定格后的行情时间仍可能落在 9:25:0x：统一钳到 9:25，避免点落在固定轴之外
+        val t = minOf(q.quoteTime / 1000, auctionBounds().second)
+        val last = auctionSamples.lastOrNull()
+        if (last != null && t <= last.time) {
+            auctionSamples[auctionSamples.size - 1] = last.copy(price = q.price, lots = last.lots + lots)
+        } else {
+            auctionSamples.add(AuctionSample(t, q.price, lots))
+        }
+    }
+
+    /** 当日 9:15 / 9:25 的 epoch 秒，作为竞价图固定轴 */
+    private fun auctionBounds(): Pair<Long, Long> {
+        val day = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(CN_ZONE).toLocalDate()
+        return day.atTime(9, 15).atZone(CN_ZONE).toEpochSecond() to
+            day.atTime(9, 25).atZone(CN_ZONE).toEpochSecond()
+    }
+
+    private fun resetAuction() {
+        auctionSamples.clear()
+        auctionLastQuoteMs = 0L
+        auctionLastCumShares = 0.0
+        auctionStarted = false
+    }
+
+    /**
+     * 竞价期用采样点画独立竞价图；9:25 定格后保留，直到当日分钟线出现才切回常规分时，
+     * 避免 9:30 一过就闪回上一交易日的曲线。返回 true 表示分时图已由竞价分支接管。
+     */
+    private fun renderAuctionIfNeeded(prev: Double): Boolean {
+        if (auctionSamples.isEmpty()) return false
+        val today = IntradayLiveSeries.dayKey(System.currentTimeMillis() / 1000)
+        val sampleDay = auctionSamples.firstOrNull()?.let { IntradayLiveSeries.dayKey(it.time) }
+        if (sampleDay != today) {
+            resetAuction()
+            return false
+        }
+        if (!MarketDataService.isInAStockAuction()) {
+            val baseToday = base?.lastOrNull()?.let { IntradayLiveSeries.dayKey(it.time) == today } ?: false
+            // 竞价窗口已结束且今日分钟线到位：清空采样，交回常规分时链路
+            if (baseToday) {
+                resetAuction()
+                return false
+            }
+        }
+        val (start, end) = auctionBounds()
+        val pts = auctionSamples.map { s ->
+            ChartPoint(s.time, s.price, s.price, s.price, s.price,
+                s.lots * 100.0, Double.NaN, prev)
+        }
+        chart.setSeries(pts, prev, null, start, end)
+        return true
     }
 
     private fun updateHeader(q: StockQuote) {

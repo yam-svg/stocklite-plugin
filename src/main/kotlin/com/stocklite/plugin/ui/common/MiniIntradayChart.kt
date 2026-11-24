@@ -4,6 +4,7 @@ import com.intellij.ui.JBColor
 import com.stocklite.plugin.service.ChartDataService.ChartPoint
 import com.stocklite.plugin.service.IntradayLiveSeries
 import com.stocklite.plugin.state.StockliteState
+import com.stocklite.plugin.util.L10n
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.Dimension
@@ -14,6 +15,8 @@ import java.awt.RenderingHints
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.geom.Path2D
+import java.time.Instant
+import java.time.ZoneId
 import javax.swing.JComponent
 import javax.swing.UIManager
 import kotlin.math.abs
@@ -29,6 +32,9 @@ class MiniIntradayChart : JComponent() {
     private var prevClose = 0.0
     private var emptyText: String? = null
     private var hoverPoint: ChartPoint? = null
+    /** 竞价轴 9:15–9:25 的起止秒；为 0 时按 240 交易分钟绘制常规分时 */
+    private var auctionStartSec = 0L
+    private var auctionEndSec = 0L
 
     private val grid      = JBColor(Color(0xE4E7EC), Color(0x3A3D41))
     private val axisText  = JBColor(Color(0x7A828E), Color(0x9AA0A6))
@@ -48,13 +54,29 @@ class MiniIntradayChart : JComponent() {
         addMouseListener(mouse)
     }
 
-    fun setSeries(pts: List<ChartPoint>, prevCloseValue: Double, placeholder: String?) {
+    /**
+     * @param auctionStartSec/auctionEndSec 非 0 时切换为集合竞价固定轴：
+     *        9:15–9:25 内的点按时间等比例映射到 0..240 虚拟分钟，复用现有价格/量柱绘制。
+     */
+    fun setSeries(pts: List<ChartPoint>, prevCloseValue: Double, placeholder: String?,
+                  auctionStartSec: Long = 0L, auctionEndSec: Long = 0L) {
         points = pts
         prevClose = prevCloseValue
         emptyText = placeholder
+        this.auctionStartSec = auctionStartSec
+        this.auctionEndSec = auctionEndSec
         if (pts.isEmpty()) hoverPoint = null
         repaint()
     }
+
+    private fun isAuctionAxis() = auctionStartSec > 0 && auctionEndSec > auctionStartSec
+
+    /** 时间 → 横轴 0..240；竞价轴按 9:15–9:25 线性映射，常规轴按交易分钟压缩午休 */
+    private fun axisMinute(epochSec: Long): Int =
+        if (isAuctionAxis())
+            ((epochSec - auctionStartSec).toDouble() / (auctionEndSec - auctionStartSec) *
+                IntradayLiveSeries.CLOSE_MINUTE).roundToInt().coerceIn(0, IntradayLiveSeries.CLOSE_MINUTE)
+        else IntradayLiveSeries.tradeMinute(epochSec)
 
     private fun updateHover(x: Int) {
         if (points.isEmpty()) return
@@ -64,7 +86,7 @@ class MiniIntradayChart : JComponent() {
         val plotW = (width - padL - padR).coerceAtLeast(1)
         val minute = ((x - plotL).toDouble() / plotW * IntradayLiveSeries.CLOSE_MINUTE)
             .roundToInt().coerceIn(0, IntradayLiveSeries.CLOSE_MINUTE)
-        val target = points.minByOrNull { abs(IntradayLiveSeries.tradeMinute(it.time) - minute) }
+        val target = points.minByOrNull { abs(axisMinute(it.time) - minute) }
         if (target !== hoverPoint) {
             hoverPoint = target
             repaint()
@@ -146,14 +168,17 @@ class MiniIntradayChart : JComponent() {
                 val tw = g2.fontMetrics.stringWidth(pctStr)
                 g2.drawString(pctStr, w - tw - 1, yy.toInt() + 4)
             }
-            for (m in listOf(60, 120, 180)) {
+            for (m in if (isAuctionAxis()) listOf(120) else listOf(60, 120, 180)) {
                 g2.color = grid
                 g2.drawLine(x(m).toInt(), plotT, x(m).toInt(), priceBottom + volH + 4)
             }
             g2.color = axisText
-            val labels = if (plotW < 240)
-                TIME_LABELS.filter { it.first == 0 || it.first == 120 || it.first == 240 }
-            else TIME_LABELS
+            val labels = when {
+                isAuctionAxis() -> AUCTION_TIME_LABELS
+                plotW < 240 -> TIME_LABELS.filter { it.first == 0 || it.first == 120 || it.first == 240 }
+                else -> TIME_LABELS
+            }
+            if (isAuctionAxis()) drawAuctionBadge(g2, plotL, plotT)
             for ((m, label, align) in labels) {
                 val tw = g2.fontMetrics.stringWidth(label)
                 val xx = when (align) {
@@ -173,7 +198,7 @@ class MiniIntradayChart : JComponent() {
                     val bh = (p.volume / maxVol * volH).coerceAtLeast(0.5)
                     val up = !p.open.isFinite() || p.value >= p.open
                     g2.color = withAlpha(if (up) upColor() else downColor(), 150)
-                    val xx = x(IntradayLiveSeries.tradeMinute(p.time)).toDouble()
+                    val xx = x(axisMinute(p.time)).toDouble()
                     g2.fillRect((xx - barW / 2).roundToInt(), (volTop + volH - bh).roundToInt(),
                         barW.roundToInt().coerceAtLeast(1), bh.roundToInt().coerceAtLeast(1))
                 }
@@ -182,20 +207,24 @@ class MiniIntradayChart : JComponent() {
             // ── 均价线（先画，避免压住现价线）──
             g2.stroke = BasicStroke(1f)
             g2.color = avgLine
-            drawPolyline(g2, points.filter { it.hasAvg }.map { x(IntradayLiveSeries.tradeMinute(it.time)) to y(it.avg) })
+            drawPolyline(g2, points.filter { it.hasAvg }.map { x(axisMinute(it.time)) to y(it.avg) })
 
             // ── 现价线 + 面积 ──
             val valid = points.filter { it.value.isFinite() && it.value > 0 }
             if (valid.isNotEmpty()) {
+                // 竞价定格后可能只有一帧数据：从轴起点补一条水平线，避免图上只剩孤点
+                val drawPts = if (isAuctionAxis() && valid.size == 1)
+                    listOf(valid.first().copy(time = auctionStartSec), valid.first())
+                else valid
                 val line = Path2D.Float()
-                valid.forEachIndexed { idx, p ->
-                    val px = x(IntradayLiveSeries.tradeMinute(p.time))
+                drawPts.forEachIndexed { idx, p ->
+                    val px = x(axisMinute(p.time))
                     val py = y(p.value)
                     if (idx == 0) line.moveTo(px, py) else line.lineTo(px, py)
                 }
                 val area = Path2D.Float(line)
-                area.lineTo(x(IntradayLiveSeries.tradeMinute(valid.last().time)), (plotT + priceH).toFloat())
-                area.lineTo(x(IntradayLiveSeries.tradeMinute(valid.first().time)), (plotT + priceH).toFloat())
+                area.lineTo(x(axisMinute(drawPts.last().time)), (plotT + priceH).toFloat())
+                area.lineTo(x(axisMinute(drawPts.first().time)), (plotT + priceH).toFloat())
                 area.closePath()
                 g2.color = withAlpha(priceLine, 28)
                 g2.fill(area)
@@ -206,7 +235,7 @@ class MiniIntradayChart : JComponent() {
 
                 // 最新价标记
                 val last = valid.last()
-                val lx = x(IntradayLiveSeries.tradeMinute(last.time))
+                val lx = x(axisMinute(last.time))
                 val ly = y(last.value)
                 g2.color = if (last.value >= center) upColor() else downColor()
                 g2.fillOval(lx.toInt() - 2, ly.toInt() - 2, 4, 4)
@@ -215,7 +244,7 @@ class MiniIntradayChart : JComponent() {
             // ── 十字光标 ──
             val hp = hoverPoint
             if (hp != null) {
-                val hx = x(IntradayLiveSeries.tradeMinute(hp.time))
+                val hx = x(axisMinute(hp.time))
                 val hy = y(hp.value)
                 g2.color = crossLine
                 g2.stroke = BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER,
@@ -231,8 +260,8 @@ class MiniIntradayChart : JComponent() {
     }
 
     private fun drawHoverBox(g2: Graphics2D, p: ChartPoint, center: Double, w: Int, top: Int) {
-        val minute = IntradayLiveSeries.tradeMinute(p.time)
-        val clock = minuteLabel(minute)
+        val minute = axisMinute(p.time)
+        val clock = axisLabel(minute)
         val pct = if (center > 0) (p.value - center) / center * 100 else 0.0
         val vol = if (p.hasVolume) "%.0f手".format(java.util.Locale.ROOT, p.volume / 100) else "--"
         val avg = if (p.hasAvg) fmtPrice(p.avg) else "--"
@@ -275,12 +304,43 @@ class MiniIntradayChart : JComponent() {
         if (v >= 1000) String.format(java.util.Locale.ROOT, "%.2f", v)
         else String.format(java.util.Locale.ROOT, "%.3f", v)
 
+    /** 十字光标时间：竞价轴显示 9:15–9:25 实际时分秒，常规轴显示交易分钟对应时钟 */
+    private fun axisLabel(minute: Int): String {
+        if (isAuctionAxis()) {
+            val sec = auctionStartSec +
+                (minute.toDouble() / IntradayLiveSeries.CLOSE_MINUTE * (auctionEndSec - auctionStartSec)).toLong()
+            val t = Instant.ofEpochSecond(sec).atZone(CN_ZONE).toLocalTime()
+            return String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", t.hour, t.minute, t.second)
+        }
+        return minuteLabel(minute)
+    }
+
     private fun minuteLabel(minute: Int): String {
         val total = if (minute <= 120) 9 * 60 + 30 + minute else 13 * 60 + (minute - 120)
         return String.format(java.util.Locale.ROOT, "%02d:%02d", total / 60, total % 60)
     }
 
+    /** 竞价图左上角阶段标注，避免与普通分时图混淆 */
+    private fun drawAuctionBadge(g2: Graphics2D, x: Int, y: Int) {
+        val t = Instant.ofEpochSecond(points.lastOrNull()?.time ?: return).atZone(CN_ZONE).toLocalTime()
+        val m = t.hour * 60 + t.minute
+        val phase = when {
+            m >= 9 * 60 + 25 -> L10n.auctionFrozen
+            m >= 9 * 60 + 20 -> L10n.auctionNoCancel
+            else -> L10n.auctionCanCancel
+        }
+        val text = "${L10n.auctionTitle} $phase"
+        val fm = g2.fontMetrics
+        val tw = fm.stringWidth(text) + 10
+        val th = fm.height + 4
+        g2.color = withAlpha(UIManager.getColor("Table.background") ?: Color.WHITE, 230)
+        g2.fillRoundRect(x + 2, y + 2, tw, th, 4, 4)
+        g2.color = axisText
+        g2.drawString(text, x + 7, y + 2 + fm.ascent + 1)
+    }
+
     private companion object {
+        private val CN_ZONE = ZoneId.of("Asia/Shanghai")
         const val PAD_LEFT = 46
         const val PAD_RIGHT = 48
         const val NARROW_PAD_LEFT = 38
@@ -292,6 +352,11 @@ class MiniIntradayChart : JComponent() {
             Triple(120, "11:30/13:00", 2),
             Triple(180, "14:00", 2),
             Triple(240, "15:00", 1)
+        )
+        val AUCTION_TIME_LABELS = listOf(
+            Triple(0, "09:15", 0),
+            Triple(120, "09:20", 2),
+            Triple(240, "09:25", 1)
         )
     }
 }
