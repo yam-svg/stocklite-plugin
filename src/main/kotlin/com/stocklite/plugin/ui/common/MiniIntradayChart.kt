@@ -25,6 +25,8 @@ import kotlin.math.roundToInt
 /**
  * 行内分时图（Java2D，无 JCEF）：昨收对称轴、现价线、均价线、分钟量柱与十字光标。
  * 横轴按 240 个交易分钟压缩午休；数据为空时显示占位文案。
+ * 零轴线（昨收 0% 基准）与详情大图同规则：仅在昨收有效且设置开启时以虚线突出显示；
+ * 无昨收时退化为纯价格坐标且不显示 ±% 刻度，集合竞价轴沿用同一判定。
  */
 class MiniIntradayChart : JComponent() {
 
@@ -41,6 +43,8 @@ class MiniIntradayChart : JComponent() {
     private val priceLine = JBColor(Color(0x2F6FDD), Color(0x74A8FF))
     private val avgLine   = JBColor(Color(0xE0A030), Color(0xE8B84A))
     private val crossLine = JBColor(Color(0x9AA0A6), Color(0x8A9099))
+    /** 零轴线（昨收 0% 基准）：与详情大图 createPriceLine(0) 的 #666688 同色系，明显区别于浅灰网格 */
+    private val zeroLine = JBColor(Color(0x666688), Color(0x9AA2C8))
 
     init {
         isOpaque = false
@@ -70,6 +74,12 @@ class MiniIntradayChart : JComponent() {
     }
 
     private fun isAuctionAxis() = auctionStartSec > 0 && auctionEndSec > auctionStartSec
+
+    /** 是否有有效昨收基准：决定坐标系是否以昨收为 0%（与详情大图 baseline 模式一致） */
+    private fun hasBaseline() = prevClose > 0
+
+    /** 零轴线是否展示：昨收有效且设置中「日内走势图显示零轴线」开启；竞价轴沿用同一判定 */
+    private fun zeroLineVisible() = hasBaseline() && StockliteState.getInstance().enableChartZeroLine
 
     /** 时间 → 横轴 0..240；竞价轴按 9:15–9:25 线性映射，常规轴按交易分钟压缩午休 */
     private fun axisMinute(epochSec: Long): Int =
@@ -123,7 +133,7 @@ class MiniIntradayChart : JComponent() {
                 return
             }
 
-            // ── 价格区间：以昨收为轴心对称，保证零轴居中 ──
+            // ── 价格区间：有昨收基准时以其为轴心对称（零轴居中）；无基准时纯价格自适应 ──
             var hi = Double.NEGATIVE_INFINITY
             var lo = Double.POSITIVE_INFINITY
             for (p in points) {
@@ -135,13 +145,28 @@ class MiniIntradayChart : JComponent() {
                 g2.drawString("暂无分时数据", PAD_LEFT, h / 2)
                 return
             }
-            val center = if (prevClose > 0) prevClose else (hi + lo) / 2
-            val half = maxOf(abs(hi - center), abs(center - lo), center * 0.002, 1e-4)
+            val baseline = hasBaseline()
+            val center = if (baseline) prevClose else (hi + lo) / 2
+            val half = if (baseline)
+                maxOf(abs(hi - center), abs(center - lo), center * 0.002, 1e-4)
+            else
+                // 无昨收：按实际价格区间上下各留 15% 余量，避免曲线贴边
+                maxOf((hi - lo) / 2 * 1.15, center * 0.002, 1e-4)
             val priceTopVal = center + half
             val priceBottomVal = center - half
             fun y(price: Double) =
                 (plotT + (priceTopVal - price) / (2 * half) * priceH).toFloat()
             fun x(minute: Int) = (plotL + plotW.toDouble() * minute / IntradayLiveSeries.CLOSE_MINUTE).toFloat()
+
+            /** 零轴线：深色虚线，画在面积填充之后、现价线之前，既不被半透明面积淹没也不遮挡曲线 */
+            fun strokeZeroLine() {
+                g2.color = zeroLine
+                g2.stroke = BasicStroke(1.2f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER,
+                    10f, floatArrayOf(5f, 4f), 0f)
+                val zy = y(center).toInt()
+                g2.drawLine(plotL, zy, plotL + plotW, zy)
+                g2.stroke = BasicStroke(1f)
+            }
 
             // ── 网格与刻度 ──
             g2.stroke = BasicStroke(1f)
@@ -149,24 +174,23 @@ class MiniIntradayChart : JComponent() {
                 listOf(priceTopVal, center, priceBottomVal)
             else
                 listOf(priceTopVal, center + half / 2, center, center - half / 2, priceBottomVal)
-            val centerIdx = if (priceH < 60) 1 else 2
-            for ((i, v) in levels.withIndex()) {
+            // 零轴线：仅昨收有效且设置开启时单独绘制；普通网格一律浅灰实线
+            val showZeroLine = zeroLineVisible()
+            for (v in levels) {
                 val yy = y(v)
                 g2.color = grid
-                if (i == centerIdx) {
-                    g2.stroke = BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER,
-                        10f, floatArrayOf(3f, 3f), 0f)
-                } else {
-                    g2.stroke = BasicStroke(1f)
-                }
+                g2.stroke = BasicStroke(1f)
                 g2.drawLine(plotL, yy.toInt(), plotL + plotW, yy.toInt())
                 g2.stroke = BasicStroke(1f)
                 g2.color = axisText
                 g2.drawString(fmtPrice(v), 1, yy.toInt() + 4)
-                val pct = if (center > 0) (v - center) / center * 100 else 0.0
-                val pctStr = String.format(java.util.Locale.ROOT, "%+.2f%%", pct)
-                val tw = g2.fontMetrics.stringWidth(pctStr)
-                g2.drawString(pctStr, w - tw - 1, yy.toInt() + 4)
+                // ±% 刻度只在有昨收基准时有意义（坐标以昨收为 0%）；无基准时右侧留空
+                if (baseline) {
+                    val pct = (v - center) / center * 100
+                    val pctStr = String.format(java.util.Locale.ROOT, "%+.2f%%", pct)
+                    val tw = g2.fontMetrics.stringWidth(pctStr)
+                    g2.drawString(pctStr, w - tw - 1, yy.toInt() + 4)
+                }
             }
             for (m in if (isAuctionAxis()) listOf(120) else listOf(60, 120, 180)) {
                 g2.color = grid
@@ -228,16 +252,19 @@ class MiniIntradayChart : JComponent() {
                 area.closePath()
                 g2.color = withAlpha(priceLine, 28)
                 g2.fill(area)
+                // 零轴线压在面积之上、现价线之下，保证可见又不遮挡曲线
+                if (showZeroLine) strokeZeroLine()
                 g2.color = priceLine
                 g2.stroke = BasicStroke(1.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
                 g2.draw(line)
                 g2.stroke = BasicStroke(1f)
 
-                // 最新价标记
+                // 最新价标记：涨跌色以昨收为基准；无昨收时退化为首点，避免拿价格中点当基准
                 val last = valid.last()
                 val lx = x(axisMinute(last.time))
                 val ly = y(last.value)
-                g2.color = if (last.value >= center) upColor() else downColor()
+                val colorRef = if (baseline) prevClose else (valid.firstOrNull()?.value ?: center)
+                g2.color = if (last.value >= colorRef) upColor() else downColor()
                 g2.fillOval(lx.toInt() - 2, ly.toInt() - 2, 4, 4)
             }
 
@@ -252,20 +279,23 @@ class MiniIntradayChart : JComponent() {
                 g2.drawLine(hx.toInt(), plotT, hx.toInt(), priceBottom + volH + 4)
                 g2.stroke = BasicStroke(1f)
                 g2.fillOval(hx.toInt() - 3, hy.toInt() - 3, 6, 6)
-                drawHoverBox(g2, hp, center, w, plotT)
+                drawHoverBox(g2, hp, w, plotT)
             }
         } finally {
             g2.dispose()
         }
     }
 
-    private fun drawHoverBox(g2: Graphics2D, p: ChartPoint, center: Double, w: Int, top: Int) {
+    private fun drawHoverBox(g2: Graphics2D, p: ChartPoint, w: Int, top: Int) {
         val minute = axisMinute(p.time)
         val clock = axisLabel(minute)
-        val pct = if (center > 0) (p.value - center) / center * 100 else 0.0
+        // 无昨收基准时不显示涨跌幅：此时价格中点并非 0%，显示会误导
+        val pctTxt = if (hasBaseline())
+            "  ${String.format(java.util.Locale.ROOT, "%+.2f%%", (p.value - prevClose) / prevClose * 100)}"
+        else ""
         val vol = if (p.hasVolume) "%.0f手".format(java.util.Locale.ROOT, p.volume / 100) else "--"
         val avg = if (p.hasAvg) fmtPrice(p.avg) else "--"
-        val text = "$clock  ${fmtPrice(p.value)}  ${String.format(java.util.Locale.ROOT, "%+.2f%%", pct)}  均$avg  量$vol"
+        val text = "$clock  ${fmtPrice(p.value)}$pctTxt  均$avg  量$vol"
         val fm = g2.fontMetrics
         val tw = fm.stringWidth(text) + 10
         val th = fm.height + 6
