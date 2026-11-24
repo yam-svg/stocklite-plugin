@@ -213,12 +213,35 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     fun getColumnWidth(key: String): Int? = columnWidths.find { it.key == key }?.width
 
+    /**
+     * 拖动列宽会连续触发（每秒数十次），不能每次都做跨进程文件 I/O。
+     * 这里只更新内存并把 delta 记入待落盘队列，由 [flushPendingMutations] 在跨进程事务内
+     * （syncLocked 合并远端之后、writeLocked 落盘之前）重放——保证本地列宽改动不会被
+     * 另一进程的并发写入（行情快照等）通过 syncLocked 覆盖掉。
+     */
+    @Transient private val pendingColumnWidths = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     fun setColumnWidth(key: String, width: Int) {
         val existing = columnWidths.find { it.key == key }
         if (existing != null) existing.width = width
         else columnWidths.add(ColumnWidthEntry().also { it.key = key; it.width = width })
-        // 拖动列宽会连续触发，不做同步事务，交给后台合并落盘
+        pendingColumnWidths[key] = width
         StockliteDataStore.getInstance().markDirty()
+    }
+
+    /**
+     * 跨进程事务内、syncLocked 合并远端之后调用：把本进程未落盘的 delta 重放到内存，
+     * 再由 writeLocked 落盘。列宽拖动等高频写入用此机制，其余离散改动直接走 [mutation]。
+     */
+    internal fun flushPendingMutations() {
+        if (pendingColumnWidths.isEmpty()) return
+        val snapshot = HashMap(pendingColumnWidths)
+        pendingColumnWidths.clear()
+        for ((key, width) in snapshot) {
+            val existing = columnWidths.find { it.key == key }
+            if (existing != null) existing.width = width
+            else columnWidths.add(ColumnWidthEntry().also { it.key = key; it.width = width })
+        }
     }
 
     // ── 价格提醒 CRUD ──

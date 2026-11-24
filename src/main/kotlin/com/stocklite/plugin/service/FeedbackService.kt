@@ -56,10 +56,12 @@ object FeedbackService {
     /** 本机匿名设备标识：首次使用生成并持久化，删除重装后视为新用户 */
     private fun ensureDeviceId(): String {
         val state = StockliteState.getInstance()
-        if (state.feedbackDeviceId.isBlank()) {
-            state.feedbackDeviceId = UUID.randomUUID().toString()
+        if (state.feedbackDeviceId.isNotBlank()) return state.feedbackDeviceId
+        // 事务内复核并落盘：两窗口同时首次提交时，syncLocked 后只生成一个设备号
+        return state.mutation {
+            if (state.feedbackDeviceId.isBlank()) state.feedbackDeviceId = UUID.randomUUID().toString()
+            state.feedbackDeviceId
         }
-        return state.feedbackDeviceId
     }
 
     /**

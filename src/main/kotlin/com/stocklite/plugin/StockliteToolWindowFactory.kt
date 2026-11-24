@@ -12,6 +12,7 @@ import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.ui.content.ContentFactory
 import com.stocklite.plugin.service.StealthTitleService
+import com.stocklite.plugin.settings.SettingsPreloader
 import com.stocklite.plugin.settings.StockliteConfigurable
 import com.stocklite.plugin.ui.StocklitePanel
 import com.stocklite.plugin.ui.dialogs.OnboardingDialog
@@ -66,7 +67,8 @@ class StockliteToolWindowFactory : ToolWindowFactory {
             }
             override fun actionPerformed(e: AnActionEvent) {
                 val st = stealthState()
-                st.stealthMode = com.stocklite.plugin.util.StealthName.cycle(st.stealthMode)
+                // 事务内读改写，避免另一窗口并发写入把切换结果覆盖回去
+                st.mutation { st.stealthMode = com.stocklite.plugin.util.StealthName.cycle(st.stealthMode) }
                 st.notifyStealthChanged()
             }
         }
@@ -90,5 +92,9 @@ class StockliteToolWindowFactory : ToolWindowFactory {
         }
 
         (toolWindow as? ToolWindowEx)?.setTitleActions(listOf(guideAction, stealthAction, settingsAction))
+
+        // 后台预热设置页类：用户点开工具窗口后很可能马上点齿轮，提前把冷加载的磁盘 I/O
+        // 移出 EDT，避免首次打开设置时卡顿十余秒。幂等，失败无副作用。
+        SettingsPreloader.scheduleAsync()
     }
 }

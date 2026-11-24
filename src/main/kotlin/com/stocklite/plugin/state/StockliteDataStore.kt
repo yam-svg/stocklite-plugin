@@ -122,6 +122,9 @@ class StockliteDataStore : Disposable {
      */
     fun <T> transaction(s: StockliteState, block: () -> T): Pair<T, Boolean> = withFileLock {
         val remoteApplied = syncLocked(s)
+        // 合并远端之后、写入之前重放本进程未落盘的 delta（列宽等高频写入），
+        // 否则 syncLocked 会把刚改到内存、尚未落盘的本地值覆盖回磁盘旧值。
+        s.flushPendingMutations()
         var result: T? = null
         var failure: Throwable? = null
         try {
@@ -350,7 +353,13 @@ class StockliteDataStore : Disposable {
         poller.shutdownNow()
         val s = state ?: return
         try {
-            withFileLock { writeLocked(s) }
+            withFileLock {
+                // 退出前先合并其他进程的最新写入，再重放本地未落盘 delta，最后落盘；
+                // 避免后退出的进程用自己可能过时的内存整份覆盖磁盘。
+                syncLocked(s)
+                s.flushPendingMutations()
+                writeLocked(s)
+            }
         } catch (_: Throwable) {
         }
     }

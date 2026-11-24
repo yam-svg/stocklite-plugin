@@ -10,6 +10,7 @@ import com.stocklite.plugin.service.PortfolioWatcherService
 import com.stocklite.plugin.service.StealthTitleService
 import com.stocklite.plugin.service.StockAlertWatcherService
 import com.stocklite.plugin.service.UsageStatsService
+import com.stocklite.plugin.settings.SettingsPreloader
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.AlertManager
 import com.stocklite.plugin.util.UpdateChecker
@@ -45,12 +46,21 @@ class StockliteStartupActivity : StartupActivity.DumbAware {
 
         // 匿名使用统计：启动后延时上报一次，之后每 5 分钟心跳；关闭时服务内部直接跳过
         app.getService(UsageStatsService::class.java)
+
+        // 设置页类预热：避开 IDE 启动 I/O 高峰后在后台加载，确保用户首次打开
+        // 设置（无论从齿轮还是 IDE 设置入口）时 EDT 不再承担冷加载的磁盘开销。
+        SettingsPreloader.scheduleAsync(delayMs = 12_000)
     }
 
     private fun showOnboardingHintOnceForNewUsers() {
         val state = StockliteState.getInstance()
         if (state.onboardingHintShown) return
-        state.onboardingHintShown = true
-        if (!state.hadPersistedConfig) AlertManager.notifyOnboardingHint()
+        val shouldShow = !state.hadPersistedConfig
+        // 事务内复核置位，避免两窗口同时首次启动各弹一次、且标记被并发覆盖丢失
+        state.mutation {
+            if (state.onboardingHintShown) return@mutation
+            state.onboardingHintShown = true
+        }
+        if (shouldShow) AlertManager.notifyOnboardingHint()
     }
 }

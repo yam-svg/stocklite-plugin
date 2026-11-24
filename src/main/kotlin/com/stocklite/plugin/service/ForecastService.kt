@@ -130,11 +130,14 @@ object ForecastService {
     }
 
     private fun persistSentiment(s: SentimentSnapshot) = try {
-        StockliteState.getInstance().apply {
-            sentimentJson = JSONObject()
-                .put("date", s.date).put("score", s.score)
-                .put("factors", JSONArray(factorsToJson(s.factors))).toString()
-            sentimentDate = s.date
+        val json = JSONObject()
+            .put("date", s.date).put("score", s.score)
+            .put("factors", JSONArray(factorsToJson(s.factors))).toString()
+        // 事务内落盘，避免另一窗口并发写入把情绪快照覆盖回旧值
+        StockliteState.getInstance().mutation {
+            val st = StockliteState.getInstance()
+            st.sentimentJson = json
+            st.sentimentDate = s.date
         }
     } catch (_: Exception) { Unit }
 
@@ -229,18 +232,21 @@ object ForecastService {
         // ── 落库（同日唯一：终版覆盖隔夜初版；超量裁旧）──
         // JSON 必须在删除旧记录之前构建成功，否则任何意外都会把当日初版一并丢掉
         val factorsJson = factorsToJson(factors)
-        state.forecastHistory.removeAll { it.kind == "PRE" && it.date == today }
-        state.forecastHistory += ForecastRecordData().apply {
-            date = today
-            this.generatedAt = forecast.generatedAt
-            this.score = forecast.score
-            direction = directionOf(forecast.score)
-            kind = "PRE"; gapPct = forecast.gapPct
-            this.factorsJson = factorsJson
-            finalized = finalizeNow
+        // 事务内读改写，避免另一窗口并发写入把新研判记录覆盖丢失
+        state.mutation {
+            state.forecastHistory.removeAll { it.kind == "PRE" && it.date == today }
+            state.forecastHistory += ForecastRecordData().apply {
+                date = today
+                this.generatedAt = forecast.generatedAt
+                this.score = forecast.score
+                direction = directionOf(forecast.score)
+                kind = "PRE"; gapPct = forecast.gapPct
+                this.factorsJson = factorsJson
+                finalized = finalizeNow
+            }
+            if (state.forecastHistory.size > MAX_RECORDS)
+                state.forecastHistory = ArrayList(state.forecastHistory.takeLast(MAX_RECORDS))
         }
-        if (state.forecastHistory.size > MAX_RECORDS)
-            state.forecastHistory = ArrayList(state.forecastHistory.takeLast(MAX_RECORDS))
         return forecast
     }
 
@@ -260,30 +266,34 @@ object ForecastService {
      * 保留进跳空账本，全天方向则因 actualPct 为 NaN 不进统计——宁缺毋假。
      */
     fun settleForecasts() {
-        val state = StockliteState.getInstance()
-        val pending = state.forecastHistory.filterNot { it.settled }
-        if (pending.isEmpty()) return
+        // 网络请求放在事务外，避免持有跨进程文件锁期间阻塞
         val barDate = MarketDataService.getAshareLastBarDate() ?: return
         val snap = MarketDataService.getTencentIndexSnapshot(SETTLE_INDEX)
         val afterClose = ZonedDateTime.now(shZone).toLocalTime() >= LocalTime.of(15, 0)
-        for (r in pending) {
-            if (r.date > barDate) continue   // 研判日期还没到（理论上不会发生，防御）
-            if (r.date == barDate && snap != null) {
-                val openPct = if (snap.third > 0) (snap.third - snap.second) / snap.second * 100 else Double.NaN
-                if (openPct.isNaN()) continue   // 尚未开盘，等开盘后再结
-                r.openPct = openPct
-                if (!r.gapPct.isNaN()) r.openHit = gapState(r.gapPct) == gapState(openPct)
-                if (!afterClose) continue       // 方向用收盘价判定，未到收盘本轮只结跳空
-                r.actualPct = (snap.first - snap.second) / snap.second * 100
-                val flat = kotlin.math.abs(r.actualPct) <= DAY_FLAT_BAND
-                r.correct = when (r.direction) {
-                    "BULL" -> r.actualPct > DAY_FLAT_BAND
-                    "BEAR" -> r.actualPct < -DAY_FLAT_BAND
-                    else -> flat
+        StockliteState.getInstance().mutation {
+            val state = StockliteState.getInstance()
+            // 事务内重新过滤：syncLocked 可能替换 forecastHistory 引用，避免改到已失效的旧对象
+            val pending = state.forecastHistory.filterNot { it.settled }
+            if (pending.isEmpty()) return@mutation
+            for (r in pending) {
+                if (r.date > barDate) continue   // 研判日期还没到（理论上不会发生，防御）
+                if (r.date == barDate && snap != null) {
+                    val openPct = if (snap.third > 0) (snap.third - snap.second) / snap.second * 100 else Double.NaN
+                    if (openPct.isNaN()) continue   // 尚未开盘，等开盘后再结
+                    r.openPct = openPct
+                    if (!r.gapPct.isNaN()) r.openHit = gapState(r.gapPct) == gapState(openPct)
+                    if (!afterClose) continue       // 方向用收盘价判定，未到收盘本轮只结跳空
+                    r.actualPct = (snap.first - snap.second) / snap.second * 100
+                    val flat = kotlin.math.abs(r.actualPct) <= DAY_FLAT_BAND
+                    r.correct = when (r.direction) {
+                        "BULL" -> r.actualPct > DAY_FLAT_BAND
+                        "BEAR" -> r.actualPct < -DAY_FLAT_BAND
+                        else -> flat
+                    }
+                    r.settled = true
+                } else {
+                    r.settled = true   // 错过的历史日期：结而不统计（已结出的跳空数值仍进跳空账本）
                 }
-                r.settled = true
-            } else {
-                r.settled = true   // 错过的历史日期：结而不统计（已结出的跳空数值仍进跳空账本）
             }
         }
     }

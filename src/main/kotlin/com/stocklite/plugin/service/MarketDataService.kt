@@ -2182,12 +2182,14 @@ object MarketDataService {
     /** 按日期写入三市全天成交额，只保留最近 15 个交易日 */
     private fun recordTurnoverHistory(date: String, turnover: Double) {
         try {
-            val map = readTurnoverHistory() ?: sortedMapOf()
-            map[date] = turnover
-            while (map.size > 15) map.remove(map.keys.first())
-            val o = JSONObject(map as Map<*, *>)
-            o.put("__v", 3)
-            StockliteState.getInstance().turnoverHistoryJson = o.toString()
+            StockliteState.getInstance().mutation {
+                val map = readTurnoverHistory() ?: sortedMapOf()
+                map[date] = turnover
+                while (map.size > 15) map.remove(map.keys.first())
+                val o = JSONObject(map as Map<*, *>)
+                o.put("__v", 3)
+                StockliteState.getInstance().turnoverHistoryJson = o.toString()
+            }
         } catch (_: Exception) { /* 记录失败不影响本次展示 */ }
     }
 
@@ -2594,6 +2596,8 @@ object MarketDataService {
             val state = StockliteState.getInstance()
             state.breadthSnapshotJson = json.toString()
             state.breadthSnapshotTime = System.currentTimeMillis()
+            // 行情快照刷新频繁（秒级），仅置脏交由后台合并落盘；下次刷新会自愈偶发覆盖
+            StockliteDataStore.getInstance().markDirty()
         } catch (_: Exception) { /* 持久化失败不影响本次展示 */ }
     }
 

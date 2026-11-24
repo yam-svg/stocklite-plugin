@@ -821,69 +821,74 @@ class StockliteConfigurable : Configurable {
         val prevStealthUi = state.stealthUiText
         val prevRenameEnabled = state.stealthRenameEnabled
         val prevStealthName = state.stealthDisplayName
-        // 设置页拦截了取消最后一列；这里仍兜底默认列，避免异常状态下出现零列表格
-        state.stockVisibleColumns = ArrayList(
-            stockBoxes.filter { it.value.isSelected }.keys.sorted()
-                .ifEmpty { StockliteState.DEFAULT_STOCK_COLUMNS.sorted() })
-        state.fundVisibleColumns = ArrayList(
-            fundBoxes.filter { it.value.isSelected }.keys.sorted()
-                .ifEmpty { StockliteState.DEFAULT_FUND_COLUMNS.sorted() })
-        // 保存完整可见列集合后，旧版"仅在列表里存可选列"的兼容合并逻辑不再生效
-        state.columnSelectionV2 = true
-        state.showStockCodeInName = stockShowCodeCheckBox.isSelected
-        state.colorScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
-        state.customUpColor   = colorToHex(pendingCustomUp)
-        state.customDownColor = colorToHex(pendingCustomDown)
-        state.language    = langRadios.entries.firstOrNull  { it.value.isSelected }?.key ?: "ZH"
-        state.stealthMode = stealthRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "OFF"
-        state.stealthUiText = stealthUiCheckBox.isSelected
-        state.stealthRenameEnabled = stealthRenameCheckBox.isSelected
-        state.stealthDisplayName = stealthNameField.text.trim()
-        state.refreshIntervalStock  = stockIntervalSpinner.value  as Int
-        state.refreshIntervalBook   = bookIntervalSpinner.value   as Int
-        state.refreshIntervalFund   = fundIntervalSpinner.value   as Int
-        state.refreshIntervalGlobal = globalIntervalSpinner.value as Int
-        state.refreshIntervalCrypto = cryptoIntervalSpinner.value as Int
-        state.enableFundPanel     = fundPanelCheckBox.isSelected
-        state.enableFuturePanel   = futurePanelCheckBox.isSelected
-        state.enableGlobalPanel   = globalPanelCheckBox.isSelected
-        state.hiddenGlobalIndexes = ArrayList(pendingHiddenGlobalIndexes.sorted())
-        state.enabledOptionalIndexes = ArrayList(pendingOptionalGlobalIndexes.sorted())
-        state.enableCryptoPanel   = cryptoPanelCheckBox.isSelected
-        state.enableSectorPanel   = sectorPanelCheckBox.isSelected
-        state.enableShortTermPanel = shortTermPanelCheckBox.isSelected
-        state.enableShortTermAi    = shortTermAiCheckBox.isSelected
-        state.enableIpoPanel      = ipoPanelCheckBox.isSelected
-        state.enableUsMarketPanel = usMarketPanelCheckBox.isSelected
-        state.enableApiLogPanel   = apiLogPanelCheckBox.isSelected
-        state.enableChatPanel     = chatPanelCheckBox.isSelected
-        state.enablePriceAlerts        = alertsCheckBox.isSelected
-        state.enableFundNavAlert       = fundNavAlertCheckBox.isSelected
-        state.enablePortfolioStatusBar = portfolioBarCheckBox.isSelected
+        // 所有设置字段在跨进程事务内一次性「读远端 → 改内存 → 立即落盘」：
+        // 避免改完只置脏、延迟落盘期间被另一窗口的并发写入通过 syncLocked 覆盖回旧值。
+        state.mutation {
+            // 设置页拦截了取消最后一列；这里仍兜底默认列，避免异常状态下出现零列表格
+            state.stockVisibleColumns = ArrayList(
+                stockBoxes.filter { it.value.isSelected }.keys.sorted()
+                    .ifEmpty { StockliteState.DEFAULT_STOCK_COLUMNS.sorted() })
+            state.fundVisibleColumns = ArrayList(
+                fundBoxes.filter { it.value.isSelected }.keys.sorted()
+                    .ifEmpty { StockliteState.DEFAULT_FUND_COLUMNS.sorted() })
+            // 保存完整可见列集合后，旧版"仅在列表里存可选列"的兼容合并逻辑不再生效
+            state.columnSelectionV2 = true
+            state.showStockCodeInName = stockShowCodeCheckBox.isSelected
+            state.colorScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
+            state.customUpColor   = colorToHex(pendingCustomUp)
+            state.customDownColor = colorToHex(pendingCustomDown)
+            state.language    = langRadios.entries.firstOrNull  { it.value.isSelected }?.key ?: "ZH"
+            state.stealthMode = stealthRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "OFF"
+            state.stealthUiText = stealthUiCheckBox.isSelected
+            state.stealthRenameEnabled = stealthRenameCheckBox.isSelected
+            state.stealthDisplayName = stealthNameField.text.trim()
+            state.refreshIntervalStock  = stockIntervalSpinner.value  as Int
+            state.refreshIntervalBook   = bookIntervalSpinner.value   as Int
+            state.refreshIntervalFund   = fundIntervalSpinner.value   as Int
+            state.refreshIntervalGlobal = globalIntervalSpinner.value as Int
+            state.refreshIntervalCrypto = cryptoIntervalSpinner.value as Int
+            state.enableFundPanel     = fundPanelCheckBox.isSelected
+            state.enableFuturePanel   = futurePanelCheckBox.isSelected
+            state.enableGlobalPanel   = globalPanelCheckBox.isSelected
+            state.hiddenGlobalIndexes = ArrayList(pendingHiddenGlobalIndexes.sorted())
+            state.enabledOptionalIndexes = ArrayList(pendingOptionalGlobalIndexes.sorted())
+            state.enableCryptoPanel   = cryptoPanelCheckBox.isSelected
+            state.enableSectorPanel   = sectorPanelCheckBox.isSelected
+            state.enableShortTermPanel = shortTermPanelCheckBox.isSelected
+            state.enableShortTermAi    = shortTermAiCheckBox.isSelected
+            state.enableIpoPanel      = ipoPanelCheckBox.isSelected
+            state.enableUsMarketPanel = usMarketPanelCheckBox.isSelected
+            state.enableApiLogPanel   = apiLogPanelCheckBox.isSelected
+            state.enableChatPanel     = chatPanelCheckBox.isSelected
+            state.enablePriceAlerts        = alertsCheckBox.isSelected
+            state.enableFundNavAlert       = fundNavAlertCheckBox.isSelected
+            state.enablePortfolioStatusBar = portfolioBarCheckBox.isSelected
+            state.enableChartMA = chartMACheckBox.isSelected
+            state.enableChartVolume = chartVolumeCheckBox.isSelected
+            state.enableChartZeroLine = chartZeroLineCheckBox.isSelected
+            state.enableChartIntradayAvg = chartIntradayAvgCheckBox.isSelected
+            state.showTradeMarkers = tradeMarkerCheckBox.isSelected
+            state.enableSealLots = sealLotsCheckBox.isSelected
+            state.enableSealShrinkAlert = sealShrinkCheckBox.isSelected
+            state.sealAlertHoldingOnly  = sealHoldingOnlyCheckBox.isSelected
+            state.enableUpdateNotify    = updateNotifyCheckBox.isSelected
+            // 未填 API Key 时开关显示为关闭，此时不覆写已保存的设定，填入 Key 后自动恢复
+            if (String(apiKeyField.password).isNotBlank()) state.enableAiAnalysisBar = aiBarCheckBox.isSelected
+            state.enableAiDeepAnalysis   = aiDeepAnalysisCheckBox.isSelected
+            state.deepseekApiKey     = String(apiKeyField.password)
+            state.deepseekModel      = modelCombo.selectedItem?.toString() ?: "deepseek-chat"
+            state.aiInjectRealTimeData  = aiInjectDataCheckBox.isSelected
+            state.aiEnableWebSearch     = aiWebSearchCheckBox.isSelected
+            state.aiTavilyApiKey        = String(tavilyKeyField.password)
+            state.aiWebSearchMaxRounds  = webSearchRoundsSpinner.value as Int
+            state.aiEnableDeepReasoning = aiDeepReasonCheckBox.isSelected
+            state.aiMaxTokens           = aiMaxTokensSpinner.value as Int
+            state.enableUsageStats      = usageStatsCheckBox.isSelected
+        }
+        // 关闭状态栏组件后立即清空其渲染数据，避免残留
         if (!state.enablePortfolioStatusBar) PortfolioStatusWidget.update(0.0, 0.0, 0.0, emptyList())
-        state.enableChartMA = chartMACheckBox.isSelected
-        state.enableChartVolume = chartVolumeCheckBox.isSelected
-        state.enableChartZeroLine = chartZeroLineCheckBox.isSelected
-        state.enableChartIntradayAvg = chartIntradayAvgCheckBox.isSelected
-        state.showTradeMarkers = tradeMarkerCheckBox.isSelected
-        state.enableSealLots = sealLotsCheckBox.isSelected
-        state.enableSealShrinkAlert = sealShrinkCheckBox.isSelected
-        state.sealAlertHoldingOnly  = sealHoldingOnlyCheckBox.isSelected
-        state.enableUpdateNotify    = updateNotifyCheckBox.isSelected
         // 重新打开「新版本提醒」时立即补查一次，无需等待下一轮周期
         if (!prevUpdateNotify && state.enableUpdateNotify) UpdateChecker.checkNowAsync()
-        // 未填 API Key 时开关显示为关闭，此时不覆写已保存的设定，填入 Key 后自动恢复
-        if (String(apiKeyField.password).isNotBlank()) state.enableAiAnalysisBar = aiBarCheckBox.isSelected
-        state.enableAiDeepAnalysis   = aiDeepAnalysisCheckBox.isSelected
-        state.deepseekApiKey     = String(apiKeyField.password)
-        state.deepseekModel      = modelCombo.selectedItem?.toString() ?: "deepseek-chat"
-        state.aiInjectRealTimeData  = aiInjectDataCheckBox.isSelected
-        state.aiEnableWebSearch     = aiWebSearchCheckBox.isSelected
-        state.aiTavilyApiKey        = String(tavilyKeyField.password)
-        state.aiWebSearchMaxRounds  = webSearchRoundsSpinner.value as Int
-        state.aiEnableDeepReasoning = aiDeepReasonCheckBox.isSelected
-        state.aiMaxTokens           = aiMaxTokensSpinner.value as Int
-        state.enableUsageStats      = usageStatsCheckBox.isSelected
         // 面板开关或统计开关变化后立即刷新一次；重新开启统计时绕过节流
         if (state.enableUsageStats) {
             UsageStatsService.getInstance().requestPing(force = !prevUsageStats)

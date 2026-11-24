@@ -24,6 +24,10 @@ dependencies {
     // 隐秘模式：中文标的名转拼音。原库 promeg/tinypinyin 只发布在 JitPack 不在 Central，
     // 用 Central 上的同源码镜像 io.github.biezhi:TinyPinyin（同为 com.github.promeg.pinyinhelper.Pinyin API）
     implementation("io.github.biezhi:TinyPinyin:2.0.3.RELEASE")
+
+    // 并发持久化修复的回归测试：直接实例化 StockliteState / StockliteDataStore，
+    // 用两个 store 指向同一临时目录模拟双 IDE 窗口，不依赖 IDE 容器。
+    testImplementation("junit:junit:4.13.2")
 }
 
 intellij {
