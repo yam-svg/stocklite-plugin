@@ -95,6 +95,9 @@ object ChartDataService {
     // ── Public API ──────────────────────────────────────────────────────
 
     fun getStockIntraday(symbol: String, silent: Boolean = false): List<ChartPoint> {
+        // 同花顺情绪指数：股票页加入自选后与全球页共用 THS 分时源
+        if (symbol.equals(MarketDataService.THS_SENTIMENT_SYMBOL, ignoreCase = true))
+            return withApproxAvg(fetchThsSentimentIntraday())
         // 港股：hk07709 → 腾讯港股分时接口（新浪/Yahoo 均不支持港股 ETF 分时）
         if (symbol.startsWith("hk", ignoreCase = true)) {
             val hkCode = symbol.removePrefix("hk").removePrefix("HK")

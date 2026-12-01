@@ -704,6 +704,8 @@ class StockPanel : JPanel(BorderLayout()),
      * 规则：A 股代码前缀匹配常见 ETF/LOF 号段，或名称含"ETF"/"LOF"/"指数"。
      */
     private fun isEtfLike(symbol: String, name: String): Boolean {
+        // 同花顺情绪指数名称含"指数"，但不是基金，不能走基金持仓入口
+        if (isThsSentiment(symbol)) return false
         val code = symbol.lowercase()
         val etfPrefixes = listOf(
             "sh51", "sh15", "sh56", "sh58", "sh50",   // 沪市 ETF
@@ -721,6 +723,8 @@ class StockPanel : JPanel(BorderLayout()),
 
     private fun buildStockUrl(symbol: String): String {
         return when {
+            isThsSentiment(symbol) ->
+                "https://q.10jqka.com.cn/gn/detail/code/883404/"
             symbol.startsWith("sh") || symbol.startsWith("sz") -> {
                 // 东方财富：SH600519 / SZ000858
                 "https://quote.eastmoney.com/${symbol.uppercase()}.html"
@@ -1204,6 +1208,9 @@ class StockPanel : JPanel(BorderLayout()),
 
     private fun isCnSymbol(symbol: String) =
         symbol.startsWith("sh") || symbol.startsWith("sz") || symbol.startsWith("bj")
+
+    private fun isThsSentiment(symbol: String) =
+        symbol.equals(MarketDataService.THS_SENTIMENT_SYMBOL, ignoreCase = true)
 
     /** 展开行在单元格高度之外追加的面板高度（供 getCellRect 缩短单元格绘制区） */
     private fun inlineExtraForViewRow(viewRow: Int): Int {

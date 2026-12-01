@@ -286,6 +286,7 @@ object L10n {
     val futureDefaultGroup get() = s("常用外盘", "Popular")
     val stockDefaultGroup  get() = s("示例自选", "Starter")
     val fundDefaultGroup   get() = s("示例自选", "Starter")
+    val thsSentimentIndex  get() = s("同花顺情绪指数", "THS Sentiment Index")
     val dlgAddStock      get() = s("添加股票",     "Add Stock")
     val dlgEditStock     get() = s("编辑股票",     "Edit Stock")
     val dlgAddFund       get() = s("添加基金",     "Add Fund")

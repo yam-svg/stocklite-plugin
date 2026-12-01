@@ -2,6 +2,7 @@ package com.stocklite.plugin.service
 
 import com.stocklite.plugin.state.*
 import com.stocklite.plugin.util.HttpUtil
+import com.stocklite.plugin.util.L10n
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -654,7 +655,18 @@ object MarketDataService {
         // 北交所 bj 前缀与沪深同走新浪 A 股协议，字段布局一致
         val aShares  = symbols.filter { it.startsWith("sh") || it.startsWith("sz") || it.startsWith("bj") }
         val hkShares = symbols.filter { it.startsWith("hk") }
-        val usShares = symbols.filter { !it.startsWith("sh") && !it.startsWith("sz") && !it.startsWith("bj") && !it.startsWith("hk") }
+        val thsShares = symbols.filter { it.equals(THS_SENTIMENT_SYMBOL, ignoreCase = true) }
+        val usShares = symbols.filter {
+            !it.startsWith("sh") && !it.startsWith("sz") && !it.startsWith("bj") &&
+                !it.startsWith("hk") && !it.equals(THS_SENTIMENT_SYMBOL, ignoreCase = true)
+        }
+
+        // 同花顺情绪指数：THS 自有板块，股票页复用全球页的同一快照源
+        if (thsShares.isNotEmpty()) {
+            fetchThsSentimentStockQuote()?.let { q ->
+                thsShares.forEach { result[it] = if (it == THS_SENTIMENT_SYMBOL) q else q.copy(symbol = it) }
+            }
+        }
 
         // A股集合竞价窗口（9:15–9:30）内优先腾讯竞价源，取不到的回退新浪
         val aSharesViaSina = if (aShares.isNotEmpty() && isInAStockAuction()) {
@@ -1929,6 +1941,21 @@ object MarketDataService {
         return parsed ?: thsSentimentCache.takeIf { now - thsSentimentCacheAt < 600_000L }
     }
 
+    /** 股票页「同花顺情绪指数」快照：与全球面板共用缓存，涨跌幅换算昨收 */
+    private fun fetchThsSentimentStockQuote(): StockQuote? {
+        val (price, pct) = fetchThsSentimentQuote(System.currentTimeMillis()) ?: return null
+        val derivedPrev = if (pct <= -100.0) price else price / (1 + pct / 100.0)
+        val prev = if (derivedPrev.isFinite() && derivedPrev > 0) derivedPrev else price
+        return StockQuote(
+            symbol = THS_SENTIMENT_SYMBOL,
+            name = L10n.thsSentimentIndex,
+            price = price,
+            prevClose = prev,
+            change = price - prev,
+            changePercent = pct
+        )
+    }
+
     /** 同花顺 JSONP 包装：quotebridge_xxx({...}) */
     fun thsJsonBody(raw: String): String = raw.substringAfter('(').substringBeforeLast(')')
 
@@ -3093,9 +3120,22 @@ object MarketDataService {
         return false
     }
 
+    /** 搜索词是否指向同花顺情绪指数：代码、简称、英文简称或"情绪"关键词 */
+    private fun matchesThsSentiment(keyword: String): Boolean {
+        val k = keyword.trim().lowercase()
+        if (k.isEmpty()) return false
+        return k.contains("883404") || k.contains("ths") ||
+            k.contains("同花顺") || k.contains("情绪") || k.contains("sentiment")
+    }
+
     fun searchStocks(keyword: String): List<StockSearchResult> {
         if (keyword.isBlank()) return emptyList()
         val results = mutableListOf<StockSearchResult>()
+
+        // ── 0. 同花顺情绪指数：股票页也能像自选股一样添加（全球页同款指数）──
+        if (matchesThsSentiment(keyword)) {
+            results.add(StockSearchResult(THS_SENTIMENT_SYMBOL, L10n.thsSentimentIndex))
+        }
 
         // ── 1. 新浪搜索：A 股 + 港股（GBK 编码，速度最快）──
         try {
