@@ -191,6 +191,7 @@ class StockliteConfigurable : Configurable {
     private val stockColumns get() = listOf(
         "name"        to L10n.settingsStockName,
         "symbol"      to L10n.settingsOptStockSymbol,
+        "group"       to L10n.colGroup,
         "quantity"    to L10n.settingsOptStockQty,
         "cost"        to L10n.settingsOptStockCost,
         "price"       to L10n.settingsStockPrice,

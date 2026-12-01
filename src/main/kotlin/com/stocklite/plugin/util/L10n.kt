@@ -125,6 +125,7 @@ object L10n {
         "所属行业（优先取涨停池行业）", "Industry (limit-up pool industry preferred)")
     val colName        get() = s("名称",   "Name")
     val colSymbol      get() = s("代码",   "Symbol")
+    val colGroup       get() = s("分组",   "Group")
     val colPrice       get() = s("现价",   "Price")
     val colChangePct   get() = s("涨跌幅", "Change%")
     val colQty         get() = s("持仓",   "Qty")
@@ -178,6 +179,9 @@ object L10n {
     val tipResumeRefresh get() = s("恢复自动更新并立即刷新一次", "Resume automatic updates and refresh now")
     val tipRefreshPaused get() = s("行情已暂停更新，点击「继续刷新」恢复", "Updates paused — click Resume to continue")
     val btnManageGroups get() = s("管理分组", "Groups")
+    val btnNewGroup     get() = s("新建分组…", "New Group…")
+    val tipGroupCell    get() = s("点击标签筛选该分组；点击空白处维护分组或切换视图；右键「分组」批量维护",
+                                  "Click a tag to filter; click empty space to edit groups or switch views; right-click \"Group\" for bulk edit")
     val btnAddStock     get() = s("添加股票", "Add Stock")
     val btnAddFund      get() = s("添加基金", "Add Fund")
     val btnAddFuture    get() = s("添加期货", "Add Future")

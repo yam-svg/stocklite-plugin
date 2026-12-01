@@ -476,7 +476,6 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         val s = stocks.find { it.id == id }
         if (s != null) {
             val gids = normalizeGroupIds(groupIds)
-            val oldGroups = s.memberGroupIds().toSet()
             val prevUpdatedDate = if (s.updatedAt > 0)
                 java.time.Instant.ofEpochMilli(s.updatedAt).atZone(shZone).toLocalDate()
             else null
@@ -488,17 +487,8 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             val oldCost = s.costPrice
             s.costPrice = costPrice
             s.quantity = quantity
-            s.groupId = gids.firstOrNull() ?: ""
-            s.groupIds = gids.toMutableList()
+            applyGroupMembership(s, gids)
             s.updatedAt = now
-
-            // 同步组内顺序：移出的分组清理 id，新加入的分组追加到末尾
-            (oldGroups - gids.toSet()).forEach { gid ->
-                stockGroups.find { it.id == gid }?.memberOrder?.remove(id)
-            }
-            (gids - oldGroups).forEach { gid ->
-                stockGroups.find { it.id == gid }?.memberOrder?.let { if (id !in it) it.add(id) }
-            }
 
             // 自动生成交易记录
             val deltaQty = quantity - oldQty
@@ -509,6 +499,30 @@ class StockliteState : PersistentStateComponent<StockliteState> {
                 kotlin.math.abs(costPrice - oldCost) > 1e-8 ->
                     addTradeRecord(id, s.symbol, s.name, "ADJUST", costPrice, quantity, now, "成本调整")
             }
+        }
+        notifyDataChanged()
+    }
+
+    /** 更新所属分组：主分组取首项，并同步组内顺序（移出清理 id、新加入追加到末尾） */
+    private fun applyGroupMembership(s: StockData, gids: List<String>) {
+        val oldGroups = s.memberGroupIds().toSet()
+        s.groupId = gids.firstOrNull() ?: ""
+        s.groupIds = gids.toMutableList()
+        (oldGroups - gids.toSet()).forEach { gid ->
+            stockGroups.find { it.id == gid }?.memberOrder?.remove(s.id)
+        }
+        (gids - oldGroups).forEach { gid ->
+            stockGroups.find { it.id == gid }?.memberOrder?.let { if (s.id !in it) it.add(s.id) }
+        }
+    }
+
+    /**
+     * 仅调整分组归属（列表分组列 / 右键菜单使用），不触碰成本价、持仓与自动交易记录。
+     * 批量更新合并为一次事务落盘，多选改分组时避免逐条写共享文件。
+     */
+    fun setStocksGroups(updates: Map<String, List<String>>) = mutation {
+        updates.forEach { (id, rawGids) ->
+            stocks.find { it.id == id }?.let { applyGroupMembership(it, normalizeGroupIds(rawGids)) }
         }
         notifyDataChanged()
     }
@@ -875,7 +889,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         const val CUSTOM_UP_DEFAULT   = "#E53935"
         const val CUSTOM_DOWN_DEFAULT = "#2E9D4F"
 
-        /** 股票默认可见列（未配置过列设置时） */
+        /** 股票默认可见列（未配置过列设置时；分组列需在设置中手动开启） */
         val DEFAULT_STOCK_COLUMNS = setOf("name", "price", "changePercent")
 
         /** 基金默认可见列（未配置过列设置时） */
