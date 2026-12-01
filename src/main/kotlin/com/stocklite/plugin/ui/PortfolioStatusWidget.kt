@@ -26,7 +26,9 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
     data class HoldingRow(
         val name: String, val symbol: String,
         val qty: Double, val price: Double, val cost: Double,
-        val changePct: Double, val pnl: Double, val todayPnl: Double
+        val changePct: Double, val pnl: Double, val todayPnl: Double,
+        /** 原币种；rate = 1 单位原币折合人民币（0 表示汇率缺失） */
+        val currency: String = "CNY", val rate: Double = 1.0
     )
 
     companion object {
@@ -86,27 +88,36 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
             }
             return lbl
         }
-        val totalCost   = h.sumOf { it.cost * it.qty }
+        val totalCost   = h.sumOf { if (it.rate > 0) it.cost * it.qty * it.rate else 0.0 }
         val totalPnlPct = if (totalCost > 0) totalPnl / totalCost * 100.0 else 0.0
 
         summaryPanel.add(JLabel("总市值 ${Fmt.value(totalValue)}"))
         summaryPanel.add(colorLabel("总盈亏 ${Fmt.sign(totalPnl)}${Fmt.value(totalPnl)}", totalPnl))
         summaryPanel.add(colorLabel("收益率 ${Fmt.pct(totalPnlPct)}", totalPnlPct))
         summaryPanel.add(colorLabel("今日盈亏 ${Fmt.sign(todayPnl)}${Fmt.value(todayPnl)}", todayPnl))
+        // 非人民币持仓按币种给出折算小计；汇率缺失时明确提示而非按 1:1 混算
+        h.filter { it.currency != "CNY" }
+            .groupBy { it.currency }
+            .forEach { (currency, rows) ->
+                val missing = rows.any { it.rate <= 0 }
+                val subtitle = if (missing) "$currency 汇率缺失"
+                    else "$currency 折算 ${Fmt.value(rows.sumOf { it.price * it.qty * it.rate })}"
+                summaryPanel.add(JLabel(subtitle))
+            }
 
         // ── 持仓明细表 ──
-        val cols = arrayOf("名称", "代码", "现价", "涨跌幅", "持仓盈亏", "收益率", "今日盈亏").map { StealthName.uiText(it) }.toTypedArray()
+        val cols = arrayOf("名称", "代码", "币种", "现价", "涨跌幅", "持仓盈亏", "收益率", "今日盈亏").map { StealthName.uiText(it) }.toTypedArray()
         val model = object : AbstractTableModel() {
             override fun getRowCount()    = h.size
             override fun getColumnCount() = cols.size
             override fun getColumnName(c: Int) = cols[c]
-            override fun getColumnClass(c: Int) = if (c < 2) String::class.java else Double::class.java
+            override fun getColumnClass(c: Int) = if (c < 3) String::class.java else Double::class.java
             override fun getValueAt(row: Int, col: Int): Any = h[row].let { r ->
                 when (col) {
-                    0 -> StealthName.display(r.name); 1 -> r.symbol
-                    2 -> r.price; 3 -> r.changePct; 4 -> r.pnl
-                    5 -> if (r.cost > 0 && r.qty > 0) r.pnl / (r.cost * r.qty) * 100.0 else 0.0
-                    6 -> r.todayPnl
+                    0 -> StealthName.display(r.name); 1 -> r.symbol; 2 -> r.currency
+                    3 -> r.price; 4 -> r.changePct; 5 -> r.pnl
+                    6 -> if (r.cost > 0 && r.qty > 0) r.pnl / (r.cost * r.qty) * 100.0 else 0.0
+                    7 -> r.todayPnl
                     else -> ""
                 }
             }
@@ -125,9 +136,9 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
                     else  -> QuoteRenderer.FLAT
                 }
                 lbl.text = when (col) {
-                    2 -> Fmt.price(v)
-                    3, 5 -> Fmt.pct(v)
-                    4, 6 -> if (v == 0.0) "--" else "${Fmt.sign(v)}${Fmt.value(v)}"
+                    3 -> Fmt.price(v)
+                    4, 6 -> Fmt.pct(v)
+                    5, 7 -> if (v == 0.0) "--" else "${Fmt.sign(v)}${Fmt.value(v)}"
                     else -> Fmt.value(v)
                 }
                 return lbl
@@ -140,11 +151,12 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
         table.columnModel.getColumn(0).preferredWidth = 100
         table.columnModel.getColumn(1).preferredWidth = 80
-        for (i in 2..6) table.columnModel.getColumn(i).preferredWidth = 80
+        table.columnModel.getColumn(2).preferredWidth = 56
+        for (i in 3..7) table.columnModel.getColumn(i).preferredWidth = 80
 
         val tableHeight = minOf(h.size * 24 + table.tableHeader.preferredSize.height + 4, 280)
         val scroll = JBScrollPane(table)
-        scroll.preferredSize = Dimension(590, tableHeight)
+        scroll.preferredSize = Dimension(650, tableHeight)
 
         val panel = JPanel(BorderLayout())
         panel.add(summaryPanel, BorderLayout.NORTH)

@@ -8,6 +8,7 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.table.JBTable
 import com.stocklite.plugin.service.AiAnalysisService
 import com.stocklite.plugin.service.ChartDataService
+import com.stocklite.plugin.service.FxRateService
 import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.state.*
 import com.stocklite.plugin.ui.common.QuoteColumnType
@@ -26,7 +27,9 @@ import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.centerTableHeader
 import com.stocklite.plugin.ui.common.viewColumn
 import com.stocklite.plugin.util.L10n
+import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.MarketTimeUtil
+import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
 import java.awt.*
 import java.awt.datatransfer.StringSelection
@@ -184,6 +187,7 @@ class StockPanel : JPanel(BorderLayout()),
         ColDef("quantity",     L10n.colQty,       QuoteColumnType.QTY)      { s, _  -> s.quantity },
         ColDef("cost",         L10n.colCost,      QuoteColumnType.PRICE)    { s, _  -> s.costPrice },
         ColDef("price",        L10n.colPrice,     QuoteColumnType.PRICE)    { _, q  -> q?.price ?: 0.0 },
+        ColDef("currency",     L10n.colCurrency,  QuoteColumnType.PLAIN)    { s, _  -> PortfolioCalc.currencyOf(s.symbol) },
         ColDef("changePercent",L10n.colChangePct, QuoteColumnType.PCT)      { _, q  ->
             val pct = q?.changePercent ?: 0.0
             when {
@@ -194,15 +198,20 @@ class StockPanel : JPanel(BorderLayout()),
             }
         },
         ColDef("marketValue",  L10n.colValue,     QuoteColumnType.VALUE)    { s, q  -> (q?.price ?: 0.0) * s.quantity },
+        ColDef("marketValueCny", L10n.colValueCny, QuoteColumnType.VALUE)   { s, q  -> PortfolioCalc.marketValueCny(s, q) },
         ColDef("dayPnl",       L10n.colDayPnl,    QuoteColumnType.PNL)      { s, q  ->
             val prev = q?.prevClose ?: 0.0
             val p    = q?.price     ?: 0.0
             if (p > 0 && prev > 0) (p - prev) * s.quantity else 0.0
         },
+        ColDef("dayPnlCny",    L10n.colDayPnlCny, QuoteColumnType.PNL)      { s, q  -> PortfolioCalc.dayPnlCny(s, q) },
         ColDef("pnl",          L10n.colPnl,       QuoteColumnType.PNL)      { s, q  ->
             val p = q?.price ?: 0.0
             val unrealized = if (p > 0) (p - s.costPrice) * s.quantity else 0.0
             MarketTimeUtil.calcRealizedPnl(state.getTradeRecordsForStock(s.id)) + unrealized
+        },
+        ColDef("pnlCny",       L10n.colPnlCny,    QuoteColumnType.PNL)      { s, q  ->
+            PortfolioCalc.totalPnlCny(s, q, state.getTradeRecordsForStock(s.id))
         },
         ColDef("pnlPercent",   L10n.colPnlPct,   QuoteColumnType.PCT)      { s, q  ->
             val p = q?.price ?: 0.0
@@ -288,6 +297,14 @@ class StockPanel : JPanel(BorderLayout()),
 
     private var refreshTimer: Timer? = null
 
+    /** 汇率更新后重算汇总与 CNY 列（回调可能来自后台线程，统一切回 EDT） */
+    private val fxListener = FxRateService.Listener {
+        SwingUtilities.invokeLater {
+            tableModel.fireTableDataChanged()
+            updateSummary()
+        }
+    }
+
     /** 非模态股票详情窗：单实例复用，关闭后释放引用 */
     private var detailDialog: StockDetailDialog? = null
     /** 暂停刷新：停止定时器并拦截所有行情拉取，恢复时立即刷新一次 */
@@ -301,6 +318,7 @@ class StockPanel : JPanel(BorderLayout()),
         state.addLanguageListener(this)
         state.addRefreshIntervalListener(this)
         state.addDataChangeListener(this)
+        FxRateService.addListener(fxListener)
         rebuildVisibleCols()
         setupTable()
         buildUI()
@@ -497,7 +515,7 @@ class StockPanel : JPanel(BorderLayout()),
                         changePercent = q?.changePercent ?: 0.0,
                         prevClose     = q?.prevClose ?: 0.0,
                         fetchData     = { ChartDataService.getStockIntraday(s.symbol) },
-                        market        = "CN"
+                        market        = ChartDataService.stockMarketOf(s.symbol)
                     )
                     L10n.colName -> if (isEtfLike(s.symbol, s.name)) {
                         FundHoldingsDialog(
@@ -1147,47 +1165,45 @@ class StockPanel : JPanel(BorderLayout()),
     }
 
     private fun updateSummary() {
-        val totalValue = rows.sumOf { (s, q) -> (q?.price ?: 0.0) * s.quantity }
-        val totalPnl   = rows.sumOf { (s, q) ->
-            val p = q?.price ?: 0.0
-            val unrealized = if (p > 0) (p - s.costPrice) * s.quantity else 0.0
-            MarketTimeUtil.calcRealizedPnl(state.getTradeRecordsForStock(s.id)) + unrealized
-        }
-        val todayPnl   = rows.sumOf { (s, q) ->
-            MarketTimeUtil.calcTodayPnl(s, q, state.getTradeRecordsForStock(s.id))
+        val summary = PortfolioCalc.summarize(rows.map { it.first }, quotes) { id ->
+            state.getTradeRecordsForStock(id)
         }
         fun sign(v: Double) = if (v >= 0) "+" else ""
+        val hasNonCny = summary.rows.any { CurrencyUtil.isNonCny(it.currency) }
+        val fxText = if (hasNonCny) FxRateService.summaryText() else ""
         summaryLabel.text = buildString {
-            append("${L10n.lblTotalValue} ${Fmt.value(totalValue)}")
-            append("   ${L10n.lblTotalPnl} ${sign(totalPnl)}${Fmt.value(totalPnl)}")
-            append("   ${L10n.lblTodayPnl} ${sign(todayPnl)}${Fmt.value(todayPnl)}")
+            append("${L10n.lblTotalValue} ${Fmt.value(summary.totalValueCny)}")
+            append("   ${L10n.lblTotalPnl} ${sign(summary.totalPnlCny)}${Fmt.value(summary.totalPnlCny)}")
+            append("   ${L10n.lblTodayPnl} ${sign(summary.todayPnlCny)}${Fmt.value(summary.todayPnlCny)}")
+            if (fxText.isNotBlank()) append("   $fxText")
+            if (summary.hasMissing) {
+                append("   ${L10n.lblFxMissing}${summary.missingCurrencies.joinToString("/")}")
+            }
         }
-        statusLabel.text = MarketTimeUtil.getMarketStatusText()
+        summaryLabel.toolTipText = if (hasNonCny) FxRateService.statusText() else L10n.btnPortfolioPnl
+        statusLabel.text = statusText(rows)
 
         // 推送全量持仓到 IDE 状态栏 widget（不受当前分组过滤影响）
         if (!state.enablePortfolioStatusBar) {
             PortfolioStatusWidget.update(0.0, 0.0, 0.0, emptyList())
             return
         }
-        val allHoldings = state.stocks
-            .filter { it.quantity > 0 }
-            .map { s ->
-                val q = quotes[s.symbol]
-                val price = q?.price ?: 0.0
+        val all = PortfolioCalc.summarize(state.stocks.filter { it.quantity > 0 }, quotes) { id ->
+            state.getTradeRecordsForStock(id)
+        }
+        PortfolioStatusWidget.update(
+            totalValue = all.totalValueCny,
+            totalPnl   = all.totalPnlCny,
+            todayPnl   = all.todayPnlCny,
+            holdings   = all.rows.map { r ->
                 PortfolioStatusWidget.HoldingRow(
-                    name      = s.name,      symbol   = s.symbol,
-                    qty       = s.quantity,  price    = price,    cost = s.costPrice,
-                    changePct = q?.changePercent ?: 0.0,
-                    pnl       = MarketTimeUtil.calcRealizedPnl(state.getTradeRecordsForStock(s.id)) +
-                                if (price > 0) (price - s.costPrice) * s.quantity else 0.0,
-                    todayPnl  = MarketTimeUtil.calcTodayPnl(s, q, state.getTradeRecordsForStock(s.id))
+                    name      = r.stock.name,     symbol    = r.stock.symbol,
+                    qty       = r.stock.quantity, price     = r.quote?.price ?: 0.0,
+                    cost      = r.stock.costPrice, changePct = r.quote?.changePercent ?: 0.0,
+                    pnl       = r.totalPnl,       todayPnl  = r.todayPnl,
+                    currency  = r.currency,       rate      = r.rate ?: 0.0
                 )
             }
-        PortfolioStatusWidget.update(
-            totalValue = allHoldings.sumOf { it.price * it.qty },
-            totalPnl   = allHoldings.sumOf { it.pnl },
-            todayPnl   = allHoldings.sumOf { it.todayPnl },
-            holdings   = allHoldings
         )
     }
 
@@ -1354,6 +1370,19 @@ class StockPanel : JPanel(BorderLayout()),
 
     private fun isCnSymbol(symbol: String) =
         symbol.startsWith("sh") || symbol.startsWith("sz") || symbol.startsWith("bj")
+
+    /** 状态栏：A 股时段；自选含美股时追加美股时段（盘前/盘中/盘后/休市） */
+    private fun statusText(rows: List<Pair<StockData, StockQuote?>>): String {
+        val cn = MarketTimeUtil.getMarketStatusText()
+        if (rows.none { ChartDataService.stockMarketOf(it.first.symbol) == "US" }) return cn
+        val us = when (MarketDataService.currentUsSession()) {
+            MarketDataService.UsSession.PRE     -> L10n.statusUsPre
+            MarketDataService.UsSession.REGULAR -> L10n.statusUsOpen
+            MarketDataService.UsSession.POST    -> L10n.statusUsPost
+            MarketDataService.UsSession.CLOSED  -> L10n.statusUsClosed
+        }
+        return "$cn  ·  $us"
+    }
 
     private fun isThsSentiment(symbol: String) =
         symbol.equals(MarketDataService.THS_SENTIMENT_SYMBOL, ignoreCase = true)
@@ -1569,5 +1598,6 @@ class StockPanel : JPanel(BorderLayout()),
         state.removeLanguageListener(this)
         state.removeRefreshIntervalListener(this)
         state.removeDataChangeListener(this)
+        FxRateService.removeListener(fxListener)
     }
 }

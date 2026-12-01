@@ -86,6 +86,19 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     /** 行内分时盘口刷新间隔（秒） */
     var refreshIntervalBook: Int = 3
 
+    // ── 汇率折算（多币种持仓：港股/美股 → 人民币汇总）──
+    /** 持仓汇总是否折算为人民币；关闭时按 1:1 相加，保持旧版数值口径 */
+    var fxEnabled: Boolean = true
+    /** AUTO=实时 | MANUAL=手动 */
+    var fxMode: String = "AUTO"
+    /** ONSHORE=在岸 USDCNY | OFFSHORE=离岸 USDCNH */
+    var fxRateBasis: String = "ONSHORE"
+    var fxManualUsdCny: Double = 0.0
+    var fxManualHkdCny: Double = 0.0
+    /** 上次成功拉取的汇率缓存（断网/重启后沿用，见 FxRateService） */
+    var fxRatesJson: String = ""
+    var fxRatesUpdatedAt: Long = 0L
+
     // ── A股大盘概览快照持久化（跨IDE重启保留最后一次成功获取的数据，收盘/重启后不至于变成"--"）──
     var breadthSnapshotJson: String = ""
     var breadthSnapshotTime: Long = 0L

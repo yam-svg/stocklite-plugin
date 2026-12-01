@@ -3,12 +3,15 @@ package com.stocklite.plugin.ui.dialogs
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.ui.DialogWrapper
 import com.stocklite.plugin.service.ChartDataService
+import com.stocklite.plugin.service.FxRateService
 import com.stocklite.plugin.service.PnlChartService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.DayStockRow
 import com.stocklite.plugin.ui.InlineChartPanel
 import com.stocklite.plugin.ui.PnlCalendarPanel
+import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
+import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
 import java.awt.BorderLayout
 import java.awt.Dimension
@@ -65,12 +68,20 @@ class PortfolioPnlDialog : DialogWrapper(true) {
 
         ApplicationManager.getApplication().executeOnPooledThread {
             data class StockRows(val name: String, val rows: List<PnlChartService.DayRow>)
+            // 多币种持仓按当前汇率整体折算（一期口径），标题注明；二期再引入交易日历史汇率
+            val hasNonCny = tracked.any { CurrencyUtil.isNonCny(PortfolioCalc.currencyOf(it.symbol)) }
             val perStock = tracked.mapNotNull { stock ->
                 val records = state.getTradeRecordsForStock(stock.id)
                 val kline = ChartDataService.getHistoryKLine(stock.symbol, "daily", 9999)
                 if (kline.isEmpty()) return@mapNotNull null
+                val currency = PortfolioCalc.currencyOf(stock.symbol)
+                val rate = FxRateService.rateOf(currency)
+                // 非人民币且汇率缺失时不并入统计，避免把美元/港币按 1:1 混入
+                if (CurrencyUtil.isNonCny(currency) && rate == null) return@mapNotNull null
+                val fx = rate ?: 1.0
                 PnlChartService.calcStockDayRows(stock, records, kline)
                     .takeIf { it.isNotEmpty() }
+                    ?.map { it.copy(cumPnl = it.cumPnl * fx, dayPnl = it.dayPnl * fx) }
                     ?.let { StockRows(StealthName.display(stock.alias.ifBlank { stock.name }), it) }
             }
 
@@ -102,7 +113,8 @@ class PortfolioPnlDialog : DialogWrapper(true) {
                     statusLbl.text = L10n.chartNoData
                     return@invokeLater
                 }
-                chartPanel.showPnlChart(L10n.dlgPortfolioPnl, points, totalPnl)
+                val title = if (hasNonCny) "${L10n.dlgPortfolioPnl} ${L10n.fxConvertedNote}" else L10n.dlgPortfolioPnl
+                chartPanel.showPnlChart(title, points, totalPnl)
                 calendarPanel.setData(dailyPnl, detailMap)
             }
         }

@@ -7,6 +7,7 @@ import com.stocklite.plugin.service.BreadthWatcherService
 import com.stocklite.plugin.service.FeedbackReplyWatcher
 import com.stocklite.plugin.service.ForecastWatcherService
 import com.stocklite.plugin.service.FundNavWatcherService
+import com.stocklite.plugin.service.FxWatcherService
 import com.stocklite.plugin.service.PortfolioWatcherService
 import com.stocklite.plugin.service.StealthTitleService
 import com.stocklite.plugin.service.StockAlertWatcherService
@@ -31,6 +32,7 @@ class StockliteStartupActivity : StartupActivity.DumbAware {
         app.getService(FundNavWatcherService::class.java)
         app.getService(StockAlertWatcherService::class.java)
         app.getService(PortfolioWatcherService::class.java)
+        app.getService(FxWatcherService::class.java)
         app.getService(BreadthWatcherService::class.java)
         app.getService(ForecastWatcherService::class.java)
 

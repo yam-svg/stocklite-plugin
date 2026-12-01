@@ -1,5 +1,6 @@
 package com.stocklite.plugin.settings
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.options.Configurable
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBScrollPane
@@ -7,6 +8,7 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.ui.table.JBTable
 import com.stocklite.plugin.service.ChatService
 import com.stocklite.plugin.service.FeedbackService
+import com.stocklite.plugin.service.FxRateService
 import com.stocklite.plugin.service.UsageStatsService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.PortfolioStatusWidget
@@ -102,6 +104,30 @@ class StockliteConfigurable : Configurable {
         toolTipText = L10n.settingsBookIntervalTip
     }
 
+    // 汇率折算（港股/美股持仓 → 人民币汇总）
+    private val fxEnabledCheckBox = JBCheckBox(L10n.settingsFxEnabled)
+    private val fxModeCombo  = JComboBox(arrayOf(L10n.settingsFxModeAuto, L10n.settingsFxModeManual))
+    private val fxBasisCombo = JComboBox(arrayOf(L10n.settingsFxBasisOnshore, L10n.settingsFxBasisOffshore))
+    private val fxUsdField = JBTextField(8).apply { toolTipText = L10n.settingsFxManualTip }
+    private val fxHkdField = JBTextField(8).apply { toolTipText = L10n.settingsFxManualTip }
+    private val fxStatusLabel = JLabel("").apply { foreground = Color.GRAY }
+    private val fxRefreshBtn  = JButton(L10n.btnFxRefresh)
+
+    init {
+        fxModeCombo.addActionListener { updateFxFieldState() }
+        fxEnabledCheckBox.addActionListener { updateFxFieldState() }
+        fxRefreshBtn.addActionListener {
+            fxRefreshBtn.isEnabled = false
+            ApplicationManager.getApplication().executeOnPooledThread {
+                runCatching { FxRateService.refreshNow() }
+                SwingUtilities.invokeLater {
+                    fxRefreshBtn.isEnabled = true
+                    updateFxStatusLabel()
+                }
+            }
+        }
+    }
+
     // 功能开关
     private val fundPanelCheckBox       = JBCheckBox(L10n.settingsFundPanel)
     private val futurePanelCheckBox     = JBCheckBox(L10n.settingsFuturePanel)
@@ -195,10 +221,14 @@ class StockliteConfigurable : Configurable {
         "quantity"    to L10n.settingsOptStockQty,
         "cost"        to L10n.settingsOptStockCost,
         "price"       to L10n.settingsStockPrice,
+        "currency"    to L10n.colCurrency,
         "changePercent" to L10n.settingsStockChange,
         "marketValue" to L10n.settingsOptStockValue,
+        "marketValueCny" to L10n.colValueCny,
         "dayPnl"      to L10n.settingsOptStockDayPnl,
+        "dayPnlCny"   to L10n.colDayPnlCny,
         "pnl"         to L10n.settingsOptStockPnl,
+        "pnlCny"      to L10n.colPnlCny,
         "pnlPercent"  to L10n.settingsOptStockPnlPct
     )
 
@@ -376,6 +406,28 @@ class StockliteConfigurable : Configurable {
         intervalRow(L10n.settingsFundInterval,   fundIntervalSpinner,   row++)
         intervalRow(L10n.settingsGlobalInterval, globalIntervalSpinner, row++)
         intervalRow(L10n.settingsCryptoInterval, cryptoIntervalSpinner, row++)
+
+        // ── 汇率折算 ──
+        sep(L10n.settingsFx, row); row += 2
+        gbc.insets = Insets(2, 8, 2, 8)
+        gbc.gridy = row++
+        panel.add(fxEnabledCheckBox, gbc)
+        gbc.gridy = row++
+        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsFxMode)); add(fxModeCombo)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFxBasis)); add(fxBasisCombo)
+        }, gbc)
+        gbc.gridy = row++
+        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsFxManualUsd)); add(fxUsdField)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFxManualHkd)); add(fxHkdField)
+            add(Box.createHorizontalStrut(14))
+            add(fxRefreshBtn)
+        }, gbc)
+        gbc.gridy = row++
+        panel.add(fxStatusLabel, gbc)
 
         // ── 功能开关（按用途分组，灰体小标题 + 缩进复选框）──
         sep(L10n.settingsFeatures, row); row += 2
@@ -777,6 +829,11 @@ class StockliteConfigurable : Configurable {
                (fundIntervalSpinner.value as Int)   != state.refreshIntervalFund  ||
                (globalIntervalSpinner.value as Int) != state.refreshIntervalGlobal ||
                (cryptoIntervalSpinner.value as Int) != state.refreshIntervalCrypto ||
+               fxEnabledCheckBox.isSelected != state.fxEnabled ||
+               (fxModeCombo.selectedIndex == 1) != (state.fxMode == "MANUAL") ||
+               (fxBasisCombo.selectedIndex == 1) != (state.fxRateBasis == "OFFSHORE") ||
+               (fxUsdField.text.trim().toDoubleOrNull() ?: 0.0) != state.fxManualUsdCny ||
+               (fxHkdField.text.trim().toDoubleOrNull() ?: 0.0) != state.fxManualHkdCny ||
                fundPanelCheckBox.isSelected    != state.enableFundPanel   ||
                futurePanelCheckBox.isSelected  != state.enableFuturePanel ||
                globalPanelCheckBox.isSelected  != state.enableGlobalPanel ||
@@ -823,6 +880,7 @@ class StockliteConfigurable : Configurable {
         val prevStealthUi = state.stealthUiText
         val prevRenameEnabled = state.stealthRenameEnabled
         val prevStealthName = state.stealthDisplayName
+        val prevFxKey = "${state.fxEnabled}|${state.fxMode}|${state.fxRateBasis}|${state.fxManualUsdCny}|${state.fxManualHkdCny}"
         // 所有设置字段在跨进程事务内一次性「读远端 → 改内存 → 立即落盘」：
         // 避免改完只置脏、延迟落盘期间被另一窗口的并发写入通过 syncLocked 覆盖回旧值。
         state.mutation {
@@ -849,6 +907,11 @@ class StockliteConfigurable : Configurable {
             state.refreshIntervalFund   = fundIntervalSpinner.value   as Int
             state.refreshIntervalGlobal = globalIntervalSpinner.value as Int
             state.refreshIntervalCrypto = cryptoIntervalSpinner.value as Int
+            state.fxEnabled       = fxEnabledCheckBox.isSelected
+            state.fxMode          = if (fxModeCombo.selectedIndex == 1) "MANUAL" else "AUTO"
+            state.fxRateBasis     = if (fxBasisCombo.selectedIndex == 1) "OFFSHORE" else "ONSHORE"
+            state.fxManualUsdCny  = fxUsdField.text.trim().toDoubleOrNull() ?: 0.0
+            state.fxManualHkdCny  = fxHkdField.text.trim().toDoubleOrNull() ?: 0.0
             state.enableFundPanel     = fundPanelCheckBox.isSelected
             state.enableFuturePanel   = futurePanelCheckBox.isSelected
             state.enableGlobalPanel   = globalPanelCheckBox.isSelected
@@ -887,6 +950,10 @@ class StockliteConfigurable : Configurable {
             state.aiMaxTokens           = aiMaxTokensSpinner.value as Int
             state.enableUsageStats      = usageStatsCheckBox.isSelected
         }
+        // 汇率设置改动后立即生效：手动模式重算、实时模式清缓存并重新拉取
+        val newFxKey = "${state.fxEnabled}|${state.fxMode}|${state.fxRateBasis}|${state.fxManualUsdCny}|${state.fxManualHkdCny}"
+        if (newFxKey != prevFxKey) FxRateService.onSettingsChanged()
+        updateFxStatusLabel()
         // 关闭状态栏组件后立即清空其渲染数据，避免残留
         if (!state.enablePortfolioStatusBar) PortfolioStatusWidget.update(0.0, 0.0, 0.0, emptyList())
         // 重新打开「新版本提醒」时立即补查一次，无需等待下一轮周期
@@ -936,6 +1003,13 @@ class StockliteConfigurable : Configurable {
         fundIntervalSpinner.value   = state.refreshIntervalFund
         globalIntervalSpinner.value = state.refreshIntervalGlobal
         cryptoIntervalSpinner.value = state.refreshIntervalCrypto
+        fxEnabledCheckBox.isSelected = state.fxEnabled
+        fxModeCombo.selectedIndex    = if (state.fxMode == "MANUAL") 1 else 0
+        fxBasisCombo.selectedIndex   = if (state.fxRateBasis == "OFFSHORE") 1 else 0
+        fxUsdField.text = if (state.fxManualUsdCny > 0) state.fxManualUsdCny.toString() else ""
+        fxHkdField.text = if (state.fxManualHkdCny > 0) state.fxManualHkdCny.toString() else ""
+        updateFxFieldState()
+        updateFxStatusLabel()
         fundPanelCheckBox.isSelected     = state.enableFundPanel
         futurePanelCheckBox.isSelected   = state.enableFuturePanel
         globalPanelCheckBox.isSelected   = state.enableGlobalPanel
@@ -988,6 +1062,21 @@ class StockliteConfigurable : Configurable {
         usageStatsCheckBox.isSelected    = state.enableUsageStats
         loadFeedbackHistory()
         if (::tavilyRow.isInitialized) updateTavilyVisibility()
+    }
+
+    /** 汇率控件联动：仅「手动」模式可编辑汇率值，仅「实时」模式可选美元口径 */
+    private fun updateFxFieldState() {
+        val enabled = fxEnabledCheckBox.isSelected
+        val manual  = fxModeCombo.selectedIndex == 1
+        fxModeCombo.isEnabled  = enabled
+        fxBasisCombo.isEnabled = enabled && !manual
+        fxUsdField.isEnabled   = enabled && manual
+        fxHkdField.isEnabled   = enabled && manual
+        fxRefreshBtn.isEnabled = enabled && !manual
+    }
+
+    private fun updateFxStatusLabel() {
+        fxStatusLabel.text = FxRateService.statusText()
     }
 
     /** Tavily Key 行跟随联网搜索开关显示/隐藏 */

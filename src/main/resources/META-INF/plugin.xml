@@ -138,6 +138,8 @@
         <applicationService
                 serviceImplementation="com.stocklite.plugin.service.PortfolioWatcherService"/>
         <applicationService
+                serviceImplementation="com.stocklite.plugin.service.FxWatcherService"/>
+        <applicationService
                 serviceImplementation="com.stocklite.plugin.service.BreadthWatcherService"/>
         <applicationService
                 serviceImplementation="com.stocklite.plugin.service.ForecastWatcherService"/>
