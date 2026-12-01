@@ -4,6 +4,9 @@ import com.intellij.ide.BrowserUtil
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.options.ShowSettingsUtil
+import com.intellij.openapi.project.ProjectManager
+import com.stocklite.plugin.settings.StockliteConfigurable
 import com.stocklite.plugin.state.StockQuote
 import com.stocklite.plugin.state.StockliteState
 
@@ -77,6 +80,37 @@ object AlertManager {
         true
     } catch (_: Exception) {
         false
+    }
+
+    /**
+     * 反馈回复气泡提醒：点击「查看」打开设置页「我的反馈」。
+     * 去重（每条反馈仅一次）由 [StockliteState.feedbackReplyNotifiedIds] 负责。
+     * @param reply 单条回复时展示的回复摘要；多条时忽略
+     * @param count 本轮新回复条数
+     * @return 通知是否成功发出；失败时调用方撤销标记，下一轮检查重试
+     */
+    fun notifyFeedbackReply(reply: String, count: Int): Boolean = try {
+        val msg = if (count <= 1) L10n.feedbackReplyMsgOne(snippet(reply))
+                  else            L10n.feedbackReplyMsgMany(count)
+        NotificationGroupManager.getInstance()
+            .getNotificationGroup("StockLite Alerts")
+            .createNotification(L10n.feedbackReplyTitle, msg, NotificationType.INFORMATION)
+            .addAction(NotificationAction.createSimple(L10n.btnViewFeedback) { openFeedbackSettings() })
+            .notify(null)
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun openFeedbackSettings() {
+        val project = ProjectManager.getInstance().getOpenProjects().firstOrNull()
+        ShowSettingsUtil.getInstance().showSettingsDialog(project, StockliteConfigurable::class.java)
+    }
+
+    /** 回复摘要：压缩空白并截断，避免气泡被长回复撑爆 */
+    private fun snippet(reply: String): String {
+        val compact = reply.replace(Regex("\\s+"), " ").trim()
+        return if (compact.length <= 50) compact else compact.take(50) + "…"
     }
 
     /**

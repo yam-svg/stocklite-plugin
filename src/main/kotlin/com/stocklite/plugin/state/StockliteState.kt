@@ -136,6 +136,8 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     /** 反馈设备标识：匿名 UUID，用户不登录也能凭它查询自己反馈的回复；首次提交时生成 */
     var feedbackDeviceId: String = ""
+    /** 已气泡提醒过回复的反馈 id：同一反馈的回复只提醒一次（跨窗口/重启保留） */
+    var feedbackReplyNotifiedIds: MutableList<String> = ArrayList()
 
     // ── 匿名使用统计（仅版本、系统与面板开关；可在设置中关闭）──
     var enableUsageStats: Boolean = true

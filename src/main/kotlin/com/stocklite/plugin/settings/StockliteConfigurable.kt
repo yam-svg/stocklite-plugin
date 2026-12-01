@@ -1062,6 +1062,15 @@ class StockliteConfigurable : Configurable {
         com.intellij.openapi.application.ApplicationManager.getApplication()
             .executeOnPooledThread {
                 val items = FeedbackService.fetchMine()
+                // 打开「我的反馈」即视为已看到回复：标记为已提醒，避免稍后再弹气泡
+                items?.filter { it.reply.isNotBlank() }?.map { it.id }?.takeIf { it.isNotEmpty() }?.let { ids ->
+                    StockliteState.getInstance().mutation {
+                        val state = StockliteState.getInstance()
+                        ids.forEach { id ->
+                            if (id !in state.feedbackReplyNotifiedIds) state.feedbackReplyNotifiedIds.add(id)
+                        }
+                    }
+                }
                 javax.swing.SwingUtilities.invokeLater {
                     feedbackHistoryModel.rowCount = 0
                     feedbackIds.clear()
