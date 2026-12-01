@@ -412,6 +412,7 @@ object MarketDataService {
     // ══════════════════════════════════════════════════════════════
 
     private val CN_ZONE = ZoneId.of("Asia/Shanghai")
+    private val HK_ZONE = ZoneId.of("Asia/Hong_Kong")
 
     /**
      * A 股涨跌停价（元，昨收 ± 幅度四舍五入到 0.01）：主板 10%（含 ST 与 *ST，
@@ -692,21 +693,26 @@ object MarketDataService {
             }
         }
 
-        // HK shares via Tencent
+        // 港股：腾讯 r_hk 单票（含量/额/行情时间），腾讯缺失时用新浪 rt_hk 兜底
+        val hkMissing = mutableListOf<String>()
         for (sym in hkShares) {
-            val code   = sym.removePrefix("hk")
-            val tSym   = "r_hk$code"
-            val raw    = HttpUtil.getGbk("https://qt.gtimg.cn/q=$tSym", referer = "https://gu.qq.com",
-                label = "港股行情") ?: continue
-            val m      = Regex("""v_[^=]+="([^"]*)"""").find(raw) ?: continue
-            val f      = m.groupValues[1].split("~")
-            val price  = f.getOrElse(3) { "" }.toDoubleOrNull() ?: continue
-            val prev   = f.getOrElse(4) { "" }.toDoubleOrNull() ?: continue
-            if (price <= 0 || prev <= 0) continue
-            val name   = f.getOrElse(1) { sym }.ifEmpty { sym }
-            val change = price - prev
-            val pct    = if (prev > 0) change / prev * 100 else 0.0
-            result[sym] = StockQuote(sym, name, price, prev, change, pct)
+            val raw = HttpUtil.getGbk("https://qt.gtimg.cn/q=r_$sym", referer = "https://gu.qq.com",
+                label = "港股行情")
+            val q = raw?.let { Regex("""v_[^=]+="([^"]*)"""").find(it) }
+                ?.groupValues?.get(1)?.split("~")
+                ?.let { parseTencentHkRow(sym, it) }
+            if (q != null) result[sym] = q else hkMissing += sym
+        }
+        if (hkMissing.isNotEmpty()) {
+            val raw = HttpUtil.getGbk(
+                "https://hq.sinajs.cn/list=${hkMissing.joinToString(",") { "rt_$it" }}",
+                "https://finance.sina.com.cn", label = "港股行情-新浪")
+            if (raw != null) {
+                for (m in Regex("""var hq_str_rt_([^=]+)="([^"]*)"""").findAll(raw)) {
+                    val sym = m.groupValues[1].trim()
+                    parseSinaHkQuote(sym, m.groupValues[2].split(","))?.let { result[sym] = it }
+                }
+            }
         }
 
         // 美股：腾讯 qt 批量（30 只/请求，含中文名与当日 OHLCV），缺失的再用新浪 gb_ 兜底。
@@ -873,6 +879,68 @@ object MarketDataService {
     }
 
     // ══════════════════════════════════════════════════════════════
+    // 港股行情解析（单位：成交量股、成交额港元）
+    // ══════════════════════════════════════════════════════════════
+
+    /**
+     * 腾讯 r_hk 行解析。字段位：1 名称，3 现价，4 昨收，5 开盘，6 成交量(股)，30 行情时间(港股)，
+     * 31 涨跌额，32 涨跌幅%，33 最高，34 最低，37 成交额(港元)。
+     */
+    internal fun parseTencentHkRow(symbol: String, f: List<String>): StockQuote? {
+        if (f.size < 38) return null
+        fun num(i: Int): Double? = f.getOrNull(i)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val price = num(3)?.takeIf { it > 0 } ?: return null
+        val prev  = num(4)?.takeIf { it > 0 } ?: return null
+        val change = num(31) ?: (price - prev)
+        return StockQuote(
+            symbol = symbol,
+            name = f.getOrElse(1) { "" }.trim().ifEmpty { symbol },
+            price = price, prevClose = prev,
+            change = change,
+            changePercent = num(32) ?: (change / prev * 100),
+            volumeShares = num(6)?.takeIf { it > 0 }?.toLong(),
+            amountYuan = num(37)?.takeIf { it > 0 },
+            quoteTime = parseHkQuoteTime(f.getOrNull(30)) ?: 0L
+        )
+    }
+
+    /**
+     * 新浪 rt_hk 行解析（腾讯失败时的兜底）。字段位：2 开盘，3 昨收，4 最高，5 最低，6 现价，
+     * 7 涨跌额，8 涨跌幅%，11 成交额(港元)，12 成交量(股)，17 日期，18 时间。
+     */
+    internal fun parseSinaHkQuote(symbol: String, f: List<String>): StockQuote? {
+        if (f.size < 19) return null
+        fun num(i: Int): Double? = f.getOrNull(i)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val price = num(6)?.takeIf { it > 0 } ?: return null
+        val prev  = num(3)?.takeIf { it > 0 } ?: return null
+        val change = num(7) ?: (price - prev)
+        val date = f.getOrElse(17) { "" }.trim()
+        val time = f.getOrElse(18) { "" }.trim()
+        val quoteTime = if (date.isNotEmpty() && time.isNotEmpty())
+            parseHkQuoteTime("$date $time") else null
+        return StockQuote(
+            symbol = symbol,
+            name = f.getOrElse(1) { "" }.trim().ifEmpty { symbol },
+            price = price, prevClose = prev,
+            change = change,
+            changePercent = num(8) ?: (change / prev * 100),
+            volumeShares = num(12)?.takeIf { it > 0 }?.toLong(),
+            amountYuan = num(11)?.takeIf { it > 0 },
+            quoteTime = quoteTime ?: 0L
+        )
+    }
+
+    /** 港股行情时间：腾讯与新浪均为 "yyyy/MM/dd HH:mm:ss"（交易所本地时间） */
+    internal fun parseHkQuoteTime(raw: String?): Long? {
+        val ts = raw?.trim().orEmpty()
+        if (ts.isEmpty()) return null
+        return try {
+            LocalDateTime.parse(ts, DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss"))
+                .atZone(HK_ZONE).toInstant().toEpochMilli()
+        } catch (_: Exception) { null }
+    }
+
+    // ══════════════════════════════════════════════════════════════
     // A 股单票详情（右键「股票详情」）
     // 主源东财 push2 快照：一次请求覆盖盘口、估值、股本与盘后成交；
     // 东财偶发 TLS 握手重置，腾讯 qt.gtimg.cn 作降级（缺 EPS/BPS，按估值反推）。
@@ -903,7 +971,8 @@ object MarketDataService {
     fun getStockDetail(symbol: String): StockDetail? {
         val secid = toEmSecid(symbol)
         if (secid != null) return fetchEmStockDetail(symbol, secid) ?: fetchTencentStockDetail(symbol)
-        if (symbol.startsWith("hk", ignoreCase = true)) return null
+        if (symbol.startsWith("hk", ignoreCase = true))
+            return fetchHkStockDetail(symbol) ?: fetchSinaHkStockDetail(symbol)
         return fetchTencentUsDetail(symbol)
     }
 
@@ -1032,6 +1101,94 @@ object MarketDataService {
             source = "腾讯",
             // 腾讯 61 位为品种类型：股票 GP-A，场内基金 ETF/LOF
             isFund = f.getOrElse(61) { "" }.trim().uppercase().let { it == "ETF" || it == "LOF" }
+        )
+    }
+
+    /**
+     * 港股详情（腾讯 r_hk 单票）：3 现价/4 昨收/5 今开/6 成交量(股)/30 行情时间/
+     * 31 涨跌/32 涨跌幅/33 高/34 低/37 成交额(港元)/39 PE(TTM)/43 振幅%/
+     * 44 流通市值(亿港元)/45 总市值(亿港元)/59 换手率%/60 每手股数/69 总股本/70 流通股本。
+     * 腾讯未提供 PB/BPS，留空；EPS 由 现价÷PE 反推。
+     */
+    private fun fetchHkStockDetail(symbol: String): StockDetail? {
+        val raw = HttpUtil.getGbk("https://qt.gtimg.cn/q=r_$symbol", referer = "https://gu.qq.com",
+            label = "股票详情-腾讯港股") ?: return null
+        val f = Regex("""v_[^=]+="([^"]*)"""").find(raw)?.groupValues?.get(1)?.split("~")
+            ?: return null
+        return parseTencentHkDetail(symbol, f)
+    }
+
+    internal fun parseTencentHkDetail(symbol: String, f: List<String>): StockDetail? {
+        if (f.size < 61) return null
+        fun num(i: Int): Double? = f.getOrNull(i)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val price = num(3)?.takeIf { it > 0 } ?: return null
+        val prev  = num(4)?.takeIf { it > 0 } ?: return null
+        val peTtm = num(39)?.takeIf { it > 0 }
+        val lot = num(60)?.takeIf { it > 0 } ?: 100.0
+        val shares = num(6)?.takeIf { it > 0 }
+        return StockDetail(
+            symbol = symbol,
+            name = f.getOrElse(1) { "" }.trim().ifBlank { symbol },
+            price = price,
+            change = num(31) ?: (price - prev),
+            changePercent = num(32) ?: ((price - prev) / prev * 100),
+            high = num(33),
+            low = num(34),
+            open = num(5),
+            prevClose = prev,
+            // 港股按每手股数折算「手」，每手字段缺失时按 100 股兜底
+            volumeLots = shares?.div(lot),
+            amountYuan = num(37)?.takeIf { it > 0 },
+            turnoverRate = num(59)?.takeIf { it >= 0 },
+            amplitude = num(43)?.takeIf { it > 0 },
+            peTtm = peTtm,
+            epsTtm = peTtm?.let { price / it },
+            floatShares = num(70)?.takeIf { it > 0 },
+            totalShares = num(69)?.takeIf { it > 0 },
+            floatCapYuan = num(44)?.takeIf { it > 0 }?.times(100_000_000),
+            totalCapYuan = num(45)?.takeIf { it > 0 }?.times(100_000_000),
+            quoteTime = parseHkQuoteTime(f.getOrNull(30)),
+            source = "腾讯港股",
+            isFund = false
+        )
+    }
+
+    /** 港股详情兜底（新浪 rt_hk）：无市值/股本/每手，成交量按 100 股近似折算为手 */
+    private fun fetchSinaHkStockDetail(symbol: String): StockDetail? {
+        val raw = HttpUtil.getGbk("https://hq.sinajs.cn/list=rt_$symbol",
+            "https://finance.sina.com.cn", label = "股票详情-新浪港股") ?: return null
+        val f = Regex("""var hq_str_rt_[^=]+="([^"]*)"""").find(raw)?.groupValues?.get(1)?.split(",")
+            ?: return null
+        return parseSinaHkDetail(symbol, f)
+    }
+
+    internal fun parseSinaHkDetail(symbol: String, f: List<String>): StockDetail? {
+        if (f.size < 19) return null
+        fun num(i: Int): Double? = f.getOrNull(i)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val price = num(6)?.takeIf { it > 0 } ?: return null
+        val prev  = num(3)?.takeIf { it > 0 } ?: return null
+        val pe = num(13)?.takeIf { it > 0 }
+        val date = f.getOrElse(17) { "" }.trim()
+        val time = f.getOrElse(18) { "" }.trim()
+        val quoteTime = if (date.isNotEmpty() && time.isNotEmpty())
+            parseHkQuoteTime("$date $time") else null
+        return StockDetail(
+            symbol = symbol,
+            name = f.getOrElse(1) { "" }.trim().ifBlank { symbol },
+            price = price,
+            change = num(7) ?: (price - prev),
+            changePercent = num(8) ?: ((price - prev) / prev * 100),
+            high = num(4),
+            low = num(5),
+            open = num(2),
+            prevClose = prev,
+            volumeLots = num(12)?.takeIf { it > 0 }?.div(100.0),
+            amountYuan = num(11)?.takeIf { it > 0 },
+            peTtm = pe,
+            epsTtm = pe?.let { price / it },
+            quoteTime = quoteTime,
+            source = "新浪港股",
+            isFund = false
         )
     }
 
@@ -3345,12 +3502,23 @@ object MarketDataService {
                     ?.optJSONArray("Data") ?: JSONArray()
                 for (i in 0 until data.length()) {
                     val o = data.optJSONObject(i) ?: continue
-                    if (o.optString("Classify") != "UsStock") continue
-                    if (o.optString("TypeUS") in setOf("6", "7", "8", "9")) continue
-                    val sym = normalizeUsSymbol(o.optString("Code", "")).takeIf { it.isNotEmpty() } ?: continue
-                    val name = o.optString("Name", sym)
-                    if (results.none { it.symbol.equals(sym, ignoreCase = true) }) {
-                        results.add(StockSearchResult(sym, name))
+                    val classify = o.optString("Classify")
+                    if (classify == "UsStock") {
+                        if (o.optString("TypeUS") in setOf("6", "7", "8", "9")) continue
+                        val sym = normalizeUsSymbol(o.optString("Code", "")).takeIf { it.isNotEmpty() } ?: continue
+                        val name = o.optString("Name", sym)
+                        if (results.none { it.symbol.equals(sym, ignoreCase = true) }) {
+                            results.add(StockSearchResult(sym, name))
+                        }
+                    } else if (classify == "HK") {
+                        // 港股兜底候选：跳过人民币柜台（8xxxx）与非法代码
+                        val code = o.optString("Code", "").trim()
+                        if (!code.matches(Regex("\\d{5}")) || code.startsWith("8")) continue
+                        val sym = "hk$code"
+                        val name = o.optString("Name", sym)
+                        if (results.none { it.symbol.equals(sym, ignoreCase = true) }) {
+                            results.add(StockSearchResult(sym, name))
+                        }
                     }
                 }
             } catch (_: Exception) {}

@@ -578,21 +578,24 @@ class StockDetailDialog(
         hTurn.text   = pctText(d.turnoverRate)
         hAmount.text = amountText(d.amountYuan)
 
+        // 港股金额为港元口径，详情网格补充币种；A 股/美股维持原样
+        val ccy = if (d.symbol.startsWith("hk", ignoreCase = true)) "港元" else ""
+        fun withCcy(text: String, v: Double?) = if (v == null) text else text + ccy
         oHigh.text        = priceText(d.high); oHigh.foreground = vsPrevColor(d.high)
         oOpen.text        = priceText(d.open); oOpen.foreground = vsPrevColor(d.open)
         oLow.text         = priceText(d.low); oLow.foreground = vsPrevColor(d.low)
         oPrev.text        = priceText(d.prevClose); oPrev.foreground = defaultFg()
         oVolume.text      = lotsText(d.volumeLots)
         oTurn.text        = pctText(d.turnoverRate)
-        oAmount.text      = amountText(d.amountYuan)
+        oAmount.text      = withCcy(amountText(d.amountYuan), d.amountYuan)
         oAmp.text         = pctText(d.amplitude)
         oPeStatic.text    = finText(d.peStatic)
         oEps.text         = finText(d.epsTtm)
         oPeTtm.text       = finText(d.peTtm)
         oBps.text         = finText(d.bps)
         oFloatShares.text = sharesText(d.floatShares)
-        oTotalCap.text    = sharesText(d.totalCapYuan)
-        oFloatCap.text    = sharesText(d.floatCapYuan)
+        oTotalCap.text    = withCcy(sharesText(d.totalCapYuan), d.totalCapYuan)
+        oFloatCap.text    = withCcy(sharesText(d.floatCapYuan), d.floatCapYuan)
         oPb.text          = finText(d.pb)
 
         // 场内基金换成净值/份额字段；同一窗口切换标的时按最新类型整块替换

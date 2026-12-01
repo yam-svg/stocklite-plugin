@@ -13,11 +13,17 @@ import java.time.ZonedDateTime
 object MarketTimeUtil {
 
     private val SHANGHAI_ZONE = ZoneId.of("Asia/Shanghai")
+    private val HK_ZONE = ZoneId.of("Asia/Hong_Kong")
 
     private val STOCK_MORNING_START   = LocalTime.of(9,  30)
     private val STOCK_MORNING_END     = LocalTime.of(11, 30)
     private val STOCK_AFTERNOON_START = LocalTime.of(13, 0)
     private val STOCK_AFTERNOON_END   = LocalTime.of(15, 0)
+
+    private val HK_MORNING_START   = LocalTime.of(9, 30)
+    private val HK_MORNING_END     = LocalTime.of(12, 0)
+    private val HK_AFTERNOON_START = LocalTime.of(13, 0)
+    private val HK_AFTERNOON_END   = LocalTime.of(16, 10)
 
     fun isStockMarketOpen(): Boolean {
         val now = ZonedDateTime.now(SHANGHAI_ZONE)
@@ -25,6 +31,15 @@ object MarketTimeUtil {
         val t = now.toLocalTime()
         return (t >= STOCK_MORNING_START && t <= STOCK_MORNING_END) ||
                (t >= STOCK_AFTERNOON_START && t <= STOCK_AFTERNOON_END)
+    }
+
+    /** 港股交易时段：09:30–12:00 / 13:00–16:00，收盘竞价顺延到 16:10 */
+    fun isHkMarketOpen(): Boolean {
+        val now = ZonedDateTime.now(HK_ZONE)
+        if (now.dayOfWeek == DayOfWeek.SATURDAY || now.dayOfWeek == DayOfWeek.SUNDAY) return false
+        val t = now.toLocalTime()
+        return (t >= HK_MORNING_START && t <= HK_MORNING_END) ||
+               (t >= HK_AFTERNOON_START && t <= HK_AFTERNOON_END)
     }
 
     fun getMarketStatusText(): String {

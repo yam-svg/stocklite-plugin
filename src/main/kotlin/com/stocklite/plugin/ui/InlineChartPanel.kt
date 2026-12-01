@@ -328,13 +328,13 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         chartBrowser?.dispose(); chartBrowser = null
     }
 
-    /** A 股分时：每 3 秒用分笔刷新正在形成的那根分钟线（整日仍是 1 分钟 K）；美股无分笔源，30 秒拉一次分钟基准 */
+    /** A 股分时：每 3 秒用分笔刷新正在形成的那根分钟线（整日仍是 1 分钟 K）；美股/港股无分笔源，30 秒拉一次分钟基准 */
     private fun startLiveRefresh(id: Int) {
         stopLiveRefresh()
         if (livePaused) return
         val intervalMs = when {
             ChartDataService.stockSupportsLiveIntraday(currentSymbol) -> 3_000
-            currentMarket == "US" && ChartDataService.isStockSymbol(currentSymbol) -> 30_000
+            currentMarket in setOf("US", "HK") && ChartDataService.isStockSymbol(currentSymbol) -> 30_000
             else -> return
         }
         liveTimer = Timer(intervalMs) { refreshLiveBar(id) }.also { it.start() }
@@ -387,9 +387,9 @@ class InlineChartPanel : JPanel(BorderLayout()) {
             hiddenAt = 0L
             if (gap >= BASE_REFRESH_MS && !auctionMode) { refreshIntradayBase(id, force = true); return }
         }
-        // 美股：无分笔源，仅常规时段刷新分钟线基准（盘前/盘后保持静止，收盘后不再请求）
-        if (currentMarket == "US") {
-            if (!ChartDataService.isIntradayRefreshOpen("US")) return
+        // 美股/港股：无分笔源，仅交易时段刷新分钟线基准（盘前/盘后保持静止，收盘后不再请求）
+        if (currentMarket == "US" || currentMarket == "HK") {
+            if (!ChartDataService.isIntradayRefreshOpen(currentMarket)) return
             if (intradayBase.isEmpty() || !intradayBaseIsToday()) { reloadStaleBase(); return }
             refreshIntradayBase(id, force = true)
             return
@@ -659,9 +659,12 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
      * 每分钟重取一次日内基准：既修正均价累计（只靠初始基准会漏掉中间分钟的成交量），
      * 也把漏掉的分钟按原值补进图表（窗口隐藏、请求失败后恢复）。
      */
-    /** 分时所属市场的时区：美股按纽约日期判断“今天”，其余沿用上海 */
-    private fun intradayZone(): ZoneId =
-        if (currentMarket == "US") ZoneId.of("America/New_York") else ZoneId.of("Asia/Shanghai")
+    /** 分时所属市场的时区：美股纽约、港股香港，其余沿用上海 */
+    private fun intradayZone(): ZoneId = when (currentMarket) {
+        "US" -> ZoneId.of("America/New_York")
+        "HK" -> ZoneId.of("Asia/Hong_Kong")
+        else -> ZoneId.of("Asia/Shanghai")
+    }
 
     private fun refreshIntradayBase(id: Int, force: Boolean = false) {
         if (baseRefreshing || intradayBase.isEmpty() || !intradayBaseIsToday()) return
@@ -984,22 +987,28 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         val isMinute  = period in MINUTE_PERIODS
         val hasPrev = isIntraday && prevClose > 0.0
         val prevJs  = "%.6f".format(prevClose)
-        // A 股日内：同花顺式固定交易日轴（9:30–15:00，午休压缩）
-        val cnIntraday = isIntraday && market == "CN" && points.isNotEmpty()
-        // 非 A 股日内/五日：坐标用真实时间戳，主显示北京时间、对照显示交易所当地时间。
+        // A 股/港股日内：同花顺式固定交易日轴（9:30 开盘，午休压缩；A 股 15:00 收盘，港股 16:00 + 收盘竞价）
+        val fixedAxis = isIntraday && (market == "CN" || market == "HK") && points.isNotEmpty()
+        val isHkAxis = market == "HK"
+        val axisMornEnd = if (isHkAxis) 150 else 120       // 上午收盘相对 9:30 的分钟偏移
+        val axisLunch   = if (isHkAxis) 60 else 90
+        val axisPmStart = 210                              // 13:00
+        val axisRawEnd  = if (isHkAxis) 400 else 330       // 港股含 16:08 收盘竞价
+        val axisLunchLbl = if (isHkAxis) "12:00/13:00" else "11:30/13:00"
+        // 非固定轴日内/五日：坐标用真实时间戳，主显示北京时间、对照显示交易所当地时间。
         // 时区走 IANA，夏令时由 Intl 自动切换（美股 22:30/09:30 冬夏一致，英欧市场会随 DST 变动）
         val chartZone = marketZone.ifEmpty { ChartDataService.marketZoneOf(market) }
         val mktTz = if ((isIntraday || isFiveDay || isMinute) &&
-            chartZone.isNotEmpty() && !cnIntraday) chartZone else ""
+            chartZone.isNotEmpty() && !fixedAxis) chartZone else ""
         val dualTz = mktTz.isNotEmpty() && mktTz != "Asia/Shanghai"
         val mktLbl = if (dualTz) marketZoneLabel(market) else ""
-        val sessionStart = if (cnIntraday) {
-            val shZone = ZoneId.of("Asia/Shanghai")
-            Instant.ofEpochSecond(points.first().time).atZone(shZone)
-                .toLocalDate().atTime(9, 30).atZone(shZone).toEpochSecond()
+        val sessionStart = if (fixedAxis) {
+            val axisZone = ZoneId.of(if (isHkAxis) "Asia/Hong_Kong" else "Asia/Shanghai")
+            Instant.ofEpochSecond(points.first().time).atZone(axisZone)
+                .toLocalDate().atTime(9, 30).atZone(axisZone).toEpochSecond()
         } else 0L
         // 虚拟轴基准对齐整点，让库的自动刻度落在整 30/60 分钟
-        val sessionBase = if (cnIntraday) sessionStart - sessionStart % 3600 else 0L
+        val sessionBase = if (fixedAxis) sessionStart - sessionStart % 3600 else 0L
         // 蜡烛图仅用于日/周/月K线；日内走势保持折线/面积图。
         // 且只有当绝大多数数据点都带真实开高低收时才画蜡烛图，否则保留折线/面积图（不伪造K线）
         val ohlcCount = points.count { it.hasOhlc }
@@ -1095,8 +1104,8 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   var MARKERS=[$markersJs];
   var TM_BUY='$BUY_COL', TM_SELL='$SELL_COL';
   var TRADE_TIPS={$tradeTipsJs};
-  // ── A 股日内：压缩午休的固定交易日轴（9:30–15:00）──
-  var COMPRESS=${if (cnIntraday) "true" else "false"};
+  // ── A 股/港股日内：压缩午休的固定交易日轴 ──
+  var COMPRESS=${if (fixedAxis) "true" else "false"};
   // ── 非 A 股日内/五日：坐标用真实时间戳；主显示北京时间，跨时区时对照交易所当地时间 ──
   var MKT_TZ='$mktTz';
   var TZ_ON=MKT_TZ!=='';
@@ -1127,27 +1136,29 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   function shDateShort(t){var o=tzParts(SHDF,t);return o.month+'-'+o.day;}
   function tzTick(t){return DUAL?(shTime(t)+'/'+mktTime(t)):shTime(t);}
   var TZ_LEGEND=DUAL?'<span style="color:#888aaa">时间对照：北京 / '+MKT_LBL+'</span>':'';
-  var S0=$sessionStart, SB=$sessionBase, LUNCH=90, SESSION_END=241;
+  var S0=$sessionStart, SB=$sessionBase, MORN_END=$axisMornEnd, LUNCH=$axisLunch,
+      PM_START=$axisPmStart, RAW_END=$axisRawEnd,
+      SESSION_END=${axisRawEnd - axisLunch + 1}, LUNCH_LBL='$axisLunchLbl';
   function synth(t){
     if(!COMPRESS) return t;
     var off=Math.round((t-S0)/60);
-    return SB+(off<=120?off:off-LUNCH+1)*60;
+    return SB+(off<=MORN_END?off:off-LUNCH+1)*60;
   }
   function synthOff(t){return Math.round((t-SB)/60);}
-  function realMins(off){return off<=120?(9*60+30+off):(13*60+(off-121));}
+  function realMins(off){return off<=MORN_END?(9*60+30+off):(13*60+(off-MORN_END-1));}
   function clockOf(t){
     var m=realMins(synthOff(t));
     return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
   }
   function sessionLabel(t){
     var off=synthOff(t);
-    if(off===120) return '11:30/13:00';
+    if(off===MORN_END) return LUNCH_LBL;
     var m=Math.round(realMins(off)/5)*5;
     return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
   }
   if(COMPRESS){
     // 只保留真实交易分钟（剔除集合竞价与午休时段）；虚拟轴上不出现重复时间点
-    raw=raw.filter(function(d){var o=Math.round((d.time-S0)/60);return o>=0&&(o<=120||(o>=210&&o<=330));});
+    raw=raw.filter(function(d){var o=Math.round((d.time-S0)/60);return o>=0&&(o<=MORN_END||(o>=PM_START&&o<=RAW_END));});
     raw.forEach(function(d){d.time=synth(d.time);});
     MARKERS.forEach(function(m){m.time=synth(m.time);});
     var tt={};Object.keys(TRADE_TIPS).forEach(function(k){tt[synth(Number(k))]=TRADE_TIPS[k];});
@@ -1618,7 +1629,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     if(!COMPRESS||!b||!isFinite(b.price)||b.price<=0) return;
     var t=synth(b.time);
     var off=synthOff(t);
-    if(off<0||(off>120&&(off<210||off>330))) return;
+    if(off<0||(off>MORN_END&&(off<PM_START||off>RAW_END))) return;
     var ex=barByTime[t];
     if(ex){
       // 开盘价保留该分钟第一笔，其余用分笔聚合覆盖（含实时高低/量/均价）

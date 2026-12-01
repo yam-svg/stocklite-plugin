@@ -354,10 +354,12 @@ object ChartDataService {
     fun stockSupportsQuarterYear(symbol: String): Boolean =
         isStockSymbol(symbol)
 
-    /** 分时是否需要实时刷新：A 股按交易时段，美股仅常规时段（盘前/盘后分时保持静止） */
-    fun isIntradayRefreshOpen(market: String): Boolean =
-        if (market == "US") MarketDataService.currentUsSession() == MarketDataService.UsSession.REGULAR
-        else com.stocklite.plugin.util.MarketTimeUtil.isStockMarketOpen()
+    /** 分时是否需要实时刷新：按各市场交易时段，美股仅常规时段（盘前/盘后分时保持静止） */
+    fun isIntradayRefreshOpen(market: String): Boolean = when (market) {
+        "US" -> MarketDataService.currentUsSession() == MarketDataService.UsSession.REGULAR
+        "HK" -> com.stocklite.plugin.util.MarketTimeUtil.isHkMarketOpen()
+        else -> com.stocklite.plugin.util.MarketTimeUtil.isStockMarketOpen()
+    }
 
     /**
      * 五日分时：最近 5 个交易日的分钟曲线拼接。
@@ -1703,11 +1705,14 @@ object ChartDataService {
         return try {
             // 格式：min_data={...}
             val json  = raw.substringAfter("=").trim()
-            val arr   = JSONObject(json).getJSONObject("data")
+            val wrapper = JSONObject(json).getJSONObject("data")
                 .getJSONObject("hk$code").getJSONObject("data")
-                .getJSONArray("data")
-            val shZone = ZoneId.of("Asia/Hong_Kong")
-            val today  = java.time.LocalDate.now(shZone).toString()
+            val arr   = wrapper.getJSONArray("data")
+            val hkZone = ZoneId.of("Asia/Hong_Kong")
+            // 开盘前接口返回的是上一交易日曲线：日期以接口字段为准，避免把昨日的分钟线标成今天
+            val tradeDate = wrapper.optString("date", "").takeIf { it.length == 8 }
+                ?.let { runCatching { LocalDate.parse(it, DateTimeFormatter.BASIC_ISO_DATE) }.getOrNull() }
+                ?: LocalDate.now(hkZone)
             val list   = mutableListOf<ChartPoint>()
             var prevCumVol = 0.0
             for (i in 0 until arr.length()) {
@@ -1724,9 +1729,8 @@ object ChartDataService {
                 val avg = if (cumAmount.isFinite() && cumVol > 0) cumAmount / cumVol else Double.NaN
                 val hh = timeStr.take(2).toIntOrNull() ?: continue
                 val mm = timeStr.takeLast(2).toIntOrNull() ?: continue
-                val ts = java.time.LocalDateTime.of(
-                    java.time.LocalDate.now(shZone), java.time.LocalTime.of(hh, mm)
-                ).atZone(shZone).toInstant().epochSecond
+                val ts = LocalDateTime.of(tradeDate, LocalTime.of(hh, mm))
+                    .atZone(hkZone).toInstant().epochSecond
                 list.add(ChartPoint(ts, price, volume = vol, avg = avg))
             }
             list
