@@ -1,6 +1,7 @@
 package com.stocklite.plugin.service
 
 import com.stocklite.plugin.state.StockliteState
+import com.stocklite.plugin.util.EnvInfo
 import com.stocklite.plugin.util.HttpUtil
 import org.json.JSONArray
 import org.json.JSONObject
@@ -75,14 +76,21 @@ object FeedbackService {
         "x-device-id" to deviceId
     )
 
-    /** 提交一条反馈；成功返回 true */
+    /** 提交一条反馈；成功返回 true。附带插件版本 / IDE / 系统 / 语言，便于定位问题 */
     fun submit(content: String, email: String): Boolean {
         val deviceId = ensureDeviceId()
+        val meta = JSONObject()
+            .put("version",   EnvInfo.pluginVersion())
+            .put("os",        EnvInfo.osName())
+            .put("ide",       EnvInfo.ideProduct())
+            .put("ide_build", EnvInfo.ideBuild())
+            .put("language",  StockliteState.getInstance().language)
         val payload = JSONObject()
             .put("id",        UUID.randomUUID().toString())
             .put("device_id", deviceId)
             .put("email",     email)
             .put("content",   content)
+            .put("meta",      meta)
             .toString()
         return baseUrls().any { base ->
             HttpUtil.post(

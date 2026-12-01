@@ -1,11 +1,9 @@
 package com.stocklite.plugin.service
 
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.ide.plugins.PluginManagerCore
-import com.intellij.openapi.extensions.PluginId
 import com.stocklite.plugin.state.StockliteState
+import com.stocklite.plugin.util.EnvInfo
 import com.stocklite.plugin.util.HttpUtil
 import org.json.JSONObject
 import java.util.Timer
@@ -59,10 +57,10 @@ class UsageStatsService : Disposable {
         val newInstall = !state.usageStatsFirstPingDone && !state.hadPersistedConfig
         val payload = JSONObject()
             .put("device_id", usageDeviceId())
-            .put("version", pluginVersion())
-            .put("os", osName())
-            .put("ide", ideProduct())
-            .put("ide_build", ideBuild())
+            .put("version", EnvInfo.pluginVersion())
+            .put("os", EnvInfo.osName())
+            .put("ide", EnvInfo.ideProduct())
+            .put("ide_build", EnvInfo.ideBuild())
             .put("language", state.language)
             .put("new_install", newInstall)
             .put("panels", panelSnapshot(state))
@@ -102,28 +100,11 @@ class UsageStatsService : Disposable {
         .put("apiLog", state.enableApiLogPanel)
         .put("chat", state.enableChatPanel)
 
-    private fun pluginVersion(): String = runCatching {
-        PluginManagerCore.getPlugin(PluginId.getId(PLUGIN_ID))?.version
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "unknown"
-
-    private fun osName(): String =
-        System.getProperty("os.name")?.trim()?.take(24).orEmpty().ifBlank { "unknown" }
-
-    private fun ideBuild(): String = runCatching {
-        ApplicationInfo.getInstance().build.asString()
-    }.getOrNull()?.take(32).orEmpty()
-
-    /** IDE 产品代码，如 IC / IU / WS / PY / GO */
-    private fun ideProduct(): String = runCatching {
-        ApplicationInfo.getInstance().build.productCode
-    }.getOrNull()?.trim()?.take(16).orEmpty().ifBlank { "unknown" }
-
     override fun dispose() {
         timer.cancel()
     }
 
     companion object {
-        private const val PLUGIN_ID = "com.stocklite.plugin"
         private const val RELAY_URL = "https://fb.fanshu.xyz/api"
         private const val PING_PATH = "/rest/v1/telemetry/ping"
         private const val FIRST_DELAY_MS = 15_000L
