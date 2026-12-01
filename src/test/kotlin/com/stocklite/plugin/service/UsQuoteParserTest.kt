@@ -53,6 +53,7 @@ class UsQuoteParserTest {
         assertEquals(-2.43, snap.change, 1e-9)
         assertEquals(-0.69, snap.changePercent, 1e-9)
         assertEquals(LocalDate.of(2026, 12, 1), snap.tradeDate)
+        assertEquals("AAPL.OQ", snap.tencentCode)
         val expected = ZonedDateTime.of(2026, 12, 1, 10, 47, 20, 0, ZoneId.of("America/New_York"))
             .toInstant().toEpochMilli()
         assertEquals(expected, snap.quoteTime)

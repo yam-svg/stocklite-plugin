@@ -62,6 +62,30 @@ class UsKlineSourceTest {
     }
 
     @Test
+    fun `parseTencentUsQfqKline reads qfq rows and maps to Shanghai date`() {
+        val raw = """
+            {"code":0,"data":{"usAAPL.OQ":{"qfqday":[
+              ["2026-11-30","350.00","351.00","352.00","349.00","1000.00"],
+              ["2026-12-01","350.99","350.45","351.72","348.45","12024400"],
+              ["bad-row","1","2","3","4","5"],
+              ["2026-12-02","0","0","0","0","0"]
+            ]}}}
+        """.trimIndent()
+        val pts = ChartDataService.parseTencentUsQfqKline(raw, "usAAPL.OQ")
+        assertEquals(2, pts.size)
+        val sh = ZoneId.of("Asia/Shanghai")
+        assertEquals(LocalDate.parse("2026-11-30").atStartOfDay(sh).toEpochSecond(), pts[0].time)
+        assertEquals(351.0, pts[0].value, 1e-9)
+        assertEquals(350.0, pts[0].open, 1e-9)
+        assertEquals(352.0, pts[0].high, 1e-9)
+        assertEquals(349.0, pts[0].low, 1e-9)
+        assertEquals(1000.0, pts[0].volume, 1e-9)
+        assertEquals(350.45, pts[1].value, 1e-9)
+        assertTrue(ChartDataService.parseTencentUsQfqKline("{}", "usAAPL.OQ").isEmpty())
+        assertTrue(ChartDataService.parseTencentUsQfqKline(raw, "usMSFT.OQ").isEmpty())
+    }
+
+    @Test
     fun `parseSinaUsFiveDay groups by ET day, keeps session bars and fills prec and vwap`() {
         fun row(d: String, c: String, v: String, a: String) =
             """{"d":"$d","o":"$c","h":"$c","l":"$c","c":"$c","v":"$v","a":"$a"}"""

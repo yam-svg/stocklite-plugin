@@ -794,7 +794,9 @@ object MarketDataService {
         val volumeShares: Double, val amount: Double,
         val change: Double, val changePercent: Double,
         val quoteTime: Long,
-        val tradeDate: LocalDate?
+        val tradeDate: LocalDate?,
+        /** 腾讯内部代码（如 AAPL.OQ / BRK.B.N），复权 K 线接口需要交易所后缀 */
+        val tencentCode: String = ""
     )
 
     /** 腾讯 qt 批量拉取美股快照（点号代码保持原样，如 usBRK.B） */
@@ -845,7 +847,8 @@ object MarketDataService {
             change = num(31) ?: (price - prev),
             changePercent = num(32) ?: if (prev > 0) (price - prev) / prev * 100 else 0.0,
             quoteTime = quoteTime,
-            tradeDate = tradeDate
+            tradeDate = tradeDate,
+            tencentCode = f.getOrElse(2) { "" }.trim()
         )
     }
 
