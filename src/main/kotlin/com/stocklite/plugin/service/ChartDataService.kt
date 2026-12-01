@@ -83,6 +83,15 @@ object ChartDataService {
         "^EGX30.CA" to "CASE", "^VNINDEX.VN" to "VNI",
     )
 
+    /**
+     * 分时备用源：百度股市通美股指数 1 分钟线。东财 push2his 被整段重置时，
+     * 新浪 .INX/.DJI 的 5 分钟源固定延迟约 30 分钟（.IXIC/.NDX 才是实时），
+     * 道指/标普会停在开盘后半小时处；百度该接口与盘面同步，且大陆可达。
+     */
+    private val BAIDU_US_INDEX_MINUTE = mapOf(
+        "^GSPC" to "SPX", "^DJI" to "DJI", "^IXIC" to "IXIC", "^NDX" to "NDX",
+    )
+
     /** 分时备用源：新浪美股指数分钟线（先 1 分钟、5 分钟兜底，仅取最后一个交易日） */
     private val SINA_US_MINUTE = mapOf(
         "^GSPC" to ".INX", "^DJI" to ".DJI", "^IXIC" to ".IXIC", "^NDX" to ".NDX",
@@ -164,6 +173,12 @@ object ChartDataService {
                 }
                 emIntradayRetryAt = System.currentTimeMillis() + 60_000
             }
+        }
+        // 美股指数分时兜底：百度股市通 1 分钟线。东财被重置时新浪 .INX/.DJI 只有延迟半小时的
+        // 5 分钟源，道指/标普会停在开盘后不久；百度与盘面同步，保持 1 分钟粒度
+        BAIDU_US_INDEX_MINUTE[yahooSymbol]?.let { code ->
+            val pts = fetchBaiduUsIndexIntraday(code)
+            if (pts.size >= 2) return withApproxAvg(pts)
         }
         // 分时兜底：新浪环球指数分钟线（大陆可达，1 分钟粒度，东财/Yahoo 同时不可用时的主用备源）
         SINA_GI_MINUTE[yahooSymbol]?.let { code ->
@@ -1204,9 +1219,43 @@ object ChartDataService {
     }
 
     /**
+     * 百度股市通美股指数 1 分钟线：marketData 每项一个交易日，p 为
+     * "时间戳,MM-DD HH:mm,价,涨跌额,涨跌幅,分钟量,额,累计量,累计额;" 序列（时间戳即盘中时刻的 epoch 秒）。
+     * 首行 09:30 是零成交的昨收占位，留着会把开盘跳空画成一段假走势，去掉。
+     */
+    private fun fetchBaiduUsIndexIntraday(code: String): List<ChartPoint> {
+        val url = "https://finance.pae.baidu.com/vapi/v1/getquotation?srcid=5353&pointType=string" +
+                  "&group=quotation_index_minute&query=$code&code=$code&market_type=us&newFormat=1"
+        val raw = HttpUtil.get(url, referer = "https://gushitong.baidu.com/",
+            label = "全球指数分时-百度($code)") ?: return emptyList()
+        return try {
+            val days = JSONObject(raw).optJSONObject("Result")
+                ?.optJSONObject("newMarketData")?.optJSONArray("marketData")
+                ?: return emptyList()
+            var latest: JSONObject? = null
+            for (i in 0 until days.length()) {
+                val day = days.optJSONObject(i) ?: continue
+                if (latest == null || day.optString("date") > latest.optString("date")) latest = day
+            }
+            val list = mutableListOf<ChartPoint>()
+            for (line in latest?.optString("p").orEmpty().split(';')) {
+                val f = line.split(',')
+                if (f.size < 6) continue
+                val ts    = f[0].toLongOrNull() ?: continue
+                val price = f[2].toDoubleOrNull() ?: continue
+                if (price <= 0) continue
+                val vol = f[5].toDoubleOrNull()?.takeIf { it > 0 } ?: Double.NaN
+                list.add(ChartPoint(ts, price, volume = vol))
+            }
+            list.dropWhile { !it.hasVolume }.ifEmpty { list }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    /**
      * 新浪美股指数分钟线：type=1 一分钟，type=5 五分钟。只取最后一个交易日
      * （接口返回多日历史，日内图不能混入多日）。行字段 d=美东时间、c=收盘、
      * v=当日真实成交量，参与均价近似。
+     * 注意 .INX/.DJI 的 type=1 停更在 2020、type=5 延迟约 30 分钟，道指/标普实际走百度备用源。
      */
     private fun fetchSinaUsIndexMinute(code: String, type: Int): List<ChartPoint> {
         val url = "https://stock.finance.sina.com.cn/usstock/api/json_v2.php/" +
