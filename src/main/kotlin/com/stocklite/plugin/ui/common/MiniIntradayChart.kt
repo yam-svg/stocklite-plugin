@@ -4,7 +4,6 @@ import com.intellij.ui.JBColor
 import com.stocklite.plugin.service.ChartDataService.ChartPoint
 import com.stocklite.plugin.service.IntradayLiveSeries
 import com.stocklite.plugin.state.StockliteState
-import com.stocklite.plugin.util.L10n
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.Dimension
@@ -202,7 +201,6 @@ class MiniIntradayChart : JComponent() {
                 plotW < 240 -> TIME_LABELS.filter { it.first == 0 || it.first == 120 || it.first == 240 }
                 else -> TIME_LABELS
             }
-            if (isAuctionAxis()) drawAuctionBadge(g2, plotL, plotT)
             for ((m, label, align) in labels) {
                 val tw = g2.fontMetrics.stringWidth(label)
                 val xx = when (align) {
@@ -217,10 +215,18 @@ class MiniIntradayChart : JComponent() {
             val maxVol = points.maxOfOrNull { p -> if (p.hasVolume) p.volume else 0.0 } ?: 0.0
             if (maxVol > 0) {
                 val barW = (plotW / 240.0 * 0.72).coerceAtLeast(1.0)
-                for (p in points) {
+                val auctionAxis = isAuctionAxis()
+                for (idx in points.indices) {
+                    val p = points[idx]
                     if (!p.hasVolume) continue
                     val bh = (p.volume / maxVol * volH).coerceAtLeast(0.5)
-                    val up = !p.open.isFinite() || p.value >= p.open
+                    // 竞价轴按相对上一采样（首点相对昨收）涨跌着色；常规轴沿用收 vs 开
+                    val up = if (auctionAxis) {
+                        val prevVal = points.getOrNull(idx - 1)?.value
+                            ?.takeIf { it.isFinite() && it > 0 }
+                            ?: prevClose.takeIf { it > 0 }
+                        prevVal == null || p.value >= prevVal
+                    } else !p.open.isFinite() || p.value >= p.open
                     g2.color = withAlpha(if (up) upColor() else downColor(), 150)
                     val xx = x(axisMinute(p.time)).toDouble()
                     g2.fillRect((xx - barW / 2).roundToInt(), (volTop + volH - bh).roundToInt(),
@@ -348,25 +354,6 @@ class MiniIntradayChart : JComponent() {
     private fun minuteLabel(minute: Int): String {
         val total = if (minute <= 120) 9 * 60 + 30 + minute else 13 * 60 + (minute - 120)
         return String.format(java.util.Locale.ROOT, "%02d:%02d", total / 60, total % 60)
-    }
-
-    /** 竞价图左上角阶段标注，避免与普通分时图混淆 */
-    private fun drawAuctionBadge(g2: Graphics2D, x: Int, y: Int) {
-        val t = Instant.ofEpochSecond(points.lastOrNull()?.time ?: return).atZone(CN_ZONE).toLocalTime()
-        val m = t.hour * 60 + t.minute
-        val phase = when {
-            m >= 9 * 60 + 25 -> L10n.auctionFrozen
-            m >= 9 * 60 + 20 -> L10n.auctionNoCancel
-            else -> L10n.auctionCanCancel
-        }
-        val text = "${L10n.auctionTitle} $phase"
-        val fm = g2.fontMetrics
-        val tw = fm.stringWidth(text) + 10
-        val th = fm.height + 4
-        g2.color = withAlpha(UIManager.getColor("Table.background") ?: Color.WHITE, 230)
-        g2.fillRoundRect(x + 2, y + 2, tw, th, 4, 4)
-        g2.color = axisText
-        g2.drawString(text, x + 7, y + 2 + fm.ascent + 1)
     }
 
     private companion object {

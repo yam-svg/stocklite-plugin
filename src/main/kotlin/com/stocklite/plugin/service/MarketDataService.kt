@@ -474,7 +474,7 @@ object MarketDataService {
                 if (ts.length != 14 || !ts.startsWith(today)) continue
                 val hhmmss = ts.substring(8).toIntOrNull() ?: continue
                 if (hhmmss < 91500) continue
-                val q = parseTencentAStock(symbol, f) ?: continue
+                val q = parseTencentAStock(symbol, f, isAuction = true) ?: continue
                 // 9:25 竞价定格后价格即当日开盘价，按正常行情展示，不再带竞价标记
                 result[symbol] = q.copy(isAuction = hhmmss < 92500)
             }
@@ -526,7 +526,8 @@ object MarketDataService {
             quoteTime = quoteTime)
     }
 
-    private fun parseTencentAStock(symbol: String, fields: List<String>): StockQuote? {
+    private fun parseTencentAStock(symbol: String, fields: List<String>,
+                                   isAuction: Boolean = false): StockQuote? {
         val name      = fields.getOrElse(1) { symbol }.ifEmpty { symbol }
         val price     = fields.getOrElse(3) { "" }.toDoubleOrNull() ?: return null
         val prevClose = fields.getOrElse(4) { "" }.toDoubleOrNull() ?: return null
@@ -554,6 +555,42 @@ object MarketDataService {
             } catch (_: Exception) { 0L }
         } else 0L
 
+        // 集合竞价（9:15–9:30 腾讯竞价源）：
+        //   - 9:25 前 f[10]/f[20]（买一/卖一量）恒等于累计匹配量（手），f[6] 成交量为 0；
+        //   - 9:25 定格后 f[6] 变为开盘成交量（手），盘口恢复真实五档，匹配量改取 f[6]；
+        //   - 未匹配量藏在买二~买五 / 卖二~卖五里「价格为 0 但量不为 0」的档位（买侧正、卖侧负），
+        //     与 f[50] 委差等值，仅 9:25 前有意义。
+        val hhmmss = if (ts.length == 14) ts.substring(8).toIntOrNull() else null
+        val inAuction = isAuction && hhmmss != null && hhmmss in 91500..92959
+        val frozen = inAuction && hhmmss!! >= 92500
+        val auctionMatchLots: Long? = if (!inAuction) null else
+            (if (frozen) fields.getOrNull(6) else fields.getOrNull(10))
+                ?.toDoubleOrNull()?.takeIf { it > 0 }?.toLong()
+        val auctionUnmatchedLots: Long? = if (!inAuction || frozen) null else {
+            var unmatched = 0L
+            for (i in 1..4) { // 买二~买五：价 11/13/15/17，量 12/14/16/18
+                val p = fields.getOrNull(9 + i * 2)?.toDoubleOrNull() ?: 0.0
+                val v = fields.getOrNull(10 + i * 2)?.toDoubleOrNull() ?: 0.0
+                if (p <= 0 && v > 0) unmatched += v.toLong()
+            }
+            for (i in 1..4) { // 卖二~卖五：价 21/23/25/27，量 22/24/26/28
+                val p = fields.getOrNull(19 + i * 2)?.toDoubleOrNull() ?: 0.0
+                val v = fields.getOrNull(20 + i * 2)?.toDoubleOrNull() ?: 0.0
+                if (p <= 0 && v > 0) unmatched -= v.toLong()
+            }
+            // 兜底：部分标的/版本把虚拟未匹配量放在真实价位档（零价档位为空），
+            // 竞价期委差 f[50] 与净未匹配量等值，避免「未匹配」恒空
+            unmatched.takeIf { it != 0L }
+                ?: fields.getOrNull(50)?.toDoubleOrNull()?.toLong()?.takeIf { it != 0L }
+        }
+        // 竞价期累计量/额：匹配量 × 价，让顶栏「量」不再是 0
+        val auctionVolumeShares = auctionMatchLots?.let { it * 100 }
+        val auctionAmountYuan = auctionMatchLots?.let { it * 100.0 * price }
+        val volumeShares = auctionVolumeShares
+            ?: fields.getOrNull(6)?.toDoubleOrNull()?.takeIf { it > 0 }?.let { (it * 100).toLong() }
+        val amountYuan = auctionAmountYuan
+            ?: fields.getOrNull(37)?.toDoubleOrNull()?.takeIf { it > 0 }?.let { it * 10_000 }
+
         val limitUp   = fields.getOrNull(47)?.toDoubleOrNull()
         val limitDown = fields.getOrNull(48)?.toDoubleOrNull()
         val seal = when {
@@ -564,8 +601,10 @@ object MarketDataService {
 
         return StockQuote(symbol, name, price, prevClose, change, changePct,
             sealLots = seal, book = book,
-            volumeShares = fields.getOrNull(6)?.toDoubleOrNull()?.takeIf { it > 0 }?.let { (it * 100).toLong() },
-            amountYuan = fields.getOrNull(37)?.toDoubleOrNull()?.takeIf { it > 0 }?.let { it * 10_000 },
+            volumeShares = volumeShares,
+            amountYuan = amountYuan,
+            auctionMatchLots = auctionMatchLots,
+            auctionUnmatchedLots = auctionUnmatchedLots,
             quoteTime = quoteTime)
     }
 

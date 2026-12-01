@@ -70,11 +70,12 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     private var staleReloads = 0
 
     // 集合竞价分时：9:15–9:30 窗口内用腾讯竞价快照（约 3 秒/笔）累积当日竞价曲线
-    private data class AuctionSample(val time: Long, val price: Double, val lots: Double)
+    private data class AuctionSample(val time: Long, val price: Double, val lots: Double,
+                                     val unmatched: Long? = null)
     private var auctionMode = false
     private var auctionSamples = mutableListOf<AuctionSample>()
     private var auctionLastQuoteMs = 0L
-    private var auctionLastCumShares = 0.0
+    private var auctionLastCumLots = 0.0
     private var auctionBusy = false
     private var auctionExitBusy = false
 
@@ -353,7 +354,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         auctionMode = false
         auctionSamples.clear()
         auctionLastQuoteMs = 0L
-        auctionLastCumShares = 0.0
+        auctionLastCumLots = 0.0
         auctionBusy = false
         auctionExitBusy = false
     }
@@ -418,7 +419,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         auctionMode = true
         auctionSamples.clear()
         auctionLastQuoteMs = 0L
-        auctionLastCumShares = 0.0
+        auctionLastCumLots = 0.0
         val prev = if (q.prevClose > 0) q.prevClose else currentPrevClose
         addAuctionSample(q)
         val b = chartBrowser ?: return
@@ -470,9 +471,10 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     /** 追加竞价采样点：行情时间未前进则跳过；量柱取累计匹配量的增量（手） */
     private fun addAuctionSample(q: StockQuote) {
         if (q.quoteTime <= 0 || q.quoteTime <= auctionLastQuoteMs) return
-        val cum = q.volumeShares?.toDouble()?.takeIf { it > 0 } ?: 0.0
-        val lots = (cum - auctionLastCumShares).coerceAtLeast(0.0) / 100.0
-        if (cum > 0) auctionLastCumShares = cum
+        val cumLots = q.auctionMatchLots?.toDouble()?.takeIf { it > 0 }
+            ?: (q.volumeShares?.toDouble()?.takeIf { it > 0 }?.let { it / 100.0 }) ?: 0.0
+        val lots = (cumLots - auctionLastCumLots).coerceAtLeast(0.0)
+        if (cumLots > 0) auctionLastCumLots = cumLots
         auctionLastQuoteMs = q.quoteTime
         // 9:25 定格后的行情时间仍可能落在 9:25:0x：统一钳到 9:25，避免点落在固定轴之外
         val zone = ZoneId.of("Asia/Shanghai")
@@ -482,30 +484,29 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         val last = auctionSamples.lastOrNull()
         if (last != null && t <= last.time) {
             // 同一秒只保留最新一帧（定格后的重复快照），匹配量累加
-            auctionSamples[auctionSamples.size - 1] = last.copy(price = q.price, lots = last.lots + lots)
+            auctionSamples[auctionSamples.size - 1] = last.copy(
+                price = q.price, lots = last.lots + lots, unmatched = q.auctionUnmatchedLots)
         } else {
-            auctionSamples.add(AuctionSample(t, q.price, lots))
+            auctionSamples.add(AuctionSample(t, q.price, lots, q.auctionUnmatchedLots))
         }
     }
 
     private fun pushAuction(status: String) {
         val b = chartBrowser ?: return
         val arr = auctionSamples.joinToString(",") {
-            """{"t":${it.time},"p":${"%.4f".format(it.price)},"v":${"%.4f".format(it.lots)}}"""
+            """{"t":${it.time},"p":${"%.4f".format(it.price)},"v":${"%.4f".format(it.lots)},"u":${it.unmatched}}"""
         }
         b.executeJavaScript("window.__slAuction&&window.__slAuction([$arr],\"${jsEsc(status)}\");")
     }
 
     private fun auctionStatus(q: StockQuote): String {
         val zdt = Instant.ofEpochMilli(q.quoteTime).atZone(ZoneId.of("Asia/Shanghai"))
-        val m = zdt.hour * 60 + zdt.minute
-        val phase = when {
-            m >= 9 * 60 + 25 -> L10n.auctionFrozen
-            m >= 9 * 60 + 20 -> L10n.auctionNoCancel
-            else             -> L10n.auctionCanCancel
+        val parts = mutableListOf(Fmt.price(q.price))
+        q.auctionMatchLots?.let { parts += "${L10n.auctionMatch} ${L10n.auctionLots(it)}" }
+        q.auctionUnmatchedLots?.takeIf { it != 0L }?.let { u ->
+            val dir = if (u > 0) L10n.auctionBuy else L10n.auctionSell
+            parts += "${L10n.auctionUnmatched} $dir${L10n.auctionLots(kotlin.math.abs(u))}"
         }
-        val parts = mutableListOf("${L10n.auctionTitle} $phase", Fmt.price(q.price))
-        q.volumeShares?.takeIf { it > 0 }?.let { parts += "${L10n.auctionMatch} ${L10n.auctionLots(it / 100)}" }
         q.book?.bids?.firstOrNull()?.let {
             parts += "${L10n.auctionBid1} ${Fmt.price(it.price)}×${L10n.auctionLots(it.lots)}"
         }
@@ -539,10 +540,13 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         val t915 = today.atTime(9, 15).atZone(zone).toEpochSecond()
         val t925 = today.atTime(9, 25).atZone(zone).toEpochSecond()
         val samplesJs = auctionSamples.joinToString(",") {
-            """{"t":${it.time},"p":${"%.4f".format(it.price)},"v":${"%.4f".format(it.lots)}}"""
+            """{"t":${it.time},"p":${"%.4f".format(it.price)},"v":${"%.4f".format(it.lots)},"u":${it.unmatched}}"""
         }
         val prevLabel = L10n.chartPrevClose.replace("'", "\\'")
         val lotUnit = if (L10n.isEn()) " lots" else "手"
+        val umLabel   = L10n.auctionUnmatched.replace("'", "\\'")
+        val buyLabel  = L10n.auctionBuy.replace("'", "\\'")
+        val sellLabel = L10n.auctionSell.replace("'", "\\'")
         return """<!DOCTYPE html><html><head><meta charset="UTF-8">
 <style>
 *{margin:0;padding:0;box-sizing:border-box;}
@@ -563,6 +567,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
 <script>
 (function(){
   var T915=$t915,T925=$t925,PREV=${"%.6f".format(prevClose)},UP='$up',DN='$dn';
+  var UM='$umLabel',BUYL='$buyLabel',SELLL='$sellLabel';
   var SAMPLES=[$samplesJs];
   var el=document.getElementById('chart'),tip=document.getElementById('infobar');
   var TIP=tip.textContent;
@@ -624,7 +629,8 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     if(!s){tip.textContent=TIP;return;}
     var d=new Date(s.t*1000);
     tip.textContent=pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())
-      +'  '+s.p.toFixed(2)+'  '+Math.round(s.v)+'$lotUnit';
+      +'  '+s.p.toFixed(2)+'  '+Math.round(s.v)+'$lotUnit'
+      +(s.u!=null&&s.u!==0?'  '+UM+' '+(s.u>0?BUYL:SELLL)+Math.abs(s.u)+'$lotUnit':'');
   });
 
   new ResizeObserver(function(){

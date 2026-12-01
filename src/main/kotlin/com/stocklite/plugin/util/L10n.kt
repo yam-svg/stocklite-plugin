@@ -352,11 +352,11 @@ object L10n {
     // 图表
     val chartLoading     get() = s("数据加载中…", "Loading…")
     // ── 集合竞价分时 ──
-    val auctionTitle     get() = s("集合竞价", "Call auction")
-    val auctionCanCancel get() = s("可撤单", "cancellable")
-    val auctionNoCancel  get() = s("不可撤单", "locked")
-    val auctionFrozen    get() = s("已定格", "fixed")
     val auctionMatch     get() = s("匹配", "matched")
+    val auctionUnmatched get() = s("未匹配", "unmatched")
+    /** 竞价未匹配量的方向标注（买方/卖方），区别于买一/卖一档位 */
+    val auctionBuy       get() = s("买方", "Bid")
+    val auctionSell      get() = s("卖方", "Ask")
     val auctionBid1      get() = s("买一", "Bid1")
     val auctionAsk1      get() = s("卖一", "Ask1")
     val lblAuctionNewDay get() = s("集合竞价中，开盘后显示分时", "Call auction, intraday after open")
@@ -763,6 +763,16 @@ object L10n {
         "${StealthName.pluginName()} v$latest 已发布（当前 v$current）。点击「前往更新」查看更新内容并下载，或在 IDE 插件市场更新后重启。",
         "${StealthName.pluginName()} v$latest is available (current v$current). Click \"Update Now\" to see what's new, or update from the IDE Plugins marketplace and restart.")
     val btnGoUpdate get() = s("前往更新", "Update Now")
+
+    // ── 反馈回复提醒 ──
+    val feedbackReplyTitle get() = s("反馈有新回复", "New reply to your feedback")
+    fun feedbackReplyMsgOne(reply: String) =
+        s("作者回复了你的反馈：「$reply」。点击「查看」在设置页「我的反馈」中查看。",
+          "The author replied to your feedback: \"$reply\". Click \"View\" to open it in Settings > My Feedback.")
+    fun feedbackReplyMsgMany(count: Int) =
+        s("你有 $count 条反馈收到了作者回复。点击「查看」在设置页「我的反馈」中查看。",
+          "You have $count feedback items with new replies. Click \"View\" to open them in Settings > My Feedback.")
+    val btnViewFeedback get() = s("查看", "View")
 
     // ── 新手指引 ──
     val onbHintTitle    get() = s("${StealthName.pluginName()} 已就绪", "${StealthName.pluginName()} is ready")

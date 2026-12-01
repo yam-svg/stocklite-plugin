@@ -72,7 +72,7 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
     private data class AuctionSample(val time: Long, val price: Double, val lots: Double)
     private val auctionSamples = mutableListOf<AuctionSample>()
     private var auctionLastQuoteMs = 0L
-    private var auctionLastCumShares = 0.0
+    private var auctionLastCumLots = 0.0
     private var auctionStarted = false
 
     /** 展开中的行进入新交易日时通知 StockPanel 重载基准（内部做冷却） */
@@ -241,9 +241,11 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
             auctionStarted = true
         }
 
-        val cum = q.volumeShares?.toDouble()?.takeIf { it > 0 } ?: 0.0
-        val lots = (cum - auctionLastCumShares).coerceAtLeast(0.0) / 100.0
-        if (cum > 0) auctionLastCumShares = cum
+        // 匹配量优先取竞价专用字段（手），回退累计成交量折算；9:25 前 f[6] 为 0，必须走专用字段
+        val cumLots = q.auctionMatchLots?.toDouble()?.takeIf { it > 0 }
+            ?: (q.volumeShares?.toDouble()?.takeIf { it > 0 }?.let { it / 100.0 }) ?: 0.0
+        val lots = (cumLots - auctionLastCumLots).coerceAtLeast(0.0)
+        if (cumLots > 0) auctionLastCumLots = cumLots
         auctionLastQuoteMs = q.quoteTime
         // 9:25 定格后的行情时间仍可能落在 9:25:0x：统一钳到 9:25，避免点落在固定轴之外
         val t = minOf(q.quoteTime / 1000, auctionBounds().second)
@@ -265,7 +267,7 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
     private fun resetAuction() {
         auctionSamples.clear()
         auctionLastQuoteMs = 0L
-        auctionLastCumShares = 0.0
+        auctionLastCumLots = 0.0
         auctionStarted = false
     }
 
@@ -311,7 +313,12 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
 
         val vol = fmtLots(q.volumeShares)
         val amt = fmtAmount(q.amountYuan)
-        infoLabel.text = "${L10n.detailVolShort} $vol   ${L10n.detailAmtShort} $amt"
+        // 竞价期「量」本身即累计匹配量，这里只补「未匹配」；方向按买方/卖方标注
+        val auctionInfo = q.auctionUnmatchedLots?.takeIf { it != 0L }?.let { u ->
+            val dir = if (u > 0) L10n.auctionBuy else L10n.auctionSell
+            "  ${L10n.auctionUnmatched} $dir${fmtLots(kotlin.math.abs(u) * 100L)}"
+        } ?: ""
+        infoLabel.text = "${L10n.detailVolShort} $vol   ${L10n.detailAmtShort} $amt$auctionInfo"
         timeLabel.text = if (q.quoteTime > 0)
             Instant.ofEpochMilli(q.quoteTime).atZone(CN_ZONE).format(TIME_FMT) else ""
     }

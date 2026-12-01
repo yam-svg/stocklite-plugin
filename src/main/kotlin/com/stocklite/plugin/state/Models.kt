@@ -152,6 +152,10 @@ data class StockQuote(
     val volumeShares: Long? = null,
     /** A 股当日累计成交额（元） */
     val amountYuan: Double? = null,
+    /** 集合竞价累计匹配量（手），腾讯竞价源 f[10]/f[20]；非竞价期为 null */
+    val auctionMatchLots: Long? = null,
+    /** 集合竞价未匹配量（手，带符号：正=未匹配买，负=未匹配卖），腾讯 f[11..28] 中价格为 0 的档位汇总；非竞价期为 null */
+    val auctionUnmatchedLots: Long? = null,
     /** 行情出处时间（毫秒时间戳，交易所侧），0 表示未知 */
     val quoteTime: Long = 0L
 )
