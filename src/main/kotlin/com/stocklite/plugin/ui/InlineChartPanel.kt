@@ -48,6 +48,8 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     private var currentName      = ""
     private var currentSymbol    = ""
     private var currentMarket    = ""
+    /** 交易所 IANA 时区（如 America/New_York）；空串表示按本机时区 */
+    private var currentMarketZone = ""
     private var currentChangePct = 0.0
     private var currentPrevClose = 0.0
     private var currentFetchIntraday: (() -> List<ChartDataService.ChartPoint>)? = null
@@ -206,7 +208,8 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         changePercent: Double,
         prevClose: Double,
         fetchData: (() -> List<ChartDataService.ChartPoint>)? = null,
-        market: String = ""
+        market: String = "",
+        marketZone: String = ""
     ) {
         closeBtn.toolTipText = L10n.chartCloseTip
         updatePeriodButtonTexts()
@@ -220,6 +223,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         currentName          = displayName   // 存原名，头部渲染时过隐秘模式（见 headerName）
         currentSymbol        = displaySymbol
         currentMarket        = market
+        currentMarketZone    = marketZone.ifEmpty { ChartDataService.marketZoneOf(market) }
         currentChangePct     = changePercent
         currentPrevClose     = prevClose
         currentFetchIntraday = fetchData
@@ -732,6 +736,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         val id = ++loadId
         val sym = currentSymbol
         val market = currentMarket
+        val marketZone = currentMarketZone
         val fiveDayMarket = ChartDataService.stockMarketOf(sym)
         val period = currentPeriod
         val fetchIntraday = currentFetchIntraday
@@ -766,7 +771,9 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
                     b.loadHtml(
                         if (points.isEmpty()) errorHtml()
                         else buildChartHtml(points, 0.0, 0.0, isIntraday = false, period = period,
-                            market = fiveDayMarket, tradeMarkers = tradeMarkers),
+                            market = fiveDayMarket,
+                            marketZone = ChartDataService.marketZoneOf(fiveDayMarket),
+                            tradeMarkers = tradeMarkers),
                         "http://stocklite.local/"
                     )
                 }
@@ -821,7 +828,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
                 if (loadId != id) return@invokeLater
                 b.loadHtml(
                     if (points.isEmpty()) errorHtml()
-                    else buildChartHtml(points, if (usePrevClose) baseline else 0.0, changePercent, isIntraday = period == PERIOD_INTRADAY, period = period, market = market, tradeMarkers = tradeMarkers),
+                    else buildChartHtml(points, if (usePrevClose) baseline else 0.0, changePercent, isIntraday = period == PERIOD_INTRADAY, period = period, market = market, marketZone = marketZone, tradeMarkers = tradeMarkers),
                     "http://stocklite.local/"
                 )
                 if (period == PERIOD_INTRADAY) {
@@ -903,6 +910,18 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     /** 头部展示名：图表头部名称过隐秘模式（K线本体配色不动，同 mns 只混淆展示文本的取舍） */
     private fun headerName() = StealthName.display(currentName)
 
+    /** 交易所时区短名：时间轴双时区对照时的第二时区标签 */
+    private fun marketZoneLabel(market: String) = when (market) {
+        "HK" -> "香港"; "US" -> "纽约"; "UK" -> "伦敦"; "DE" -> "法兰克福"
+        "FR" -> "巴黎"; "EU" -> "欧洲中部"; "CH" -> "苏黎世"; "NL" -> "阿姆斯特丹"
+        "SE" -> "斯德哥尔摩"; "ES" -> "马德里"; "BR" -> "圣保罗"; "JP" -> "东京"
+        "KR" -> "首尔"; "TW" -> "台北"; "IN" -> "孟买"; "CA" -> "多伦多"
+        "AR" -> "布宜诺斯艾利斯"; "SG" -> "新加坡"; "MY" -> "吉隆坡"; "ID" -> "雅加达"
+        "TH" -> "曼谷"; "VN" -> "胡志明市"; "SA" -> "利雅得"; "IL" -> "特拉维夫"
+        "ZA" -> "约翰内斯堡"; "EG" -> "开罗"
+        else -> "当地"
+    }
+
     private fun pctHexColor(pct: Double, scheme: String) = when {
         scheme == "NONE" || StealthName.active() -> "#888888"   // 隐秘模式抹平头部涨跌色
         pct >= 0 -> when (scheme) {
@@ -935,6 +954,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         isIntraday: Boolean,
         period: String = PERIOD_INTRADAY,
         market: String = "",
+        marketZone: String = "",
         tradeMarkers: List<TradeMarkerUtil.Marker> = emptyList()
     ): String {
         val scheme = StockliteState.getInstance().colorScheme
@@ -966,9 +986,13 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         val prevJs  = "%.6f".format(prevClose)
         // A 股日内：同花顺式固定交易日轴（9:30–15:00，午休压缩）
         val cnIntraday = isIntraday && market == "CN" && points.isNotEmpty()
-        // 美股日内：时间轴/悬浮框按纽约时区显示（机器多在北京时区，直接按本地会错位 13 小时）
-        // ── 美股日内/五日：坐标仍用真实时间戳，显示统一换算到纽约时区 ──
-        val usTz = (isIntraday || isFiveDay) && market == "US" && points.isNotEmpty()
+        // 非 A 股日内/五日：坐标用真实时间戳，主显示北京时间、对照显示交易所当地时间。
+        // 时区走 IANA，夏令时由 Intl 自动切换（美股 22:30/09:30 冬夏一致，英欧市场会随 DST 变动）
+        val chartZone = marketZone.ifEmpty { ChartDataService.marketZoneOf(market) }
+        val mktTz = if ((isIntraday || isFiveDay || isMinute) &&
+            chartZone.isNotEmpty() && !cnIntraday) chartZone else ""
+        val dualTz = mktTz.isNotEmpty() && mktTz != "Asia/Shanghai"
+        val mktLbl = if (dualTz) marketZoneLabel(market) else ""
         val sessionStart = if (cnIntraday) {
             val shZone = ZoneId.of("Asia/Shanghai")
             Instant.ofEpochSecond(points.first().time).atZone(shZone)
@@ -1073,20 +1097,36 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   var TRADE_TIPS={$tradeTipsJs};
   // ── A 股日内：压缩午休的固定交易日轴（9:30–15:00）──
   var COMPRESS=${if (cnIntraday) "true" else "false"};
-  // ── 美股日内/五日：坐标仍用真实时间戳，显示统一换算到纽约时区 ──
-  var US_TZ=${if (usTz) "true" else "false"};
-  var USTF=US_TZ?new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hour12:false}):null;
-  var USDF=US_TZ?new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}):null;
-  function usTime(t){return USTF.format(new Date(t*1000));}
-  function usDate(t){
-    var p=USDF.formatToParts(new Date(t*1000)), o={};
+  // ── 非 A 股日内/五日：坐标用真实时间戳；主显示北京时间，跨时区时对照交易所当地时间 ──
+  var MKT_TZ='$mktTz';
+  var TZ_ON=MKT_TZ!=='';
+  // 以北京 UTC+8 为基准，仅当交易所偏移不同才做双时区（香港/台北/新加坡等同偏移不重复显示）
+  var DUAL=TZ_ON&&raw.length>0&&tzOff(MKT_TZ,raw[0].time*1000)!==480;
+  var MKT_LBL='${mktLbl.replace("\\", "\\\\").replace("'", "\\'")}';
+  var SHF=TZ_ON?new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}):null;
+  var SHDF=TZ_ON?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}):null;
+  var MKTF=DUAL?new Intl.DateTimeFormat('en-GB',{timeZone:MKT_TZ,hour:'2-digit',minute:'2-digit',hour12:false}):null;
+  var MKTDF=TZ_ON?new Intl.DateTimeFormat('en-CA',{timeZone:MKT_TZ,year:'numeric',month:'2-digit',day:'2-digit'}):null;
+  function tzParts(fmt,t){
+    var p=fmt.formatToParts(new Date(t*1000)), o={};
     p.forEach(function(x){o[x.type]=x.value;});
     return o;
   }
-  function usDateStr(t){
-    var o=usDate(t);
-    return o.year+'/'+o.month+'/'+o.day;
+  function tzOff(tz,ms){
+    var p=new Intl.DateTimeFormat('en-US',{timeZone:tz,hourCycle:'h23',year:'numeric',month:'2-digit',
+      day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}).formatToParts(new Date(ms));
+    var o={};p.forEach(function(x){o[x.type]=x.value;});
+    return Math.round((Date.UTC(+o.year,+o.month-1,+o.day,+o.hour,+o.minute,+o.second)-ms)/60000);
   }
+  function shTime(t){return SHF.format(new Date(t*1000));}
+  function mktTime(t){return DUAL?MKTF.format(new Date(t*1000)):shTime(t);}
+  function mktDate(t){return tzParts(MKTDF,t);}
+  function mktDateStr(t){var o=mktDate(t);return o.year+'/'+o.month+'/'+o.day;}
+  function mktDateShort(t){var o=mktDate(t);return o.month+'-'+o.day;}
+  function shDateStr(t){var o=tzParts(SHDF,t);return o.year+'/'+o.month+'/'+o.day;}
+  function shDateShort(t){var o=tzParts(SHDF,t);return o.month+'-'+o.day;}
+  function tzTick(t){return DUAL?(shTime(t)+'/'+mktTime(t)):shTime(t);}
+  var TZ_LEGEND=DUAL?'<span style="color:#888aaa">时间对照：北京 / '+MKT_LBL+'</span>':'';
   var S0=$sessionStart, SB=$sessionBase, LUNCH=90, SESSION_END=241;
   function synth(t){
     if(!COMPRESS) return t;
@@ -1169,9 +1209,9 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     for(var di=0;di<raw.length;di++){
       var d5=raw[di];
       var d5key,d5label;
-      if(US_TZ){
-        // 美股坐标是北京时间戳，收盘段的 bar 会落到次日，必须按纽约日期分组
-        var u5=usDate(d5.time);
+      if(TZ_ON){
+        // 跨时区市场的收盘段会落到北京次日，必须按交易所日期分组
+        var u5=mktDate(d5.time);
         d5key=u5.year+'-'+u5.month+'-'+u5.day;
         d5label=u5.month+'-'+u5.day;
       }else{
@@ -1192,6 +1232,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   }
 
   var el=document.getElementById('chart'), tip=document.getElementById('infobar');
+  tip.innerHTML=TZ_LEGEND;
   var chart=LightweightCharts.createChart(el,{
     width:el.clientWidth, height:el.clientHeight,
     layout:{background:{color:'#1e1e2e'},textColor:'#cdd6f4'},
@@ -1200,10 +1241,19 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     timeScale:{timeVisible:$timeVisible,secondsVisible:false,borderColor:'#3a3a5a',
       tickMarkFormatter:function(t,type){
         if(COMPRESS) return sessionLabel(t);
-        if(US_TZ) return usTime(t);
-        var d=new Date(t*1000);
-        if(IS5D) return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
         var TM=LightweightCharts.TickMarkType;
+        var d=new Date(t*1000);
+        if(TZ_ON){
+          // 分钟K（仅 A 股）跨日时仍保留年/月/日刻度；分钟刻度统一走北京时间
+          if(ISMINUTE){
+            var u=tzParts(SHDF,t);
+            if(type===TM.Year) return u.year+'年';
+            if(type===TM.Month) return Number(u.month)+'月';
+            if(type===TM.DayOfMonth) return Number(u.month)+'月'+Number(u.day)+'日';
+          }
+          return tzTick(t);
+        }
+        if(IS5D) return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
         if(type===TM.Year) return d.getFullYear()+'年';
         if(type===TM.Month) return (d.getMonth()+1)+'月';
         if(type===TM.DayOfMonth) return (d.getMonth()+1)+'月'+d.getDate()+'日';
@@ -1217,7 +1267,12 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         :function(p){return p.toFixed(3);},
       timeFormatter:function(t){
         if(COMPRESS) return clockOf(t);
-        if(US_TZ) return IS5D?(usDateStr(t)+' '+usTime(t)):usTime(t);
+        if(TZ_ON){
+          if(IS5D) return DUAL
+            ?(shDateShort(t)+' '+shTime(t)+'('+mktDateShort(t)+' '+mktTime(t)+')')
+            :(mktDateStr(t)+' '+mktTime(t));
+          return DUAL?(shTime(t)+'('+mktTime(t)+')'):shTime(t);
+        }
         var d=new Date(t*1000);
         if(ISINTRADAY||IS5D||ISMINUTE) return d.getFullYear()+'/'+(d.getMonth()+1)+'/'+d.getDate()
           +' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
@@ -1397,14 +1452,14 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   updateDayDecor();
 
   chart.subscribeCrosshairMove(function(p){
-    if(!p.point||!p.time){tip.innerHTML='';return;}
+    if(!p.point||!p.time){tip.innerHTML=TZ_LEGEND;return;}
     var sd=p.seriesData&&p.seriesData.get(series);
-    if(!sd){tip.innerHTML='';return;}
+    if(!sd){tip.innerHTML=TZ_LEGEND;return;}
     var dt=new Date(p.time*1000);
-    var hm=US_TZ?usTime(p.time):(String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0'));
+    var hm=TZ_ON?tzTick(p.time):(String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0'));
     var dateFull,dateShort;
-    if(US_TZ){
-      var u2=usDate(p.time);
+    if(TZ_ON){
+      var u2=mktDate(p.time);
       dateFull=u2.year+'-'+u2.month+'-'+u2.day;
       dateShort=u2.month+'-'+u2.day;
     }else{
@@ -1414,9 +1469,11 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     var ts=COMPRESS
       ?clockOf(p.time)
       :(ISINTRADAY
-        ?hm
+        ?(DUAL?('北京 '+shTime(p.time)+' · '+MKT_LBL+' '+mktTime(p.time)):hm)
         :(IS5D
-          ?(dateShort+' '+hm)
+          ?(DUAL
+             ?('北京 '+shDateShort(p.time)+' '+shTime(p.time)+' · '+MKT_LBL+' '+mktDateShort(p.time)+' '+mktTime(p.time))
+             :(dateShort+' '+hm))
           :(ISMINUTE?(dateFull+' '+hm):dateFull)));
     if(HAS_OHLC){
       var pct=pctMap[p.time];

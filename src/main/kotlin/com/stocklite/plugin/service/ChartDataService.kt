@@ -334,6 +334,14 @@ object ChartDataService {
         }
     }
 
+    /** 交易所所在 IANA 时区（图表时间轴按标的性质换算用）；未知市场返回空串 */
+    fun marketZoneOf(market: String): String = when (market) {
+        "CN" -> "Asia/Shanghai"
+        "HK" -> "Asia/Hong_Kong"
+        "US" -> "America/New_York"
+        else -> ""
+    }
+
     /** 五日分时：A 股/港股走腾讯 5 日源，美股走新浪 5 分钟线 */
     fun stockSupportsFiveDay(symbol: String): Boolean =
         isStockSymbol(symbol)

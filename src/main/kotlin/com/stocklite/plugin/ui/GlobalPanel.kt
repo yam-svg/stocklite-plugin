@@ -234,7 +234,9 @@ class GlobalPanel : JPanel(BorderLayout()),
                     changePercent = q.changePercent,
                     prevClose     = prev,
                     fetchData     = { ChartDataService.getGlobalIntraday(q.symbol) },
-                    market        = q.market
+                    market        = q.market,
+                    marketZone    = MarketDataService.GLOBAL_INDEXES
+                        .firstOrNull { it.symbol == q.symbol }?.timezone ?: ""
                 )
             }
             override fun mousePressed(e: MouseEvent)  { if (SwingUtilities.isRightMouseButton(e)) showContextMenu(e) }
