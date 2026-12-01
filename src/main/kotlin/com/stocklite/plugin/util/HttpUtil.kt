@@ -244,6 +244,23 @@ object HttpUtil {
         }
     }
 
+    /** 读取响应头 Set-Cookie（雪球等需要先访问首页获取匿名令牌再调 API） */
+    fun fetchSetCookies(url: String): List<String> = try {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.setRequestProperty("User-Agent", UA)
+        conn.setRequestProperty("Accept", "*/*")
+        conn.connectTimeout = TIMEOUT
+        conn.readTimeout = TIMEOUT
+        conn.instanceFollowRedirects = true
+        conn.responseCode
+        val out = conn.headerFields.entries
+            .filter { it.key.equals("Set-Cookie", ignoreCase = true) }
+            .flatMap { it.value }
+        conn.disconnect()
+        out
+    } catch (_: Exception) { emptyList() }
+
     private fun urlLabel(url: String): String {
         val path = try { java.net.URL(url).path } catch (_: Exception) { url }
         return path.substringAfterLast("/").substringBefore("?").ifEmpty { path }

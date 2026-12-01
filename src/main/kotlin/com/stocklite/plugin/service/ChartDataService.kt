@@ -334,9 +334,9 @@ object ChartDataService {
         }
     }
 
-    /** 五日分时仅支持 A 股与港股（美股本期不做） */
+    /** 五日分时：A 股/港股走腾讯 5 日源，美股走新浪 5 分钟线 */
     fun stockSupportsFiveDay(symbol: String): Boolean =
-        isStockSymbol(symbol) && stockMarketOf(symbol) != "US"
+        isStockSymbol(symbol)
 
     /** 分钟 K 本期仅支持 A 股（港股分钟源未稳定验证，美股本期不做） */
     fun stockSupportsMinuteK(symbol: String): Boolean =
@@ -352,8 +352,9 @@ object ChartDataService {
         else com.stocklite.plugin.util.MarketTimeUtil.isStockMarketOpen()
 
     /**
-     * 五日分时：最近 5 个交易日的 1 分钟曲线拼接。
-     * 主源腾讯 day/query（一次拿到 5 日、每日 prec 与累计量额），A 股失败时用新浪 5 分钟线兜底。
+     * 五日分时：最近 5 个交易日的分钟曲线拼接。
+     * A 股/港股主源腾讯 day/query（一次拿到 5 日、每日 prec 与累计量额），A 股失败时用新浪 5 分钟线兜底；
+     * 美股腾讯无 5 日接口，改用新浪 5 分钟线（type=5，约 13 个交易日跨度）。
      */
     fun getStockFiveDayIntraday(symbol: String): List<ChartPoint> {
         if (!stockSupportsFiveDay(symbol)) return emptyList()
@@ -362,9 +363,10 @@ object ChartDataService {
             if (now - at <= FIVE_DAY_CACHE_MS) return pts
         }
         val market = stockMarketOf(symbol)
-        val pts = fetchTencentFiveDay(symbol, market).ifEmpty {
-            if (market == "CN") fetchSinaFiveDay(symbol) else emptyList()
-        }
+        val pts = if (market == "US") fetchSinaUsFiveDay(symbol)
+                  else fetchTencentFiveDay(symbol, market).ifEmpty {
+                      if (market == "CN") fetchSinaFiveDay(symbol) else emptyList()
+                  }
         if (pts.isNotEmpty()) fiveDayCache[symbol] = now to pts
         return pts
     }
@@ -502,10 +504,106 @@ object ChartDataService {
         return out.sortedBy { it.time }
     }
 
-    // ── 美股分时（腾讯 usMinute）与日K（东财复权优先，新浪降级）──────────
+    // ── 美股分时（腾讯 usMinute）与日K（雪球前复权优先，东财次之，新浪降级）──
 
     private val US_EASTERN = ZoneId.of("America/New_York")
     private val EM_TOKEN = "D43BF722C8E33BDC906FB84D85E326E8"
+
+    /** 雪球匿名令牌（首页 Set-Cookie），半小时复用；API 报错时强制刷新 */
+    private const val XQ_COOKIE_TTL_MS = 30 * 60_000L
+    @Volatile private var xqCookie: String = ""
+    @Volatile private var xqCookieAt = 0L
+    private val xqCookieLock = Any()
+
+    private fun xueqiuCookie(force: Boolean = false): String {
+        val now = System.currentTimeMillis()
+        if (!force && xqCookie.isNotEmpty() && now - xqCookieAt < XQ_COOKIE_TTL_MS) return xqCookie
+        synchronized(xqCookieLock) {
+            if (!force && xqCookie.isNotEmpty() &&
+                System.currentTimeMillis() - xqCookieAt < XQ_COOKIE_TTL_MS) return xqCookie
+            val pairs = HttpUtil.fetchSetCookies("https://xueqiu.com/")
+                .map { it.substringBefore(';').trim() }
+                .filter { it.contains('=') && !it.startsWith("xq_is_login") && !it.startsWith("remember") }
+            if (pairs.isNotEmpty()) {
+                xqCookie = pairs.joinToString("; ")
+                xqCookieAt = System.currentTimeMillis()
+            }
+            return xqCookie
+        }
+    }
+
+    /**
+     * 雪球美股日K：type=before 前复权，反向拆股的杠杆/做空 ETF（如 SOXS）不出现价格断层。
+     * 匿名令牌来自首页 Set-Cookie；令牌失效（400016 或空 items）时刷新令牌重试一次。
+     */
+    private fun fetchXueqiuUsDailyKline(ticker: String): List<ChartPoint> {
+        for (attempt in 0..1) {
+            val cookie = xueqiuCookie(force = attempt > 0)
+            if (cookie.isEmpty()) return emptyList()
+            val url = "https://stock.xueqiu.com/v5/stock/chart/kline.json" +
+                "?symbol=${URLEncoder.encode(ticker, "UTF-8")}" +
+                "&begin=${System.currentTimeMillis()}&period=day&type=before&count=-5000&indicator=kline"
+            val (code, body) = HttpUtil.getWithStatus(
+                url, referer = "https://xueqiu.com/S/$ticker",
+                headers = mapOf("Cookie" to cookie), label = "美股日K-雪球", silent = true
+            )
+            if (code != 200 || body == null) continue
+            val pts = parseXueqiuUsKline(body)
+            if (pts.isNotEmpty()) return dropAdjustedSpikes(pts)
+        }
+        return emptyList()
+    }
+
+    /** 雪球日K解析（与网络解耦，便于单测）：timestamp 为纽约零点的毫秒时间戳 */
+    internal fun parseXueqiuUsKline(raw: String): List<ChartPoint> {
+        val data = try { JSONObject(raw).optJSONObject("data") } catch (_: Exception) { null }
+            ?: return emptyList()
+        val cols = data.optJSONArray("column") ?: return emptyList()
+        val items = data.optJSONArray("item") ?: return emptyList()
+        val idx = HashMap<String, Int>(cols.length())
+        for (i in 0 until cols.length()) idx[cols.optString(i)] = i
+        val iTs = idx["timestamp"] ?: -1
+        val iClose = idx["close"] ?: -1
+        if (iTs < 0 || iClose < 0) return emptyList()
+        val iOpen = idx["open"] ?: -1
+        val iHigh = idx["high"] ?: -1
+        val iLow = idx["low"] ?: -1
+        val iVol = idx["volume"] ?: -1
+        val sh = ZoneId.of("Asia/Shanghai")
+        val out = ArrayList<ChartPoint>(items.length())
+        for (i in 0 until items.length()) {
+            val row = items.optJSONArray(i) ?: continue
+            val ms = row.optDouble(iTs, Double.NaN)
+            if (!ms.isFinite() || ms <= 0) continue
+            val close = row.optDouble(iClose, Double.NaN)
+            if (!(close > 0)) continue
+            fun num(at: Int) =
+                if (at >= 0) row.optDouble(at, Double.NaN).takeIf { it.isFinite() && it > 0 } ?: Double.NaN
+                else Double.NaN
+            val date = Instant.ofEpochMilli(ms.toLong()).atZone(US_EASTERN).toLocalDate()
+            out.add(ChartPoint(
+                date.atStartOfDay(sh).toEpochSecond(), close,
+                num(iOpen), num(iHigh), num(iLow), num(iVol)
+            ))
+        }
+        return out.sortedBy { it.time }
+    }
+
+    /** 前复权偶有拆股因子错配的单根尖刺（与前一日 3 倍以上跳变、次日又回落），剔除以免拉爆坐标 */
+    internal fun dropAdjustedSpikes(points: List<ChartPoint>): List<ChartPoint> {
+        if (points.size < 3) return points
+        val drop = BooleanArray(points.size)
+        for (i in 1 until points.size - 1) {
+            val prev = points[i - 1].value
+            val cur = points[i].value
+            val next = points[i + 1].value
+            if (prev <= 0 || next <= 0 || cur <= 0) continue
+            val deviated = cur / prev > 3.0 || cur / prev < 1.0 / 3.0
+            val reverted = kotlin.math.abs(next / prev - 1.0) < 0.5
+            if (deviated && reverted) drop[i] = true
+        }
+        return points.filterIndexed { i, _ -> !drop[i] }
+    }
 
     /**
      * 腾讯美股分时：data.us<代码>.data 下 date=yyyyMMdd（美东交易日），
@@ -570,7 +668,9 @@ object ChartDataService {
     private fun fetchUsDailyKlineCached(ticker: String): List<ChartPoint> {
         val now = System.currentTimeMillis()
         usDailyCache[ticker]?.let { (at, pts) -> if (now - at <= US_DAILY_TTL_MS) return pts }
-        val base = fetchEmUsDailyKline(ticker).ifEmpty { fetchSinaUsDailyKline(ticker) }
+        val base = fetchXueqiuUsDailyKline(ticker)
+            .ifEmpty { fetchEmUsDailyKline(ticker) }
+            .ifEmpty { fetchSinaUsDailyKline(ticker) }
         val pts = stitchUsTodayBar(base, ticker)
         usDailyCache[ticker] = now to pts
         return pts
@@ -699,6 +799,62 @@ object ChartDataService {
             }
             out.sortedBy { it.time }
         } catch (_: Exception) { emptyList() }
+    }
+
+    /**
+     * 美股五日分时：新浪 5 分钟线（个股同样可用，type=5），取最近 5 个交易日。
+     * d 为美东时间；VWAP 用当日累计成交额/累计成交量计算。
+     */
+    private fun fetchSinaUsFiveDay(symbol: String): List<ChartPoint> {
+        val enc = URLEncoder.encode(MarketDataService.normalizeUsSymbol(symbol), "UTF-8")
+        val raw = HttpUtil.get(
+            "https://stock.finance.sina.com.cn/usstock/api/json_v2.php/US_MinKService.getMinK" +
+                "?symbol=$enc&type=5&___qn=3",
+            referer = "https://finance.sina.com.cn", label = "美股五日分时", silent = true
+        ) ?: return emptyList()
+        return parseSinaUsFiveDay(raw)
+    }
+
+    /** 五日分时解析（与网络解耦，便于单测）：按美东交易日分组，取最近 5 日并补每日昨收 */
+    internal fun parseSinaUsFiveDay(raw: String): List<ChartPoint> {
+        val arr = try { JSONArray(raw) } catch (_: Exception) { return emptyList() }
+        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        data class Row(val date: LocalDate, val point: ChartPoint, val amount: Double)
+        val rows = ArrayList<Row>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val ldt = runCatching { LocalDateTime.parse(o.optString("d", ""), fmt) }.getOrNull()
+                ?: continue
+            val close = o.optString("c", "").toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+            val minute = ldt.hour * 60 + ldt.minute
+            if (minute < 570 || minute > 960) continue
+            val vol = o.optString("v", "").toDoubleOrNull()?.takeIf { it > 0 } ?: Double.NaN
+            val amt = o.optString("a", "").toDoubleOrNull()?.takeIf { it > 0 } ?: Double.NaN
+            rows.add(Row(
+                ldt.toLocalDate(),
+                ChartPoint(ldt.atZone(US_EASTERN).toInstant().epochSecond, close, volume = vol),
+                amt
+            ))
+        }
+        if (rows.isEmpty()) return emptyList()
+        rows.sortBy { it.point.time }
+        val byDay = rows.groupBy { it.date }.toSortedMap()
+        val days = byDay.keys.toList().takeLast(6)
+        if (days.size < 2) return emptyList()
+        val out = mutableListOf<ChartPoint>()
+        for (i in 1 until days.size) {
+            val dayRows = byDay[days[i]] ?: continue
+            val prec = byDay[days[i - 1]]?.lastOrNull()?.point?.value ?: Double.NaN
+            var cumVol = 0.0
+            var cumAmt = 0.0
+            for (r in dayRows) {
+                if (r.point.volume.isFinite()) cumVol += r.point.volume
+                if (r.amount.isFinite()) cumAmt += r.amount
+                val avg = if (cumVol > 0 && cumAmt > 0) cumAmt / cumVol else Double.NaN
+                out.add(r.point.copy(prec = prec, avg = avg))
+            }
+        }
+        return out
     }
 
     // ── A 股分时“当前分钟”实时刷新（腾讯分笔，仅 A 股）──────────────────

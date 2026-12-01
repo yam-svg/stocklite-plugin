@@ -752,12 +752,13 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
             if (period == PERIOD_FIVE_DAY) {
                 val points = ChartDataService.getStockFiveDayIntraday(sym)
                 // 只保留五日窗口内的交易，避免更早的交易被 match 的“顺延到下一根 bar”误标到首日
-                val shZone = ZoneId.of("Asia/Shanghai")
+                val markerZone = if (fiveDayMarket == "US") ZoneId.of("America/New_York")
+                                 else ZoneId.of("Asia/Shanghai")
                 val firstDay = points.firstOrNull()?.let {
-                    Instant.ofEpochSecond(it.time).atZone(shZone).toLocalDate()
+                    Instant.ofEpochSecond(it.time).atZone(markerZone).toLocalDate()
                 }
                 val inRange = if (firstDay == null) emptyList() else tradesSnapshot.filter {
-                    Instant.ofEpochMilli(it.tradeAt).atZone(shZone).toLocalDate() >= firstDay
+                    Instant.ofEpochMilli(it.tradeAt).atZone(markerZone).toLocalDate() >= firstDay
                 }
                 val tradeMarkers = TradeMarkerUtil.match(inRange, points.map { it.time })
                 SwingUtilities.invokeLater {
@@ -966,7 +967,8 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         // A 股日内：同花顺式固定交易日轴（9:30–15:00，午休压缩）
         val cnIntraday = isIntraday && market == "CN" && points.isNotEmpty()
         // 美股日内：时间轴/悬浮框按纽约时区显示（机器多在北京时区，直接按本地会错位 13 小时）
-        val usIntraday = isIntraday && market == "US" && points.isNotEmpty()
+        // ── 美股日内/五日：坐标仍用真实时间戳，显示统一换算到纽约时区 ──
+        val usTz = (isIntraday || isFiveDay) && market == "US" && points.isNotEmpty()
         val sessionStart = if (cnIntraday) {
             val shZone = ZoneId.of("Asia/Shanghai")
             Instant.ofEpochSecond(points.first().time).atZone(shZone)
@@ -1071,14 +1073,19 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   var TRADE_TIPS={$tradeTipsJs};
   // ── A 股日内：压缩午休的固定交易日轴（9:30–15:00）──
   var COMPRESS=${if (cnIntraday) "true" else "false"};
-  // ── 美股日内：坐标仍用真实时间戳，显示统一换算到纽约时区 ──
-  var US_TZ=${if (usIntraday) "true" else "false"};
+  // ── 美股日内/五日：坐标仍用真实时间戳，显示统一换算到纽约时区 ──
+  var US_TZ=${if (usTz) "true" else "false"};
   var USTF=US_TZ?new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hour12:false}):null;
+  var USDF=US_TZ?new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}):null;
   function usTime(t){return USTF.format(new Date(t*1000));}
   function usDate(t){
-    var d=new Date(t*1000), p=USTF.formatToParts(d), o={};
+    var p=USDF.formatToParts(new Date(t*1000)), o={};
     p.forEach(function(x){o[x.type]=x.value;});
     return o;
+  }
+  function usDateStr(t){
+    var o=usDate(t);
+    return o.year+'/'+o.month+'/'+o.day;
   }
   var S0=$sessionStart, SB=$sessionBase, LUNCH=90, SESSION_END=241;
   function synth(t){
@@ -1161,11 +1168,19 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     var cur=null;
     for(var di=0;di<raw.length;di++){
       var d5=raw[di];
-      var d5t=new Date(d5.time*1000);
-      var d5key=d5t.getFullYear()+'-'+(d5t.getMonth()+1)+'-'+d5t.getDate();
+      var d5key,d5label;
+      if(US_TZ){
+        // 美股坐标是北京时间戳，收盘段的 bar 会落到次日，必须按纽约日期分组
+        var u5=usDate(d5.time);
+        d5key=u5.year+'-'+u5.month+'-'+u5.day;
+        d5label=u5.month+'-'+u5.day;
+      }else{
+        var d5t=new Date(d5.time*1000);
+        d5key=d5t.getFullYear()+'-'+(d5t.getMonth()+1)+'-'+d5t.getDate();
+        d5label=String(d5t.getMonth()+1).padStart(2,'0')+'-'+String(d5t.getDate()).padStart(2,'0');
+      }
       if(!cur||cur.key!==d5key){
-        cur={key:d5key,
-             label:String(d5t.getMonth()+1).padStart(2,'0')+'-'+String(d5t.getDate()).padStart(2,'0'),
+        cur={key:d5key,label:d5label,
              startTime:d5.time,endTime:d5.time,firstIndex:di,lastIndex:di,
              prec:(d5.prec!=null?d5.prec:null)};
         DAYS.push(cur);
@@ -1202,7 +1217,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         :function(p){return p.toFixed(3);},
       timeFormatter:function(t){
         if(COMPRESS) return clockOf(t);
-        if(US_TZ) return usTime(t);
+        if(US_TZ) return IS5D?(usDateStr(t)+' '+usTime(t)):usTime(t);
         var d=new Date(t*1000);
         if(ISINTRADAY||IS5D||ISMINUTE) return d.getFullYear()+'/'+(d.getMonth()+1)+'/'+d.getDate()
           +' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
@@ -1387,8 +1402,15 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     if(!sd){tip.innerHTML='';return;}
     var dt=new Date(p.time*1000);
     var hm=US_TZ?usTime(p.time):(String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0'));
-    var dateFull=dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
-    var dateShort=String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
+    var dateFull,dateShort;
+    if(US_TZ){
+      var u2=usDate(p.time);
+      dateFull=u2.year+'-'+u2.month+'-'+u2.day;
+      dateShort=u2.month+'-'+u2.day;
+    }else{
+      dateFull=dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
+      dateShort=String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
+    }
     var ts=COMPRESS
       ?clockOf(p.time)
       :(ISINTRADAY
