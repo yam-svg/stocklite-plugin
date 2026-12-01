@@ -326,6 +326,8 @@ object ChartDataService {
     fun stockMarketOf(symbol: String): String {
         val s = symbol.trim()
         return when {
+            // 同花顺自有指数（883404.THS 等）按 A 股时段与上海时区处理
+            s.endsWith(".THS", ignoreCase = true) -> "CN"
             s.startsWith("hk", ignoreCase = true) && s.length > 2 -> "HK"
             s.startsWith("sh", ignoreCase = true) ||
                 s.startsWith("sz", ignoreCase = true) ||
@@ -342,13 +344,14 @@ object ChartDataService {
         else -> ""
     }
 
-    /** 五日分时：A 股/港股走腾讯 5 日源，美股走新浪 5 分钟线 */
+    /** 五日分时：A 股/港股走腾讯 5 日源，美股走新浪 5 分钟线；同花顺指数无五日源 */
     fun stockSupportsFiveDay(symbol: String): Boolean =
-        isStockSymbol(symbol)
+        isStockSymbol(symbol) && !symbol.endsWith(".THS", ignoreCase = true)
 
-    /** 分钟 K 本期仅支持 A 股（港股分钟源未稳定验证，美股本期不做） */
+    /** 分钟 K 本期仅支持 A 股（港股分钟源未稳定验证，美股本期不做，同花顺指数亦不支持） */
     fun stockSupportsMinuteK(symbol: String): Boolean =
-        isStockSymbol(symbol) && stockMarketOf(symbol) == "CN"
+        isStockSymbol(symbol) && !symbol.endsWith(".THS", ignoreCase = true) &&
+            stockMarketOf(symbol) == "CN"
 
     /** 季 K / 年 K：A 股/港股/美股均支持（美股由日K重采样） */
     fun stockSupportsQuarterYear(symbol: String): Boolean =
