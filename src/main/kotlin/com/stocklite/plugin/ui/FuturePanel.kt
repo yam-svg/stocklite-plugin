@@ -1,6 +1,8 @@
 package com.stocklite.plugin.ui
 
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.ui.Messages
+import com.intellij.ui.JBColor
 import com.intellij.ui.SearchTextField
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.table.JBTable
@@ -47,8 +49,43 @@ class FuturePanel : JPanel(BorderLayout()),
         val getValue: (FutureData, FutureQuote?) -> Any
     )
 
+    /** 分组列 renderer：分组名渲染成可点击的彩色标签；未分组显示占位符 */
+    private inner class GroupRenderer : QuoteRenderer(QuoteColumnType.PLAIN) {
+        override fun getTableCellRendererComponent(
+            table: JTable, value: Any?, isSelected: Boolean, hasFocus: Boolean, row: Int, column: Int
+        ): Component {
+            val comp = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column)
+                as javax.swing.JLabel
+            val text = value as? String ?: ""
+            if (text.isEmpty()) {
+                comp.text = "—"
+                if (!isSelected) comp.foreground = QuoteRenderer.FLAT
+                return comp
+            }
+            val hex = QuoteRenderer.hex(if (isSelected) comp.foreground else GROUP_TAG_COLOR)
+            comp.text = "<html><center>" +
+                text.split(GROUP_TAG_SEP).joinToString(GROUP_TAG_SEP) {
+                    "<span style='color:$hex'>${htmlEscape(it)}</span>"
+                } +
+                "</center></html>"
+            return comp
+        }
+    }
+
+    private fun htmlEscape(s: String): String =
+        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    private companion object {
+        /** 分组列多标签分隔符：渲染与点击命中计算共用，保证两者排版一致 */
+        const val GROUP_TAG_SEP = " · "
+        val GROUP_TAG_COLOR = JBColor(java.awt.Color(0x2D7FF9), java.awt.Color(0x6EA8FE))
+    }
+
     private val allCols get() = listOf(
         ColDef("name",         L10n.colName,      QuoteColumnType.PLAIN) { f, _  -> StealthName.display(f.alias.ifBlank { f.name }) },
+        ColDef("group",        L10n.colGroup,     QuoteColumnType.PLAIN) { f, _  ->
+            groupTagsOf(f).joinToString(GROUP_TAG_SEP) { it.second }
+        },
         ColDef("symbol",       L10n.colSymbol,    QuoteColumnType.PLAIN) { f, _  -> f.symbol },
         ColDef("price",        L10n.colPrice,     QuoteColumnType.PRICE) { _, q  -> q?.price ?: 0.0 },
         ColDef("changePercent",L10n.colChangePct, QuoteColumnType.PCT)   { _, q  -> q?.changePercent ?: 0.0 },
@@ -138,7 +175,10 @@ class FuturePanel : JPanel(BorderLayout()),
     // 用户拖动列头后视图顺序 ≠ 模型顺序，套用渲染器/列宽必须经 viewColumn 映射，否则挂错列
     private fun applyRenderers() {
         allCols.forEachIndexed { i, col ->
-            table.viewColumn(i)?.cellRenderer = QuoteRenderer(col.type)
+            table.viewColumn(i)?.cellRenderer = when (col.key) {
+                "group" -> GroupRenderer()
+                else    -> QuoteRenderer(col.type)
+            }
         }
         // Restore column widths
         allCols.forEachIndexed { i, col ->
@@ -176,10 +216,16 @@ class FuturePanel : JPanel(BorderLayout()),
                 if (SwingUtilities.isRightMouseButton(e)) return
                 val viewRow = table.rowAtPoint(e.point).takeIf { it >= 0 } ?: return
                 val viewCol = table.columnAtPoint(e.point).takeIf { it >= 0 } ?: return
-                if (table.getColumnName(viewCol) != L10n.colChangePct) return
                 val modelRow = table.convertRowIndexToModel(viewRow)
                 if (modelRow < 0 || modelRow >= rows.size) return
                 val (f, q) = rows[modelRow]
+                // 分组列：点在标签上→按该分组筛选；点在空白处→维护分组/切换系统视图
+                if (columnKeyAt(viewCol) == "group") {
+                    val gid = groupTagAt(f, viewRow, viewCol, e.point)
+                    if (gid != null) switchToGroup(gid) else showGroupPopup(f, e)
+                    return
+                }
+                if (table.getColumnName(viewCol) != L10n.colChangePct) return
                 chartPanel.showChart(
                     displayName   = f.alias.ifBlank { f.name },
                     displaySymbol = f.symbol,
@@ -194,9 +240,11 @@ class FuturePanel : JPanel(BorderLayout()),
         table.addMouseMotionListener(object : MouseMotionAdapter() {
             override fun mouseMoved(e: MouseEvent) {
                 val col = table.columnAtPoint(e.point)
-                table.cursor = if (col >= 0 && table.getColumnName(col) == L10n.colChangePct)
+                val isGroupCol = col >= 0 && columnKeyAt(col) == "group"
+                table.cursor = if (isGroupCol || (col >= 0 && table.getColumnName(col) == L10n.colChangePct))
                     Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 else Cursor.getDefaultCursor()
+                table.toolTipText = if (isGroupCol) L10n.tipGroupCell else null
             }
         })
 
@@ -220,6 +268,12 @@ class FuturePanel : JPanel(BorderLayout()),
                 loadRows()
             }
         }})
+        // 分组子菜单：合约只归属一个分组，勾选即切换，取消则移出分组
+        popup.add(JMenu(L10n.colGroup).also { menu ->
+            groupToggleItems(listOf(f.id)).forEach { menu.add(it) }
+            if (state.futureGroups.isNotEmpty()) menu.addSeparator()
+            menu.add(newGroupMenuItem(listOf(f.id)))
+        })
         popup.add(JMenuItem(L10n.btnDelete).also { it.addActionListener {
             if (JOptionPane.showConfirmDialog(this@FuturePanel, L10n.dlgConfirmDelete(f.name),
                     L10n.dlgConfirmTitle, JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
@@ -400,6 +454,88 @@ class FuturePanel : JPanel(BorderLayout()),
         table.setRowSelectionInterval(newRow, newRow)
         table.scrollRectToVisible(table.getCellRect(newRow, 0, true))
     }
+
+    // ══════════════════════════════════════════════════════════════
+    // 列表内分组维护（分组列 / 右键子菜单）
+    // ══════════════════════════════════════════════════════════════
+
+    /** 合约所属分组（name 供渲染；已不存在的分组自动忽略） */
+    private fun groupTagsOf(f: FutureData): List<Pair<String, String>> =
+        state.futureGroups.find { it.id == f.groupId }?.let { listOf(f.groupId to it.name) } ?: emptyList()
+
+    /** 视图列 → 列 key（allCols 为模型序，需先做视图/模型换算） */
+    private fun columnKeyAt(viewCol: Int): String? =
+        allCols.getOrNull(table.convertColumnIndexToModel(viewCol))?.key
+
+    /** 命中测试：分组列中鼠标落在哪个标签上，返回分组 id；未命中（空白处）返回 null */
+    private fun groupTagAt(f: FutureData, viewRow: Int, viewCol: Int, p: Point): String? {
+        val tags = groupTagsOf(f)
+        if (tags.isEmpty()) return null
+        // 按纯文本累计宽度判断命中区（渲染 HTML 不改变字形宽度，与纯文本一致）
+        val fm = table.getFontMetrics(table.font)
+        val spans = mutableListOf<Triple<String, Int, Int>>() // 分组 id, 起止 x
+        var x = 0
+        tags.forEachIndexed { i, (gid, name) ->
+            if (i > 0) x += fm.stringWidth(GROUP_TAG_SEP)
+            val w = fm.stringWidth(name)
+            spans += Triple(gid, x, x + w)
+            x += w
+        }
+        val cell = table.getCellRect(viewRow, viewCol, false)
+        val clickX = p.x - cell.x - (cell.width - x) / 2
+        return spans.firstOrNull { clickX >= it.second - 4 && clickX <= it.third + 4 }?.first
+    }
+
+    /** 切换分组视图：直接复用下拉框的刷新链路，保持两者状态一致 */
+    private fun switchToGroup(groupId: String) {
+        if (groupId == currentGroupId) return
+        currentGroupId = groupId
+        refreshGroups()
+        fetchQuotesAsync()
+    }
+
+    /**
+     * 点击分组列空白处：顶部为系统视图（不可勾选，仅切换）；
+     * 中部为用户分组的勾选项；底部可新建分组。
+     */
+    private fun showGroupPopup(f: FutureData, e: MouseEvent) {
+        val popup = JPopupMenu()
+        popup.add(JMenuItem(L10n.groupAllFutures).apply {
+            addActionListener { switchToGroup(SystemGroups.ALL_FUTURE_ID) }
+        })
+        popup.addSeparator()
+        groupToggleItems(listOf(f.id)).forEach { popup.add(it) }
+        if (state.futureGroups.isNotEmpty()) popup.addSeparator()
+        popup.add(newGroupMenuItem(listOf(f.id)))
+        popup.show(table, e.x, e.y)
+    }
+
+    /** 生成分组勾选项：合约单归属，勾选即设为该组，取消当前组即移出分组 */
+    private fun groupToggleItems(targets: List<String>): List<JMenuItem> {
+        val st = state
+        return st.futureGroups.map { g ->
+            val allIn = targets.all { id -> futureGroupIdOf(id) == g.id }
+            JCheckBoxMenuItem(g.name, allIn).apply {
+                addActionListener {
+                    targets.forEach { id -> st.setFutureGroup(id, if (allIn) "" else g.id) }
+                }
+            }
+        }
+    }
+
+    private fun newGroupMenuItem(targets: List<String>): JMenuItem {
+        val st = state
+        return JMenuItem(L10n.btnNewGroup).apply {
+            addActionListener {
+                val name = Messages.showInputDialog(L10n.dlgNewGroupPrompt, L10n.dlgNewGroupTitle, null)
+                    ?.trim()?.takeIf { it.isNotEmpty() } ?: return@addActionListener
+                val g = st.createFutureGroup(name)
+                targets.forEach { id -> st.setFutureGroup(id, g.id) }
+            }
+        }
+    }
+
+    private fun futureGroupIdOf(id: String): String? = state.futures.find { it.id == id }?.groupId
 
     private fun groupIdList() = listOf(SystemGroups.ALL_FUTURE_ID) + state.futureGroups.map { it.id }
     private fun groupNameList() = listOf(L10n.groupAllFutures) + state.futureGroups.map { it.name }

@@ -205,6 +205,7 @@ class StockliteConfigurable : Configurable {
     // 基金列（顺序与表格列一致）
     private val fundColumns get() = listOf(
         "name"        to L10n.settingsFundName,
+        "group"       to L10n.colGroup,
         "nav"         to L10n.settingsFundNav,
         "changePercent" to L10n.settingsFundOfficialChg,
         "navDate"     to L10n.settingsFundNavDate,

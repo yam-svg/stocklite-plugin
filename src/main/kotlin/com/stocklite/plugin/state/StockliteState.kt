@@ -653,6 +653,12 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         notifyDataChanged()
     }
 
+    /** 只改分组归属，不走 updateFund，避免误触成本/份额 */
+    fun setFundGroup(id: String, groupId: String) = mutation {
+        funds.find { it.id == id }?.groupId = groupId
+        notifyDataChanged()
+    }
+
     fun getFundsForGroup(groupId: String): List<FundData> = when (groupId) {
         SystemGroups.ALL_FUND_ID -> funds.sortedBy { it.sortOrder }
         SystemGroups.HOLDING_FUND_ID -> funds.filter { it.shares > 0 }.sortedBy { it.sortOrder }
@@ -708,6 +714,11 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     fun setFutureAlias(id: String, alias: String) = mutation {
         futures.find { it.id == id }?.alias = alias
+        notifyDataChanged()
+    }
+
+    fun setFutureGroup(id: String, groupId: String) = mutation {
+        futures.find { it.id == id }?.groupId = groupId
         notifyDataChanged()
     }
 
