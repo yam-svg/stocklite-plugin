@@ -9,6 +9,7 @@ import java.net.URLEncoder
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -708,25 +709,22 @@ object MarketDataService {
             result[sym] = StockQuote(sym, name, price, prev, change, pct)
         }
 
-        // US/other shares via Yahoo Finance
-        for (sym in usShares) {
-            try {
-                val enc = URLEncoder.encode(sym, "UTF-8")
-                val raw = HttpUtil.get("https://query1.finance.yahoo.com/v8/finance/chart/$enc?interval=1m&range=1d",
-                    label = "美股/其他行情") ?: continue
-                val meta = JSONObject(raw).optJSONObject("chart")
-                    ?.optJSONArray("result")?.optJSONObject(0)
-                    ?.optJSONObject("meta") ?: continue
-                val price     = meta.optDouble("regularMarketPrice", Double.NaN).takeIf { it.isFinite() && it > 0 } ?: continue
-                val prevClose = meta.optDouble("chartPreviousClose", Double.NaN).let {
-                    if (it.isFinite() && it > 0) it else meta.optDouble("regularMarketPreviousClose", Double.NaN)
-                }.takeIf { it.isFinite() && it > 0 } ?: price
-                val name     = meta.optString("shortName", sym).ifEmpty { sym }
-                val change   = price - prevClose
-                val pct      = if (prevClose > 0) change / prevClose * 100 else 0.0
-
-                result[sym] = StockQuote(sym, name, price, prevClose, change, pct)
-            } catch (_: Exception) {}
+        // 美股：腾讯 qt 批量（30 只/请求，含中文名与当日 OHLCV），缺失的再用新浪 gb_ 兜底。
+        // Yahoo 在大陆网络不可达，逐个请求还会把整批拖到超时，已移除。
+        if (usShares.isNotEmpty()) {
+            val snaps = fetchUsSnapshots(usShares)
+            for ((sym, s) in snaps) {
+                result[sym] = StockQuote(
+                    symbol = sym, name = s.name,
+                    price = s.price, prevClose = s.prevClose,
+                    change = s.change, changePercent = s.changePercent,
+                    volumeShares = s.volumeShares.takeIf { it.isFinite() && it > 0 }?.toLong(),
+                    amountYuan = s.amount.takeIf { it.isFinite() && it > 0 },
+                    quoteTime = s.quoteTime
+                )
+            }
+            val missing = usShares.filter { it !in result }
+            if (missing.isNotEmpty()) result.putAll(fetchUsQuotesViaSina(missing))
         }
 
         // 美股盘前/盘后延伸数据：Yahoo v8 chart 的 meta 从未提供 pre/postMarketPrice 字段
@@ -773,6 +771,108 @@ object MarketDataService {
     }
 
     // ══════════════════════════════════════════════════════════════
+    // 美股快照（腾讯 qt 字段位经实盘响应核对）
+    // ══════════════════════════════════════════════════════════════
+
+    /** 美股代码规范化：大写、东财下划线风格转点号（BRK_B → BRK.B） */
+    fun normalizeUsSymbol(raw: String): String = raw.trim().uppercase().replace('_', '.')
+
+    /**
+     * 美股单票快照。volumeShares 为股，amount 为美元（腾讯美股口径）；
+     * tradeDate 为行情所属美东交易日，供图表判断当日 bar 是否已入历史。
+     */
+    data class UsSnapshot(
+        val symbol: String, val name: String,
+        val price: Double, val prevClose: Double,
+        val open: Double, val high: Double, val low: Double,
+        val volumeShares: Double, val amount: Double,
+        val change: Double, val changePercent: Double,
+        val quoteTime: Long,
+        val tradeDate: LocalDate?
+    )
+
+    /** 腾讯 qt 批量拉取美股快照（点号代码保持原样，如 usBRK.B） */
+    fun fetchUsSnapshots(symbols: List<String>): Map<String, UsSnapshot> {
+        if (symbols.isEmpty()) return emptyMap()
+        val normToOrig = LinkedHashMap<String, String>()
+        for (s in symbols) normToOrig.putIfAbsent(normalizeUsSymbol(s), s)
+        val result = mutableMapOf<String, UsSnapshot>()
+        for (chunk in normToOrig.keys.chunked(30)) {
+            val list = chunk.joinToString(",") { "us$it" }
+            val raw = HttpUtil.getGbk("https://qt.gtimg.cn/q=$list",
+                referer = "https://gu.qq.com", label = "美股行情") ?: continue
+            for (m in Regex("""v_us([^=]+)="([^"]*)"""").findAll(raw)) {
+                val orig = normToOrig[normalizeUsSymbol(m.groupValues[1])] ?: continue
+                parseTencentUsRow(orig, m.groupValues[2].split("~"))?.let { result[orig] = it }
+            }
+        }
+        return result
+    }
+
+    /** 美股最近交易日 OHLCV（图表补当日 bar 用）；取不到返回 null */
+    fun getUsDailySnapshot(symbol: String): UsSnapshot? = fetchUsSnapshots(listOf(symbol))[symbol]
+
+    /**
+     * 腾讯美股行解析。字段位：1 名称，3 现价，4 昨收，5 开盘，6 成交量(股)，
+     * 30 行情时间(美东)，31 涨跌额，32 涨跌幅%，33 最高，34 最低，37 成交额(美元)。
+     */
+    internal fun parseTencentUsRow(symbol: String, f: List<String>): UsSnapshot? {
+        if (f.size < 40) return null
+        fun num(i: Int): Double? = f.getOrNull(i)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val price = num(3)?.takeIf { it > 0 } ?: return null
+        val prev  = num(4)?.takeIf { it > 0 } ?: price
+        val timeStr = f.getOrElse(30) { "" }.trim()
+        val tradeDate = runCatching { LocalDate.parse(timeStr.take(10)) }.getOrNull()
+        val quoteTime = runCatching {
+            LocalDateTime.parse(timeStr, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+                .atZone(NY_ZONE).toInstant().toEpochMilli()
+        }.getOrNull() ?: 0L
+        return UsSnapshot(
+            symbol = symbol,
+            name = f.getOrElse(1) { "" }.trim().ifEmpty { symbol },
+            price = price, prevClose = prev,
+            open = num(5)?.takeIf { it > 0 } ?: Double.NaN,
+            high = num(33)?.takeIf { it > 0 } ?: Double.NaN,
+            low  = num(34)?.takeIf { it > 0 } ?: Double.NaN,
+            volumeShares = num(6) ?: Double.NaN,
+            amount = num(37) ?: Double.NaN,
+            change = num(31) ?: (price - prev),
+            changePercent = num(32) ?: if (prev > 0) (price - prev) / prev * 100 else 0.0,
+            quoteTime = quoteTime,
+            tradeDate = tradeDate
+        )
+    }
+
+    /** 新浪 gb_ 兜底（腾讯失败时）：只要求价/昨收/涨跌幅，成交量与成交额缺失留空 */
+    private fun fetchUsQuotesViaSina(symbols: List<String>): Map<String, StockQuote> {
+        val codeToSym = symbols.associateBy { "gb_" + normalizeUsSymbol(it).lowercase() }
+        val result = mutableMapOf<String, StockQuote>()
+        for (chunk in codeToSym.keys.chunked(30)) {
+            val list = chunk.joinToString(",")
+            val raw = HttpUtil.getGbk("https://hq.sinajs.cn/list=$list",
+                    "https://finance.sina.com.cn", label = "美股行情-新浪")
+                ?: HttpUtil.getGbk("http://hq.sinajs.cn/list=$list",
+                    "http://finance.sina.com.cn", label = "美股行情-新浪") ?: continue
+            for (m in Regex("""var hq_str_gb_([^=]+)="([^"]*)"""").findAll(raw)) {
+                val sym = codeToSym["gb_" + m.groupValues[1].lowercase()] ?: continue
+                val f = m.groupValues[2].split(",")
+                if (f.size < 27) continue
+                val price = f[1].toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+                val prev  = f[26].toDoubleOrNull()?.takeIf { it > 0 } ?: price
+                val change = price - prev
+                result[sym] = StockQuote(
+                    symbol = sym,
+                    name = f[0].trim().ifEmpty { sym },
+                    price = price, prevClose = prev,
+                    change = change,
+                    changePercent = if (prev > 0) change / prev * 100 else 0.0
+                )
+            }
+        }
+        return result
+    }
+
+    // ══════════════════════════════════════════════════════════════
     // A 股单票详情（右键「股票详情」）
     // 主源东财 push2 快照：一次请求覆盖盘口、估值、股本与盘后成交；
     // 东财偶发 TLS 握手重置，腾讯 qt.gtimg.cn 作降级（缺 EPS/BPS，按估值反推）。
@@ -801,8 +901,52 @@ object MarketDataService {
     }
 
     fun getStockDetail(symbol: String): StockDetail? {
-        val secid = toEmSecid(symbol) ?: return null
-        return fetchEmStockDetail(symbol, secid) ?: fetchTencentStockDetail(symbol)
+        val secid = toEmSecid(symbol)
+        if (secid != null) return fetchEmStockDetail(symbol, secid) ?: fetchTencentStockDetail(symbol)
+        if (symbol.startsWith("hk", ignoreCase = true)) return null
+        return fetchTencentUsDetail(symbol)
+    }
+
+    /** 资金博弈/相关板块仅 A 股（东财 secid 体系）提供 */
+    fun supportsStockFlow(symbol: String): Boolean = toEmSecid(symbol) != null
+
+    /**
+     * 美股详情（腾讯单票）：字段位 39 PE(TTM)、43 振幅%、44 流通市值(亿美元)、
+     * 45 总市值(亿美元)、47 EPS(TTM)、56 品种、62 总股本、63 流通股本。
+     */
+    private fun fetchTencentUsDetail(symbol: String): StockDetail? {
+        val sym = normalizeUsSymbol(symbol)
+        val raw = HttpUtil.getGbk("https://qt.gtimg.cn/q=us$sym",
+            referer = "https://gu.qq.com", label = "股票详情-腾讯美股") ?: return null
+        val m = Regex("""v_[^=]+="([^"]*)"""").find(raw) ?: return null
+        val f = m.groupValues[1].split("~")
+        val snap = parseTencentUsRow(symbol, f) ?: return null
+        fun num(i: Int): Double? = f.getOrNull(i)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        return StockDetail(
+            symbol = symbol,
+            name = snap.name,
+            price = snap.price,
+            change = snap.change,
+            changePercent = snap.changePercent,
+            high = snap.high.takeIf { it.isFinite() },
+            low = snap.low.takeIf { it.isFinite() },
+            open = snap.open.takeIf { it.isFinite() },
+            prevClose = snap.prevClose,
+            // 美股以“手”展示时按 100 股折算，保持详情页单位一致
+            volumeLots = snap.volumeShares.takeIf { it.isFinite() && it > 0 }?.div(100.0),
+            amountYuan = snap.amount.takeIf { it.isFinite() && it > 0 },
+            amplitude = num(43)?.takeIf { it > 0 },
+            peTtm = num(39)?.takeIf { it != 0.0 },
+            epsTtm = num(47)?.takeIf { it != 0.0 },
+            totalShares = num(62)?.takeIf { it > 0 },
+            floatShares = num(63)?.takeIf { it > 0 },
+            totalCapYuan = num(45)?.takeIf { it > 0 }?.times(100_000_000),
+            floatCapYuan = num(44)?.takeIf { it > 0 }?.times(100_000_000),
+            quoteTime = snap.quoteTime.takeIf { it > 0 },
+            source = "腾讯",
+            // 美股 ETF 无净值/溢折价源，仍按个股网格展示（GP-ETF 也走此页）
+            isFund = false
+        )
     }
 
     private fun fetchEmStockDetail(symbol: String, secid: String): StockDetail? {
@@ -938,8 +1082,8 @@ object MarketDataService {
      * 腾讯取不到时回退东财 ulist（换域名重试）。
      */
     fun getStockFundFlow(symbol: String): StockFundFlow? {
-        fetchTencentStockFundFlow(symbol.lowercase())?.let { return it }
         val secid = toEmSecid(symbol) ?: return null
+        fetchTencentStockFundFlow(symbol.lowercase())?.let { return it }
         for ((i, host) in EM_FLOW_HOSTS.withIndex()) {
             fetchStockFundFlow(secid, host)?.let { return it }
             if (i < EM_FLOW_HOSTS.lastIndex) Thread.sleep(400)
@@ -3144,9 +3288,24 @@ object MarketDataService {
             val m = Regex(""""([^"]+)"""").find(raw)
             m?.groupValues?.get(1)?.split(";")?.filter { it.isNotBlank() }?.forEach { item ->
                 val parts  = item.split(",")
+                val type   = parts.getOrElse(1) { "" }.trim()
                 val symbol = parts.getOrElse(3) { "" }.ifEmpty { parts.getOrElse(2) { "" } }.trim()
                 val name   = parts.getOrElse(0) { "" }.trim()
                 if (symbol.isEmpty() || name.isEmpty()) return@forEach
+                // 美股：type 41/103，代码为原生点号形式（brk.b），中文名在第 5 段
+                if (type == "41" || type == "103") {
+                    val usSym = normalizeUsSymbol(symbol)
+                    if (!usSym.matches(Regex("[A-Z][A-Z0-9.\\-]{0,9}"))) return@forEach
+                    val usName = parts.getOrElse(4) { "" }.trim().ifEmpty { name }
+                    val idx = results.indexOfFirst { it.symbol.equals(usSym, ignoreCase = true) }
+                    when {
+                        idx < 0 -> results.add(StockSearchResult(usSym, usName))
+                        // 103 的名称就是代码本身，后到的 41 条目带中文名时替换
+                        isNameBad(results[idx].name, usSym) && !isNameBad(usName, usSym) ->
+                            results[idx] = StockSearchResult(usSym, usName)
+                    }
+                    return@forEach
+                }
                 when {
                     symbol.startsWith("sh") || symbol.startsWith("sz") || symbol.startsWith("bj") ->
                         results.add(StockSearchResult(symbol, name))
@@ -3172,13 +3331,14 @@ object MarketDataService {
         } catch (_: Exception) {}
 
         // ── 2. 东方财富搜索：支持中文/英文/代码搜美股，全库覆盖 ──
+        // count=20 才会返回完整候选；TypeUS 6/7/8/9 是票据/结构化/权证，不进自选
         val looksLikeChinese = keyword.any { it.code in 0x4E00..0x9FFF }
         val looksLikeUsTicker = keyword.matches(Regex("[A-Za-z][A-Za-z0-9.\\-]{0,8}"))
         if (looksLikeChinese || looksLikeUsTicker || results.isEmpty()) {
             try {
                 val enc = URLEncoder.encode(keyword, "UTF-8")
                 val raw = HttpUtil.get(
-                    "https://searchapi.eastmoney.com/api/suggest/get?input=$enc&type=14&token=D43BF722C8E33BDC906FB84D85E326E8"
+                    "https://searchapi.eastmoney.com/api/suggest/get?input=$enc&type=14&count=20&token=D43BF722C8E33BDC906FB84D85E326E8"
                 ) ?: ""
                 val data = JSONObject(raw)
                     .optJSONObject("QuotationCodeTable")
@@ -3186,9 +3346,10 @@ object MarketDataService {
                 for (i in 0 until data.length()) {
                     val o = data.optJSONObject(i) ?: continue
                     if (o.optString("Classify") != "UsStock") continue
-                    val sym  = o.optString("Code", "").takeIf { it.isNotEmpty() } ?: continue
+                    if (o.optString("TypeUS") in setOf("6", "7", "8", "9")) continue
+                    val sym = normalizeUsSymbol(o.optString("Code", "")).takeIf { it.isNotEmpty() } ?: continue
                     val name = o.optString("Name", sym)
-                    if (results.none { it.symbol == sym }) {
+                    if (results.none { it.symbol.equals(sym, ignoreCase = true) }) {
                         results.add(StockSearchResult(sym, name))
                     }
                 }
@@ -3196,7 +3357,7 @@ object MarketDataService {
         }
 
         // ── 3. 行情名称补全：搜索API有时返回代码而非真实名称，用行情接口纠正 ──
-        val enriched = results.distinctBy { it.symbol }.take(15).toMutableList()
+        val enriched = results.distinctBy { it.symbol.uppercase() }.take(20).toMutableList()
         val needsNameFix = enriched.filter { r -> isNameBad(r.name, r.symbol) }
         if (needsNameFix.isNotEmpty()) {
             val quotes = getStockQuotes(needsNameFix.map { it.symbol })

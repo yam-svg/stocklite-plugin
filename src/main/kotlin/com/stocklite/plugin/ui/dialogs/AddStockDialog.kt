@@ -300,7 +300,7 @@ class AddStockDialog(
             changePercent = 0.0,
             prevClose     = 0.0,
             fetchData     = { ChartDataService.getStockIntraday(symbol) },
-            market        = "CN"
+            market        = ChartDataService.stockMarketOf(symbol)
         )
         ApplicationManager.getApplication().executeOnPooledThread {
             val quotes = MarketDataService.getStockQuotes(listOf(symbol))
@@ -320,7 +320,7 @@ class AddStockDialog(
                         changePercent = q.changePercent,
                         prevClose     = q.prevClose,
                         fetchData     = { ChartDataService.getStockIntraday(symbol) },
-                        market        = "CN"
+                        market        = ChartDataService.stockMarketOf(symbol)
                     )
                 } else {
                     quoteCard.hideCard()

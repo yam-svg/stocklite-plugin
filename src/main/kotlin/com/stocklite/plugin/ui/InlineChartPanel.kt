@@ -324,12 +324,16 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         chartBrowser?.dispose(); chartBrowser = null
     }
 
-    /** A 股分时：每 3 秒用分笔刷新正在形成的那根分钟线（整日仍是 1 分钟 K） */
+    /** A 股分时：每 3 秒用分笔刷新正在形成的那根分钟线（整日仍是 1 分钟 K）；美股无分笔源，30 秒拉一次分钟基准 */
     private fun startLiveRefresh(id: Int) {
         stopLiveRefresh()
         if (livePaused) return
-        if (!ChartDataService.stockSupportsLiveIntraday(currentSymbol)) return
-        liveTimer = Timer(3_000) { refreshLiveBar(id) }.also { it.start() }
+        val intervalMs = when {
+            ChartDataService.stockSupportsLiveIntraday(currentSymbol) -> 3_000
+            currentMarket == "US" && ChartDataService.isStockSymbol(currentSymbol) -> 30_000
+            else -> return
+        }
+        liveTimer = Timer(intervalMs) { refreshLiveBar(id) }.also { it.start() }
     }
 
     /** 列表「暂停刷新」时同步停掉分时实时刷新，恢复后继续 */
@@ -379,6 +383,13 @@ class InlineChartPanel : JPanel(BorderLayout()) {
             hiddenAt = 0L
             if (gap >= BASE_REFRESH_MS && !auctionMode) { refreshIntradayBase(id, force = true); return }
         }
+        // 美股：无分笔源，仅常规时段刷新分钟线基准（盘前/盘后保持静止，收盘后不再请求）
+        if (currentMarket == "US") {
+            if (!ChartDataService.isIntradayRefreshOpen("US")) return
+            if (intradayBase.isEmpty() || !intradayBaseIsToday()) { reloadStaleBase(); return }
+            refreshIntradayBase(id, force = true)
+            return
+        }
         // 集合竞价：9:15–9:30 走独立竞价图；开盘瞬间切回正常日内，竞价开始也会自动切入
         val auctionNow = currentMarket == "CN" && MarketDataService.isInAStockAuction()
         if (auctionMode) {
@@ -391,10 +402,10 @@ class InlineChartPanel : JPanel(BorderLayout()) {
             return
         }
         if (liveBusy || intradayBase.isEmpty()) {
-            if (intradayBase.isEmpty() && MarketTimeUtil.isStockMarketOpen()) reloadStaleBase()
+            if (intradayBase.isEmpty() && ChartDataService.isIntradayRefreshOpen(currentMarket)) reloadStaleBase()
             return
         }
-        if (!MarketTimeUtil.isStockMarketOpen()) return
+        if (!ChartDataService.isIntradayRefreshOpen(currentMarket)) return
         // 盘前打开时基准还是上一交易日：开市后重载一次，把今天的分时接上
         if (!intradayBaseIsToday()) { reloadStaleBase(); return }
         refreshIntradayBase(id)
@@ -644,6 +655,10 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
      * 每分钟重取一次日内基准：既修正均价累计（只靠初始基准会漏掉中间分钟的成交量），
      * 也把漏掉的分钟按原值补进图表（窗口隐藏、请求失败后恢复）。
      */
+    /** 分时所属市场的时区：美股按纽约日期判断“今天”，其余沿用上海 */
+    private fun intradayZone(): ZoneId =
+        if (currentMarket == "US") ZoneId.of("America/New_York") else ZoneId.of("Asia/Shanghai")
+
     private fun refreshIntradayBase(id: Int, force: Boolean = false) {
         if (baseRefreshing || intradayBase.isEmpty() || !intradayBaseIsToday()) return
         val now = System.currentTimeMillis()
@@ -652,13 +667,13 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         val sym = currentSymbol
         val oldLast = intradayBase.last().time
         baseRefreshing = true
+        val zone = intradayZone()
         ApplicationManager.getApplication().executeOnPooledThread {
             val pts = runCatching { ChartDataService.getStockIntraday(sym, silent = true) }.getOrNull()
             SwingUtilities.invokeLater {
                 baseRefreshing = false
                 if (pts.isNullOrEmpty() || loadId != id || currentPeriod != PERIOD_INTRADAY ||
                     currentSymbol != sym) return@invokeLater
-                val zone = ZoneId.of("Asia/Shanghai")
                 if (Instant.ofEpochSecond(pts.last().time).atZone(zone).toLocalDate() != LocalDate.now(zone))
                     return@invokeLater
                 if (pts.last().time < oldLast) return@invokeLater
@@ -674,7 +689,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     }
 
     private fun intradayBaseIsToday(): Boolean {
-        val zone = ZoneId.of("Asia/Shanghai")
+        val zone = intradayZone()
         return Instant.ofEpochSecond(intradayBase.last().time).atZone(zone).toLocalDate() ==
             LocalDate.now(zone)
     }
@@ -950,6 +965,8 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         val prevJs  = "%.6f".format(prevClose)
         // A 股日内：同花顺式固定交易日轴（9:30–15:00，午休压缩）
         val cnIntraday = isIntraday && market == "CN" && points.isNotEmpty()
+        // 美股日内：时间轴/悬浮框按纽约时区显示（机器多在北京时区，直接按本地会错位 13 小时）
+        val usIntraday = isIntraday && market == "US" && points.isNotEmpty()
         val sessionStart = if (cnIntraday) {
             val shZone = ZoneId.of("Asia/Shanghai")
             Instant.ofEpochSecond(points.first().time).atZone(shZone)
@@ -1054,6 +1071,15 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   var TRADE_TIPS={$tradeTipsJs};
   // ── A 股日内：压缩午休的固定交易日轴（9:30–15:00）──
   var COMPRESS=${if (cnIntraday) "true" else "false"};
+  // ── 美股日内：坐标仍用真实时间戳，显示统一换算到纽约时区 ──
+  var US_TZ=${if (usIntraday) "true" else "false"};
+  var USTF=US_TZ?new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hour12:false}):null;
+  function usTime(t){return USTF.format(new Date(t*1000));}
+  function usDate(t){
+    var d=new Date(t*1000), p=USTF.formatToParts(d), o={};
+    p.forEach(function(x){o[x.type]=x.value;});
+    return o;
+  }
   var S0=$sessionStart, SB=$sessionBase, LUNCH=90, SESSION_END=241;
   function synth(t){
     if(!COMPRESS) return t;
@@ -1159,6 +1185,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     timeScale:{timeVisible:$timeVisible,secondsVisible:false,borderColor:'#3a3a5a',
       tickMarkFormatter:function(t,type){
         if(COMPRESS) return sessionLabel(t);
+        if(US_TZ) return usTime(t);
         var d=new Date(t*1000);
         if(IS5D) return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
         var TM=LightweightCharts.TickMarkType;
@@ -1175,6 +1202,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         :function(p){return p.toFixed(3);},
       timeFormatter:function(t){
         if(COMPRESS) return clockOf(t);
+        if(US_TZ) return usTime(t);
         var d=new Date(t*1000);
         if(ISINTRADAY||IS5D||ISMINUTE) return d.getFullYear()+'/'+(d.getMonth()+1)+'/'+d.getDate()
           +' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
@@ -1358,7 +1386,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     var sd=p.seriesData&&p.seriesData.get(series);
     if(!sd){tip.innerHTML='';return;}
     var dt=new Date(p.time*1000);
-    var hm=String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0');
+    var hm=US_TZ?usTime(p.time):(String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0'));
     var dateFull=dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
     var dateShort=String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
     var ts=COMPRESS

@@ -475,6 +475,7 @@ class StockDetailDialog(
         lastTrend = null
         renderFlowTrend(null)
         val sym = symbol
+        val flowSupported = MarketDataService.supportsStockFlow(sym)
         ApplicationManager.getApplication().executeOnPooledThread {
             val detail = try { MarketDataService.getStockDetail(sym) } catch (_: Exception) { null }
             val boards = if (detail != null) {
@@ -490,15 +491,17 @@ class StockDetailDialog(
                 } else {
                     render(detail, fund)
                     renderBoards(boards)
-                    renderFlow(null, loading = true)
-                    tabBar.isVisible = true
+                    // 资金博弈仅 A 股：港/美股不展示该 Tab，直接显示行情页
+                    renderFlow(null, loading = flowSupported)
+                    if (!flowSupported) activeFlow = false
+                    tabBar.isVisible = flowSupported
                     showCard(if (activeFlow) "flow" else "data")
                     if (activeFlow) ensureFlowTrend()
                     SwingUtilities.invokeLater { if (!closed && seq == loadSeq) fitHeight(detail.isFund) }
                 }
             }
             // 资金流接口偶发限流，重试可能耗时数秒：不阻塞行情页，后台取回后再填入
-            val flow = if (detail != null) {
+            val flow = if (detail != null && flowSupported) {
                 try { MarketDataService.getStockFundFlow(sym) } catch (_: Exception) { null }
             } else null
             SwingUtilities.invokeLater {

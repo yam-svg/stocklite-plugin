@@ -115,6 +115,9 @@ object ChartDataService {
             // 腾讯失败时 fallback 到 Yahoo Finance
             return withApproxAvg(fetchYahooIntraday("$hkCode.HK"))
         }
+        // 美股：腾讯 us* 分时（当日 "HHMM 价 累计量"，date 为美东交易日）；新浪无个股分时
+        if (isStockSymbol(symbol) && stockMarketOf(symbol) == "US")
+            return withApproxAvg(fetchTencentUsMinute(symbol))
         val oneMin = fetchSinaKline(symbol, scale = 1, datalen = 600, silent = silent)
         if (oneMin.isNotEmpty()) return withApproxAvg(oneMin)
         return withApproxAvg(fetchSinaKline(symbol, scale = 5, datalen = 288, silent = silent))
@@ -216,6 +219,9 @@ object ChartDataService {
         // 同花顺情绪指数：按年归档日线，周/月本地重采样
         if (symbol == MarketDataService.THS_SENTIMENT_SYMBOL)
             return resampleDaily(fetchThsSentimentDaily(), period, count)
+        // 美股：日K 东财复权优先（不可达落新浪未复权），周/月/季/年本地重采样
+        if (isStockSymbol(symbol) && stockMarketOf(symbol) == "US")
+            return getUsStockHistoryKLine(symbol, period, count)
         // 股票扩展周期单独分流，避免影响指数/期货/基金/加密的既有路径
         if (period in STOCK_EXTRA_PERIODS) return getStockHistoryKLine(symbol, period, count)
         // 期货（国内/外盘）→ 新浪期货日K接口；周/月无原生接口，本地重采样
@@ -313,7 +319,7 @@ object ChartDataService {
         if (s.startsWith("fund_", ignoreCase = true) || s.equals("__pnl__", ignoreCase = true)) return false
         if (s.matches(Regex("""^(sh|sz|bj)\d{6}$""", RegexOption.IGNORE_CASE))) return true
         if (s.matches(Regex("""^hk\d{4,5}$""", RegexOption.IGNORE_CASE))) return true
-        return s == s.uppercase() && s.matches(Regex("""^[A-Z][A-Z0-9.-]{0,9}$"""))
+        return s.matches(Regex("""^[A-Z][A-Z0-9.-]{0,9}$""", RegexOption.IGNORE_CASE))
     }
 
     /** 股票所属市场：CN（沪深北）、HK、US */
@@ -336,9 +342,14 @@ object ChartDataService {
     fun stockSupportsMinuteK(symbol: String): Boolean =
         isStockSymbol(symbol) && stockMarketOf(symbol) == "CN"
 
-    /** 季 K / 年 K 仅支持 A 股与港股（美股本期不做） */
+    /** 季 K / 年 K：A 股/港股/美股均支持（美股由日K重采样） */
     fun stockSupportsQuarterYear(symbol: String): Boolean =
-        isStockSymbol(symbol) && stockMarketOf(symbol) != "US"
+        isStockSymbol(symbol)
+
+    /** 分时是否需要实时刷新：A 股按交易时段，美股仅常规时段（盘前/盘后分时保持静止） */
+    fun isIntradayRefreshOpen(market: String): Boolean =
+        if (market == "US") MarketDataService.currentUsSession() == MarketDataService.UsSession.REGULAR
+        else com.stocklite.plugin.util.MarketTimeUtil.isStockMarketOpen()
 
     /**
      * 五日分时：最近 5 个交易日的 1 分钟曲线拼接。
@@ -489,6 +500,205 @@ object ChartDataService {
             }
         }
         return out.sortedBy { it.time }
+    }
+
+    // ── 美股分时（腾讯 usMinute）与日K（东财复权优先，新浪降级）──────────
+
+    private val US_EASTERN = ZoneId.of("America/New_York")
+    private val EM_TOKEN = "D43BF722C8E33BDC906FB84D85E326E8"
+
+    /**
+     * 腾讯美股分时：data.us<代码>.data 下 date=yyyyMMdd（美东交易日），
+     * data 数组为 "HHMM 价 累计量(股)"，按纽约时间还原时间戳并差分出每分钟成交量。
+     */
+    private fun fetchTencentUsMinute(symbol: String): List<ChartPoint> {
+        val ticker = MarketDataService.normalizeUsSymbol(symbol)
+        val raw = HttpUtil.get("https://web.ifzq.gtimg.cn/appstock/app/usMinute/query?code=us$ticker",
+            referer = "https://gu.qq.com", label = "美股分时") ?: return emptyList()
+        return try {
+            val box = JSONObject(raw).optJSONObject("data")
+                ?.optJSONObject("us$ticker") ?: return emptyList()
+            val payload = box.optJSONObject("data") ?: return emptyList()
+            val rows = payload.optJSONArray("data") ?: return emptyList()
+            val list = ArrayList<String>(rows.length())
+            for (i in 0 until rows.length()) list.add(rows.optString(i, ""))
+            parseTencentUsMinuteRows(payload.optString("date", ""), list)
+        } catch (_: Exception) { emptyList() }
+    }
+
+    /** 分时行解析（与网络解耦，便于单测）：date=yyyyMMdd，rows 为 "HHMM 价 累计量(股)" */
+    internal fun parseTencentUsMinuteRows(dateStr: String, rows: List<String>): List<ChartPoint> {
+        val date = runCatching {
+            LocalDate.parse(dateStr, DateTimeFormatter.BASIC_ISO_DATE)
+        }.getOrNull() ?: return emptyList()
+        var prevCum = 0.0
+        val out = ArrayList<ChartPoint>(rows.size)
+        for (row in rows) {
+            val parts = row.trim().split(Regex("\\s+"))
+            if (parts.size < 3) continue
+            val hm = parts[0]
+            if (hm.length != 4) continue
+            val hh = hm.take(2).toIntOrNull() ?: continue
+            val mm = hm.takeLast(2).toIntOrNull() ?: continue
+            val price = parts[1].toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+            val cum = parts[2].toDoubleOrNull() ?: continue
+            val vol = (cum - prevCum).coerceAtLeast(0.0)
+            prevCum = cum
+            val ts = LocalDateTime.of(date, LocalTime.of(hh, mm))
+                .atZone(US_EASTERN).toInstant().epochSecond
+            out.add(ChartPoint(ts, price, volume = vol))
+        }
+        return out
+    }
+
+    private val usDailyCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<ChartPoint>>>()
+    private const val US_DAILY_TTL_MS = 5 * 60_000L
+    private val emUsSecidCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 东财整体连不通时的冷却截止时间（毫秒），期间直接走新浪，避免每次图表都白等超时 */
+    @Volatile private var emUsKlineRetryAt = 0L
+
+    private fun getUsStockHistoryKLine(symbol: String, period: String, count: Int): List<ChartPoint> {
+        val daily = fetchUsDailyKlineCached(MarketDataService.normalizeUsSymbol(symbol))
+        return when (period) {
+            "daily" -> daily.takeLast(count)
+            "weekly", "monthly", "quarterly", "yearly" -> resampleDaily(daily, period, count)
+            else -> emptyList()
+        }
+    }
+
+    private fun fetchUsDailyKlineCached(ticker: String): List<ChartPoint> {
+        val now = System.currentTimeMillis()
+        usDailyCache[ticker]?.let { (at, pts) -> if (now - at <= US_DAILY_TTL_MS) return pts }
+        val base = fetchEmUsDailyKline(ticker).ifEmpty { fetchSinaUsDailyKline(ticker) }
+        val pts = stitchUsTodayBar(base, ticker)
+        usDailyCache[ticker] = now to pts
+        return pts
+    }
+
+    /**
+     * 历史源收盘后才更新当日 bar，盘中尾根停留在上一交易日。
+     * 用腾讯快照的 tradeDate 与历史尾根比较：同日覆盖、更新则追加、更旧忽略。
+     */
+    private fun stitchUsTodayBar(daily: List<ChartPoint>, ticker: String): List<ChartPoint> {
+        val snap = try { MarketDataService.getUsDailySnapshot(ticker) } catch (_: Exception) { null }
+            ?: return daily
+        val tradeDate = snap.tradeDate ?: return daily
+        if (!snap.open.isFinite() || !snap.high.isFinite() || !snap.low.isFinite() || snap.price <= 0)
+            return daily
+        val sh = ZoneId.of("Asia/Shanghai")
+        val bar = ChartPoint(
+            tradeDate.atStartOfDay(sh).toEpochSecond(), snap.price,
+            snap.open, snap.high, snap.low,
+            snap.volumeShares.takeIf { it.isFinite() && it > 0 } ?: Double.NaN
+        )
+        if (daily.isEmpty()) return listOf(bar)
+        val lastDate = Instant.ofEpochSecond(daily.last().time).atZone(sh).toLocalDate()
+        return when {
+            tradeDate == lastDate -> daily.dropLast(1) + bar
+            tradeDate.isAfter(lastDate) -> daily + bar
+            else -> daily
+        }
+    }
+
+    /** 东财美股日K（fqt=1 前复权，字段序 date,open,close,high,low,volume）；不可达时进入 60 秒冷却 */
+    private fun fetchEmUsDailyKline(ticker: String): List<ChartPoint> {
+        if (System.currentTimeMillis() < emUsKlineRetryAt) return emptyList()
+        val candidates = buildList {
+            emUsSecidCache[ticker]?.let { add(it) }
+            if (isEmpty()) resolveUsSecid(ticker)?.let { add(it) }
+            for (mkt in listOf("105", "106", "107")) {
+                val secid = "$mkt.${ticker.replace('.', '_')}"
+                if (secid !in this) add(secid)
+            }
+        }
+        for (secid in candidates) {
+            val pts = fetchEmUsDailyKlineBySecid(secid)
+            if (pts.isNotEmpty()) {
+                emUsSecidCache[ticker] = secid
+                return pts
+            }
+        }
+        emUsKlineRetryAt = System.currentTimeMillis() + 60_000
+        return emptyList()
+    }
+
+    private fun fetchEmUsDailyKlineBySecid(secid: String): List<ChartPoint> {
+        val raw = HttpUtil.get(
+            "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=$secid&klt=101&fqt=1" +
+                "&lmt=10000&end=20500101&fields1=f1,f2,f3,f4,f5,f6" +
+                "&fields2=f51,f52,f53,f54,f55,f56&ut=$EM_UT",
+            label = "美股日K-东财", silent = true
+        ) ?: return emptyList()
+        val klines = try {
+            JSONObject(raw).optJSONObject("data")?.optJSONArray("klines") ?: return emptyList()
+        } catch (_: Exception) { return emptyList() }
+        val sh = ZoneId.of("Asia/Shanghai")
+        val out = ArrayList<ChartPoint>(klines.length())
+        for (i in 0 until klines.length()) {
+            val row = klines.optString(i, "").split(",")
+            if (row.size < 6) continue
+            val date = runCatching { LocalDate.parse(row[0]) }.getOrNull() ?: continue
+            val close = row[2].toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+            out.add(ChartPoint(
+                date.atStartOfDay(sh).toEpochSecond(), close,
+                row[1].toDoubleOrNull() ?: Double.NaN,
+                row[3].toDoubleOrNull() ?: Double.NaN,
+                row[4].toDoubleOrNull() ?: Double.NaN,
+                row[5].toDoubleOrNull() ?: Double.NaN
+            ))
+        }
+        return out
+    }
+
+    /** 东财搜索补全美股 secid（点号代码按东财下划线风格查询，如 BRK.B → brk_b） */
+    private fun resolveUsSecid(ticker: String): String? {
+        val enc = URLEncoder.encode(ticker.replace('.', '_'), "UTF-8")
+        val raw = HttpUtil.get(
+            "https://searchapi.eastmoney.com/api/suggest/get?input=$enc&type=14&count=20&token=$EM_TOKEN",
+            label = "美股secid", silent = true
+        ) ?: return null
+        return try {
+            val data = JSONObject(raw).optJSONObject("QuotationCodeTable")?.optJSONArray("Data")
+                ?: return null
+            for (i in 0 until data.length()) {
+                val o = data.optJSONObject(i) ?: continue
+                if (o.optString("Classify") != "UsStock") continue
+                val code = o.optString("Code", "")
+                if (MarketDataService.normalizeUsSymbol(code) != ticker) continue
+                val mkt = o.optString("MktNum", "")
+                if (mkt.isNotEmpty() && code.isNotEmpty()) return "$mkt.$code"
+            }
+            null
+        } catch (_: Exception) { null }
+    }
+
+    /** 新浪美股日K（未复权，自上市起全量；字段 d/o/h/l/c/v） */
+    private fun fetchSinaUsDailyKline(ticker: String): List<ChartPoint> {
+        val enc = URLEncoder.encode(ticker, "UTF-8")
+        val raw = HttpUtil.get(
+            "https://stock.finance.sina.com.cn/usstock/api/json_v2.php/US_MinKService.getDailyK" +
+                "?symbol=$enc&___qn=3",
+            referer = "https://finance.sina.com.cn", label = "美股日K-新浪", silent = true
+        ) ?: return emptyList()
+        val sh = ZoneId.of("Asia/Shanghai")
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<ChartPoint>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val date = runCatching { LocalDate.parse(o.optString("d", "")) }.getOrNull() ?: continue
+                val close = o.optString("c", "").toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+                out.add(ChartPoint(
+                    date.atStartOfDay(sh).toEpochSecond(), close,
+                    o.optString("o", "").toDoubleOrNull() ?: Double.NaN,
+                    o.optString("h", "").toDoubleOrNull() ?: Double.NaN,
+                    o.optString("l", "").toDoubleOrNull() ?: Double.NaN,
+                    o.optString("v", "").toDoubleOrNull()?.takeIf { it > 0 } ?: Double.NaN
+                ))
+            }
+            out.sortedBy { it.time }
+        } catch (_: Exception) { emptyList() }
     }
 
     // ── A 股分时“当前分钟”实时刷新（腾讯分笔，仅 A 股）──────────────────
