@@ -83,7 +83,7 @@ object ChartDataService {
         "^EGX30.CA" to "CASE", "^VNINDEX.VN" to "VNI",
     )
 
-    /** 分时备用源：新浪美股指数 5 分钟线（大陆可达，仅取最后一个交易日） */
+    /** 分时备用源：新浪美股指数分钟线（先 1 分钟、5 分钟兜底，仅取最后一个交易日） */
     private val SINA_US_MINUTE = mapOf(
         "^GSPC" to ".INX", "^DJI" to ".DJI", "^IXIC" to ".IXIC", "^NDX" to ".NDX",
     )
@@ -170,9 +170,14 @@ object ChartDataService {
             val pts = fetchSinaGlobalMinute(code)
             if (pts.isNotEmpty()) return withApproxAvg(pts)
         }
-        // 分时兜底：新浪美股指数 5 分钟线（仅取最后一个交易日；休市时仍能看到上一交易日全程）
+        // 分时兜底：新浪美股指数分钟线（仅取最后一个交易日；休市时仍能看到上一交易日全程）。
+        // 优先 1 分钟，接口不支持时退 5 分钟——腾讯美指分时只回 1 个点、东财被网络重置时靠它兜底。
+        // 注意 .INX/.DJI 的 type=1 只维护到 2020 年，日期不新于 5 分钟源时弃用，避免画成历史数据
         SINA_US_MINUTE[yahooSymbol]?.let { code ->
-            val pts = fetchSinaUsIndexMinute(code)
+            val five = fetchSinaUsIndexMinute(code, type = 5)
+            val one = fetchSinaUsIndexMinute(code, type = 1)
+                .takeIf { it.isNotEmpty() && (five.isEmpty() || it.last().time >= five.last().time - 86_400) }
+            val pts = one ?: five
             if (pts.isNotEmpty()) return withApproxAvg(pts)
         }
         return withApproxAvg(fetchYahooIntraday(yahooSymbol))
@@ -1199,12 +1204,13 @@ object ChartDataService {
     }
 
     /**
-     * 新浪美股指数 5 分钟线：只取最后一个交易日（接口返回约两周历史，日内图不能混入多日）。
-     * 行字段 d=美东时间、c=收盘；成交量 v 为当日真实股数，参与均价近似。
+     * 新浪美股指数分钟线：type=1 一分钟，type=5 五分钟。只取最后一个交易日
+     * （接口返回多日历史，日内图不能混入多日）。行字段 d=美东时间、c=收盘、
+     * v=当日真实成交量，参与均价近似。
      */
-    private fun fetchSinaUsIndexMinute(code: String): List<ChartPoint> {
+    private fun fetchSinaUsIndexMinute(code: String, type: Int): List<ChartPoint> {
         val url = "https://stock.finance.sina.com.cn/usstock/api/json_v2.php/" +
-                  "US_MinKService.getMinK?symbol=$code&type=5"
+                  "US_MinKService.getMinK?symbol=$code&type=$type"
         val raw = HttpUtil.get(url, referer = "https://finance.sina.com.cn/",
             label = "全球指数分时-新浪美股($code)") ?: return emptyList()
         return try {
