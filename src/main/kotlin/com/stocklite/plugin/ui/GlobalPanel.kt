@@ -82,6 +82,9 @@ class GlobalPanel : JPanel(BorderLayout()),
     }
 
     private val table        = JBTable(tableModel)
+    private val tableScroll  = JBScrollPane(table)
+    /** 顶部堆叠容器：表格滚动区按内容高度收缩，多余空间留在底部 */
+    private val centerStack  = JPanel(StackedTopLayout(tableScroll) { tableScrollContentHeight() })
     private val statusLabel  = JLabel("${L10n.lblLastUpdate} --")
     private val delayNoticeLabel = JLabel(L10n.globalDelayNotice).apply {
         font = font.deriveFont(11f)
@@ -211,6 +214,8 @@ class GlobalPanel : JPanel(BorderLayout()),
         table.rowHeight = 24
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
         centerTableHeader(table)
+        // 行数变化后表格内容高度随之变化，需让堆叠容器重新布局（滚动区贴着内容，不再撑满）
+        tableModel.addTableModelListener { centerStack.revalidate() }
 
         table.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
@@ -257,6 +262,61 @@ class GlobalPanel : JPanel(BorderLayout()),
                 tableModel.fireTableDataChanged()
                 table.setRowSelectionInterval(to, to)
                 table.scrollRectToVisible(table.getCellRect(to, 0, true))
+            }
+        }
+    }
+
+    /**
+     * 表格滚动区的自然高度（表头 + 可见行 + 边框）。
+     * 不能直接用 JScrollPane.preferredSize：视图实现 Scrollable 时它返回约 16 行的默认视口高度。
+     */
+    private fun tableScrollContentHeight(): Int {
+        val rows = table.rowSorter?.viewRowCount ?: table.rowCount
+        val headerH = tableScroll.columnHeader?.preferredSize?.height ?: 0
+        return table.rowHeight * rows + headerH + tableScroll.insets.top + tableScroll.insets.bottom
+    }
+
+    /**
+     * 顶部堆叠布局：各组件按首选高度自上而下排列；
+     * [flexible]（表格滚动区）按内容高度显示，空间不足时压缩到剩余高度并出现滚动条，
+     * 其余多余空间留空在容器底部，不会被表格视口吸收。
+     */
+    private class StackedTopLayout(
+        private val flexible: Component,
+        private val flexiblePreferredHeight: () -> Int
+    ) : LayoutManager {
+        override fun addLayoutComponent(name: String?, comp: Component?) {}
+        override fun removeLayoutComponent(comp: Component?) {}
+
+        private fun prefHeightOf(c: Component) =
+            if (c === flexible) flexiblePreferredHeight() else c.preferredSize.height
+
+        override fun preferredLayoutSize(parent: Container): Dimension {
+            val ins = parent.insets
+            var w = 0
+            var h = 0
+            for (c in parent.components) {
+                w = maxOf(w, c.preferredSize.width)
+                h += prefHeightOf(c)
+            }
+            return Dimension(w + ins.left + ins.right, h + ins.top + ins.bottom)
+        }
+
+        override fun minimumLayoutSize(parent: Container): Dimension = preferredLayoutSize(parent)
+
+        override fun layoutContainer(parent: Container) {
+            val ins = parent.insets
+            val availW = parent.width - ins.left - ins.right
+            val availH = parent.height - ins.top - ins.bottom
+            val comps = parent.components
+            val othersH = comps.filter { it !== flexible }.sumOf { it.preferredSize.height }
+            val flexMax = (availH - othersH).coerceAtLeast(0)
+            var y = ins.top
+            for (c in comps) {
+                val pref = prefHeightOf(c)
+                val h = if (c === flexible) minOf(pref, flexMax) else pref
+                c.setBounds(ins.left, y, availW, h)
+                y += h
             }
         }
     }
@@ -344,14 +404,14 @@ class GlobalPanel : JPanel(BorderLayout()),
         belowTable.add(breadthPanel, BorderLayout.NORTH)
         belowTable.add(chartPanel,   BorderLayout.CENTER)
 
-        val centerWrapper = JPanel(BorderLayout())
-        centerWrapper.add(delayNoticeLabel, BorderLayout.NORTH)
-        centerWrapper.add(JBScrollPane(table), BorderLayout.CENTER)
-        centerWrapper.add(belowTable, BorderLayout.SOUTH)
+        // 内容自上而下排列：表格按内容高度（行多时压缩滚动），大盘概览紧随其下，多余空白留在面板底部
+        centerStack.add(delayNoticeLabel)
+        centerStack.add(tableScroll)
+        centerStack.add(belowTable)
 
         val mainWrapper = JPanel(BorderLayout())
-        mainWrapper.add(centerWrapper, BorderLayout.CENTER)
-        mainWrapper.add(aiPanel,       BorderLayout.SOUTH)
+        mainWrapper.add(centerStack, BorderLayout.CENTER)
+        mainWrapper.add(aiPanel,     BorderLayout.SOUTH)
 
         add(topSection,  BorderLayout.NORTH)
         add(mainWrapper, BorderLayout.CENTER)
@@ -431,6 +491,8 @@ class GlobalPanel : JPanel(BorderLayout()),
             filters.size == 1 -> filters[0]
             else -> RowFilter.andFilter(filters)
         }
+        // 筛选改变可见行数，表格内容高度随之变化，需重新布局
+        centerStack.revalidate()
     }
 
     /** 隐秘模式切换：指数表即时重刷；大盘概览板块名随下一轮 fetch 更新 */
