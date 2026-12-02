@@ -43,18 +43,33 @@ object PnlChartService {
         if (effectiveRecords.isEmpty() || kline.isEmpty()) return emptyList()
 
         val sortedRecords = effectiveRecords.sortedBy { it.tradeAt }
+        val bars = kline.sortedBy { it.time }
         val firstTradeDate = Instant.ofEpochMilli(sortedRecords.first().tradeAt).atZone(SH).toLocalDate()
 
+        // 首笔交易日晚于最后一根 K 线：常见于美股在北京时间“今天”录单，
+        // 而最近一根日 K 还是上一美东交易日。此时仍按最新收盘评估全部持仓，
+        // 否则走势与日历会整段无数据。
+        val lastBarDate = Instant.ofEpochSecond(bars.last().time).atZone(SH).toLocalDate()
+        if (lastBarDate < firstTradeDate) {
+            val pos = Position()
+            for (r in sortedRecords) replay(pos, r)
+            val close = bars.last().value
+            val unrealized = if (pos.qty > 0 && pos.cost > 0) (close - pos.cost) * pos.qty else 0.0
+            val cum = pos.realized + unrealized
+            val mkt = if (pos.qty > 0) close * pos.qty else 0.0
+            val denom = mkt - cum
+            val dayPct = if (denom > 0) cum / denom * 100.0 else 0.0
+            return listOf(DayRow(firstTradeDate, cum, cum, dayPct))
+        }
+
+        val pos  = Position()
         var tradeIdx = 0
-        var qty      = 0.0
-        var cost     = 0.0
-        var realized = 0.0
         var prevCum  = 0.0
         var prevMkt  = 0.0
         var hasPrev  = false
         val result   = mutableListOf<DayRow>()
 
-        for (pt in kline.sortedBy { it.time }) {
+        for (pt in bars) {
             val date = Instant.ofEpochSecond(pt.time).atZone(SH).toLocalDate()
             if (date < firstTradeDate) continue
 
@@ -62,25 +77,13 @@ object PnlChartService {
             while (tradeIdx < sortedRecords.size) {
                 val r = sortedRecords[tradeIdx]
                 if (Instant.ofEpochMilli(r.tradeAt).atZone(SH).toLocalDate() > date) break
-                when (r.tradeType) {
-                    "BUY" -> {
-                        val newQty = qty + r.quantity
-                        cost = if (newQty > 0) (cost * qty + r.price * r.quantity) / newQty else r.price
-                        qty  = newQty
-                    }
-                    "SELL" -> {
-                        val actualSell = minOf(r.quantity, qty)
-                        if (actualSell > 0) realized += (r.price - cost) * actualSell
-                        qty = (qty - r.quantity).coerceAtLeast(0.0)
-                    }
-                    "ADJUST" -> cost = r.price
-                }
+                replay(pos, r)
                 tradeIdx++
             }
 
-            val unrealized = if (qty > 0 && cost > 0) (pt.value - cost) * qty else 0.0
-            val cum = realized + unrealized
-            val mkt = if (qty > 0) pt.value * qty else 0.0
+            val unrealized = if (pos.qty > 0 && pos.cost > 0) (pt.value - pos.cost) * pos.qty else 0.0
+            val cum = pos.realized + unrealized
+            val mkt = if (pos.qty > 0) pt.value * pos.qty else 0.0
             val dayPnl  = cum - prevCum
             val denom   = if (hasPrev && prevMkt > 0) prevMkt else mkt - dayPnl
             val dayPct  = if (denom > 0) dayPnl / denom * 100.0 else 0.0
@@ -89,6 +92,24 @@ object PnlChartService {
         }
 
         return result
+    }
+
+    private class Position(var qty: Double = 0.0, var cost: Double = 0.0, var realized: Double = 0.0)
+
+    private fun replay(pos: Position, r: TradeRecordData) {
+        when (r.tradeType) {
+            "BUY" -> {
+                val newQty = pos.qty + r.quantity
+                pos.cost = if (newQty > 0) (pos.cost * pos.qty + r.price * r.quantity) / newQty else r.price
+                pos.qty  = newQty
+            }
+            "SELL" -> {
+                val actualSell = minOf(r.quantity, pos.qty)
+                if (actualSell > 0) pos.realized += (r.price - pos.cost) * actualSell
+                pos.qty = (pos.qty - r.quantity).coerceAtLeast(0.0)
+            }
+            "ADJUST" -> pos.cost = r.price
+        }
     }
 
     /** 计算单只股票的每日累计盈亏（已实现 + 未实现），供走势图使用 */
