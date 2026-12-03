@@ -168,10 +168,10 @@ class UsMarketPanel : JPanel(BorderLayout()),
         add(JSeparator(SwingConstants.HORIZONTAL), BorderLayout.CENTER)
     }
 
-    /** 按面板宽度计算卡片列数（目标卡片宽约 132px，2–8 列） */
+    /** 按面板宽度计算卡片列数（目标卡片宽约 190px，2–8 列；需容纳涨跌幅同行的延伸时段小字） */
     private fun desiredColumns(): Int =
         if (contentPanel.width < 100) 4
-        else ((contentPanel.width - 16) / 132).coerceIn(2, 8)
+        else ((contentPanel.width - 16) / 190).coerceIn(2, 8)
 
     /** 宽度变化导致列数需求改变时，原地调整各网格列数并重新布局 */
     private fun applyColumns() {
@@ -193,6 +193,7 @@ class UsMarketPanel : JPanel(BorderLayout()),
             preferredSize = Dimension(0, 48)
             isOpaque = false
             cursor = Cursor.getPredefinedCursor(Cursor.DEFAULT_CURSOR)
+            toolTipText = "$nameCn ($symbol)"
         }
 
         val gbc = GridBagConstraints()
@@ -298,42 +299,61 @@ class UsMarketPanel : JPanel(BorderLayout()),
         }
     }
 
+    /** 带正负号的两位小数涨跌幅，如 +0.45% / -1.23% */
+    private fun signedPct(p: Double): String =
+        (if (p >= 0) "+" else "") + "%.2f".format(p) + "%"
+
     private fun updateAllPctLabels() {
         val scheme = StockliteState.getInstance().colorScheme
         val up   = QuoteRenderer.positiveColor(scheme)
         val dn   = QuoteRenderer.negativeColor(scheme)
         val flat = QuoteRenderer.FLAT
+        val session = MarketDataService.currentUsSession()
 
         for ((symbol, _) in MarketDataService.US_SECTOR_ETFS) {
             val label = pctLabels[symbol] ?: continue
             val q = quotes[symbol]
-            if (q == null) { label.text = "--"; label.foreground = flat; continue }
+            if (q == null) { label.text = "--"; label.foreground = flat; label.toolTipText = null; continue }
 
-            val pct: Double? = when (view) {
-                View.CLOSE -> q.regularPct
-                View.LIVE  -> when (MarketDataService.currentUsSession()) {
-                    MarketDataService.UsSession.PRE     -> q.prePct  ?: q.regularPct
-                    MarketDataService.UsSession.POST    -> q.postPct ?: q.regularPct
-                    MarketDataService.UsSession.REGULAR -> q.regularPct
-                    MarketDataService.UsSession.CLOSED  -> q.regularPct
-                }
+            // 当前时段的延伸涨跌幅：仅盘前/盘后时段有值（数据源已做当日时间戳校验，休市日自动为 null）
+            val extPct = when (session) {
+                MarketDataService.UsSession.PRE  -> q.prePct
+                MarketDataService.UsSession.POST -> q.postPct
+                else -> null
             }
+            val mainPct = when (view) {
+                View.CLOSE -> q.regularPct
+                View.LIVE  -> extPct ?: q.regularPct
+            }
+            val mainColor = when {
+                mainPct > 0 -> up ?: label.parent?.foreground ?: flat
+                mainPct < 0 -> dn ?: flat
+                else        -> flat
+            }
+            label.foreground = mainColor
 
-            if (pct == null) {
-                label.text = "--"; label.foreground = flat; label.toolTipText = null
+            // 参考封单样式：延伸时段数据以同行灰色小字标注；LIVE 视图主行已是延伸涨跌幅时补收盘对照
+            val subText = when {
+                extPct == null -> null
+                view == View.CLOSE -> when (session) {
+                    MarketDataService.UsSession.PRE  -> "${L10n.lblPreMarket} ${signedPct(extPct)}"
+                    MarketDataService.UsSession.POST -> "${L10n.lblPostMarket} ${signedPct(extPct)}"
+                    else -> null
+                }
+                else -> "${L10n.lblSessionClose} ${signedPct(q.regularPct)}"
+            }
+            label.text = if (subText == null) {
+                signedPct(mainPct)
             } else {
-                val sign = if (pct >= 0) "+" else ""
-                label.text = "$sign${"%.2f".format(pct)}%"
-                label.foreground = when {
-                    pct > 0 -> up ?: label.parent?.foreground ?: flat
-                    pct < 0 -> dn ?: flat
-                    else    -> flat
-                }
-                label.toolTipText = buildString {
-                    append("收盘: ${"%.2f".format(q.regularPct)}%")
-                    if (q.prePct  != null) append("  盘前: ${"%.2f".format(q.prePct)}%")
-                    if (q.postPct != null) append("  盘后: ${"%.2f".format(q.postPct)}%")
-                }
+                "<html><center>" +
+                    "<span style='color:${QuoteRenderer.hex(mainColor)}'>${signedPct(mainPct)}</span>" +
+                    " <span style='font-size:85%;color:gray'>$subText</span>" +
+                    "</center></html>"
+            }
+            label.toolTipText = buildString {
+                append("收盘: ${signedPct(q.regularPct)}")
+                if (q.prePct  != null) append("  盘前: ${signedPct(q.prePct)}")
+                if (q.postPct != null) append("  盘后: ${signedPct(q.postPct)}")
             }
         }
         contentPanel.repaint()

@@ -96,6 +96,7 @@ class StockPanel : JPanel(BorderLayout()),
                 return comp
             }
 
+            // 美股盘前/盘后：与涨跌幅同行灰色小字（同封单样式，保持单行行高）
             val subText = when {
                 wrapped == null -> null
                 wrapped.extPct != null && wrapped.session != null -> {
@@ -109,12 +110,10 @@ class StockPanel : JPanel(BorderLayout()),
                 else -> null
             }
             if (subText != null) {
-                val mainColor = comp.foreground
-                val hex = "#%02x%02x%02x".format(mainColor.red, mainColor.green, mainColor.blue)
-                val mainStr = Fmt.pct(mainPct)
+                val hex = "#%02x%02x%02x".format(comp.foreground.red, comp.foreground.green, comp.foreground.blue)
                 comp.text = "<html><center>" +
-                    "<span style='color:$hex'>$mainStr</span><br>" +
-                    "<span style='font-size:85%;color:gray'>$subText</span>" +
+                    "<span style='color:$hex'>${Fmt.pct(mainPct)}</span>" +
+                    " <span style='font-size:85%;color:gray'>$subText</span>" +
                     "</center></html>"
             }
             return comp
@@ -1154,14 +1153,12 @@ class StockPanel : JPanel(BorderLayout()),
         updateSummary()
     }
 
-    /** 有盘前/盘后数据的行显示两行文字，需要更高的行高（集合竞价为同行小字，无需加高）；展开行再叠加盘口高度 */
+    /** 所有附注（封单/竞价/盘前盘后）均为同行小字，行高固定单行；展开行再叠加盘口高度 */
     private fun adjustRowHeights() {
-        rows.forEachIndexed { modelRow, (s, q) ->
+        rows.forEachIndexed { modelRow, (s, _) ->
             val viewRow = try { table.convertRowIndexToView(modelRow) } catch (_: Exception) { modelRow }
             if (viewRow >= 0) {
-                val needsTwoLines = q?.extendedSession != null
-                val base = if (needsTwoLines) 34 else 24
-                val h = if (expandedBookIds.contains(s.id)) base + IntradayBookPanel.PANEL_HEIGHT else base
+                val h = if (expandedBookIds.contains(s.id)) 24 + IntradayBookPanel.PANEL_HEIGHT else 24
                 table.setRowHeight(viewRow, h)
             }
         }
