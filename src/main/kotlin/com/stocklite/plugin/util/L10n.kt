@@ -31,6 +31,8 @@ object L10n {
     val sectorEmpty get() = s("暂无板块数据", "No sector data")
     val sectorLoading  get() = s("板块数据加载中…", "Loading sectors…")
     val sectorNoMatch  get() = s("无匹配板块", "No matching sectors")
+    val sectorRefreshing get() = s("更新中…", "refreshing…")
+    val sectorFallbackSource get() = s("腾讯备源", "Tencent fallback")
     // ── 短线题材标签页 ──
     val tabShortTerm get() = s("短线题材", "Hot Themes")
     val shortTermFilterHint get() = s("筛选题材、逻辑或成分股", "Filter themes, logic or constituents")

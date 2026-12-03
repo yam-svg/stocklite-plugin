@@ -63,9 +63,16 @@ class SectorPanel : JPanel(BorderLayout()),
     private var rows: List<AStockSector> = emptyList()
     private var fetching = false
     private var pendingFetch = false
+    private var pendingForce = false
     private var lastLoadFailed = false
     private var panelActive = true
     private var refreshTimer: Timer? = null
+    /** 当前表格展示的分类（categoryTs 值）：切换分类时不能继续展示旧分类数据 */
+    private var displayedFsT = -1
+    /** 请求代次：切换分类后，在途旧请求的结果直接丢弃 */
+    private var reqSeq = 0
+    private var lastSummary: String? = null
+    private var lastUpdatedAt: LocalTime? = null
 
     private val statusLabel = JLabel("--").apply {
         font = font.deriveFont(11f); foreground = Color(0x888aaa)
@@ -167,7 +174,7 @@ class SectorPanel : JPanel(BorderLayout()),
         state.addLanguageListener(this)
         state.addFeatureToggleListener(this)
 
-        refreshBtn = JButton(L10n.btnRefresh).apply { addActionListener { fetchAsync() } }
+        refreshBtn = JButton(L10n.btnRefresh).apply { addActionListener { fetchAsync(force = true) } }
         filterLabel = JLabel(L10n.sectorFilterHint).apply { font = font.deriveFont(11f) }
         categoryCombo.addActionListener {
             if (!updatingCombo && categoryCombo.selectedIndex >= 0) {
@@ -265,38 +272,106 @@ class SectorPanel : JPanel(BorderLayout()),
 
     /** 抓取进行中被触发（如切分类）时先记一笔，完成后自动补抓一次 */
     private fun maybeFetch() {
-        if (fetching) pendingFetch = true else fetchAsync()
+        if (fetching) {
+            pendingFetch = true
+            reqSeq++   // 在途结果已属于旧分类，完成后丢弃
+            // 立即切到新分类的显示态，别让旧分类数据继续挂在新分类标题下
+            showCachedOrClear(categoryTs[categoryIdx])
+            renderStatus(refreshing = true)
+        } else {
+            fetchAsync()
+        }
     }
 
-    fun fetchAsync() {
-        if (!panelActive || fetching) return
+    fun fetchAsync(force: Boolean = false) {
+        if (!panelActive) return
+        if (fetching) {
+            pendingFetch = true
+            pendingForce = pendingForce || force
+            return
+        }
+        val fsT = categoryTs[categoryIdx]
+        val seq = ++reqSeq
         fetching = true
-        refreshEmptyText()
-        val t = categoryTs[categoryIdx]
+        lastLoadFailed = false
+        // 切换分类：先把新分类的缓存（若有）铺上，旧分类数据不能继续挂在表里
+        showCachedOrClear(fsT)
+        renderStatus(refreshing = true)
         ApplicationManager.getApplication().executeOnPooledThread {
-            val list = MarketDataService.getSectorQuotes(t)
-            fetching = false
+            val list = MarketDataService.getSectorQuotes(fsT, force)
             SwingUtilities.invokeLater {
-                val now = LocalTime.now(shZone)
-                lastLoadFailed = list == null
-                if (list == null) {
-                    // 接口失败：保留上次数据，仅状态栏标红
-                    statusLabel.text = L10n.sectorLoadFailed
-                    statusLabel.foreground = QuoteRenderer.negativeColor(state.colorScheme) ?: Color(0xE53935)
-                } else {
-                    allSectors = list
-                    rebuildRows()
-                    val up = list.count { it.changePct > 0 }
-                    val down = list.count { it.changePct < 0 }
-                    val summary = L10n.sectorSummary
-                        .replace("{0}", list.size.toString())
-                        .replace("{1}", up.toString())
-                        .replace("{2}", down.toString())
-                    statusLabel.text = "$summary · ${L10n.lblLastUpdate} %02d:%02d".format(now.hour, now.minute)
-                    statusLabel.foreground = Color(0x888aaa)
+                if (seq != reqSeq) {
+                    // 已被更新的请求取代：不落结果，把在途标记交还给排队的那次
+                    fetching = false
+                    val f = pendingForce
+                    pendingForce = false
+                    if (pendingFetch) { pendingFetch = false; fetchAsync(f) }
+                    return@invokeLater
                 }
-                refreshEmptyText()
-                if (pendingFetch) { pendingFetch = false; fetchAsync() }
+                fetching = false
+                applyResult(fsT, list)
+                if (pendingFetch) {
+                    pendingFetch = false
+                    val f = pendingForce
+                    pendingForce = false
+                    fetchAsync(f)
+                }
+            }
+        }
+    }
+
+    /** 切到新分类时立即展示该分类缓存，没有则清空为加载态；同分类刷新保留现表避免闪动 */
+    private fun showCachedOrClear(fsT: Int) {
+        if (fsT == displayedFsT) return
+        displayedFsT = fsT
+        // 统计与更新时间属于旧分类，切换后先清掉，等新分类结果回来再重算
+        lastSummary = null
+        lastUpdatedAt = null
+        allSectors = MarketDataService.getSectorQuotesCached(fsT) ?: emptyList()
+        rebuildRows()
+    }
+
+    private fun applyResult(fsT: Int, list: List<AStockSector>?) {
+        lastLoadFailed = list == null
+        if (list == null) {
+            renderStatus(refreshing = false, failed = true)
+        } else {
+            val now = LocalTime.now(shZone)
+            allSectors = list
+            displayedFsT = fsT
+            lastUpdatedAt = now
+            lastSummary = buildSummary(list, now)
+            rebuildRows()
+            renderStatus(refreshing = false)
+        }
+        refreshEmptyText()
+    }
+
+    private fun buildSummary(list: List<AStockSector>, time: LocalTime): String {
+        val up = list.count { it.changePct > 0 }
+        val down = list.count { it.changePct < 0 }
+        val summary = L10n.sectorSummary
+            .replace("{0}", list.size.toString())
+            .replace("{1}", up.toString())
+            .replace("{2}", down.toString())
+        val srcSuffix = if (list.firstOrNull()?.source == MarketDataService.SectorSource.TX)
+            " · ${L10n.sectorFallbackSource}" else ""
+        return "$summary$srcSuffix · ${L10n.lblLastUpdate} %02d:%02d".format(time.hour, time.minute)
+    }
+
+    private fun renderStatus(refreshing: Boolean, failed: Boolean = false) {
+        when {
+            failed -> {
+                statusLabel.text = L10n.sectorLoadFailed
+                statusLabel.foreground = QuoteRenderer.negativeColor(state.colorScheme) ?: Color(0xE53935)
+            }
+            refreshing -> {
+                statusLabel.text = lastSummary?.let { "$it · ${L10n.sectorRefreshing}" } ?: L10n.sectorLoading
+                statusLabel.foreground = Color(0x888aaa)
+            }
+            else -> {
+                statusLabel.text = lastSummary ?: "--"
+                statusLabel.foreground = Color(0x888aaa)
             }
         }
     }
@@ -329,7 +404,7 @@ class SectorPanel : JPanel(BorderLayout()),
         val sec = rows[modelRow]
         val popup = JPopupMenu()
         popup.add(JMenuItem(L10n.btnOpenBrowser).also { mi ->
-            mi.addActionListener { BrowserUtil.browse("https://quote.eastmoney.com/bk/90.${sec.code}.html") } })
+            mi.addActionListener { BrowserUtil.browse(sec.detailUrl) } })
         popup.add(JMenuItem(L10n.btnCopyName).also { mi ->
             mi.addActionListener {
                 Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(sec.name), null)
@@ -367,6 +442,10 @@ class SectorPanel : JPanel(BorderLayout()),
             }
         }
         model.fireTableDataChanged()
+        // 状态栏文案含语言相关部分，切换语言后按当前数据重算
+        val time = lastUpdatedAt
+        if (time != null && allSectors.isNotEmpty()) lastSummary = buildSummary(allSectors, time)
+        renderStatus(refreshing = fetching, failed = !fetching && lastLoadFailed)
         refreshEmptyText()
         revalidate(); repaint()
     }
