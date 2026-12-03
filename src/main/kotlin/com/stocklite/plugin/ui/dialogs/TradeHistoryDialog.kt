@@ -19,12 +19,10 @@ import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
+import com.stocklite.plugin.util.TradeTimeUtil
 import java.awt.*
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import javax.swing.*
 import javax.swing.table.AbstractTableModel
 import javax.swing.table.DefaultTableCellRenderer
@@ -36,8 +34,6 @@ class TradeHistoryDialog(
 ) : DialogWrapper(true) {
 
     private val state = StockliteState.getInstance()
-    private val shZone = ZoneId.of("Asia/Shanghai")
-    private val dateFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(shZone)
     private val nativeCurrency = PortfolioCalc.currencyOf(stock.symbol)
 
     private var records: MutableList<TradeRecordData> = mutableListOf()
@@ -72,7 +68,7 @@ class TradeHistoryDialog(
         override fun getValueAt(row: Int, col: Int): Any {
             val r = records[row]
             return when (col) {
-                COL_DATE  -> if (r.tradeAt > 0) dateFmt.format(Instant.ofEpochMilli(r.tradeAt)) else "--"
+                COL_DATE  -> if (r.tradeAt > 0) TradeTimeUtil.formatDateTime(r.tradeAt) else "--"
                 COL_TYPE  -> when (r.tradeType) {
                     "BUY"    -> L10n.tradeTypeBuy
                     "SELL"   -> L10n.tradeTypeSell
@@ -169,7 +165,7 @@ class TradeHistoryDialog(
         table.rowSorter = TriStateRowSorter(tableModel)
 
         // 列宽
-        table.columnModel.getColumn(COL_DATE).preferredWidth     = 96
+        table.columnModel.getColumn(COL_DATE).preferredWidth     = 124
         table.columnModel.getColumn(COL_TYPE).preferredWidth     = 56
         table.columnModel.getColumn(COL_PRICE).preferredWidth    = 88
         table.columnModel.getColumn(COL_CURRENCY).preferredWidth = 56

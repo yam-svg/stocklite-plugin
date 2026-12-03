@@ -5,17 +5,18 @@ import com.stocklite.plugin.state.StockData
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.state.TradeInput
 import com.stocklite.plugin.state.TradeRecordData
+import com.stocklite.plugin.ui.common.DatePickerField
+import com.stocklite.plugin.ui.common.TimePickerField
 import com.stocklite.plugin.ui.common.TradeCurrencyBinding
 import com.stocklite.plugin.ui.common.TradeCurrencyUi
 import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
+import com.stocklite.plugin.util.TradeTimeUtil
 import java.awt.*
 import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+import java.time.LocalTime
 import javax.swing.*
 
 class AddTradeRecordDialog(
@@ -31,9 +32,19 @@ class AddTradeRecordDialog(
     private val typeCombo  = JComboBox(arrayOf(L10n.tradeTypeBuy, L10n.tradeTypeSell))
     private val priceField = JTextField("", 12)
     private val qtyField   = JTextField("", 12)
-    private val dateField  = JTextField(
-        LocalDate.now(ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.ofPattern("yyyy-MM-dd")), 12
-    )
+    private val dateField  = DatePickerField(TradeTimeUtil.today())
+    private val timeField  = TimePickerField()
+    private val nowBtn     = JButton(L10n.btnNowTrade).apply {
+        isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
+        font = font.deriveFont(11f)
+        foreground = Color(0x888aaa)
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        addActionListener {
+            val now = TradeTimeUtil.now()
+            dateField.date = now.toLocalDate()
+            timeField.time = now.toLocalTime()
+        }
+    }
     private val noteField  = JTextField("", 12)
     private val hintLabel  = JLabel().apply {
         font = font.deriveFont(10.5f)
@@ -68,9 +79,9 @@ class AddTradeRecordDialog(
             if (p > 0) priceField.text = TradeCurrencyUi.plainPrice(p)
             qtyField.text = TradeCurrencyUi.plainPrice(rec.quantity)
             if (rec.tradeAt > 0) {
-                dateField.text = DateTimeFormatter.ofPattern("yyyy-MM-dd")
-                    .withZone(ZoneId.of("Asia/Shanghai"))
-                    .format(Instant.ofEpochMilli(rec.tradeAt))
+                val zdt = Instant.ofEpochMilli(rec.tradeAt).atZone(TradeTimeUtil.SHANGHAI)
+                dateField.date = zdt.toLocalDate()
+                if (TradeTimeUtil.hasTimeOfDay(rec.tradeAt)) timeField.time = zdt.toLocalTime()
             }
             noteField.text = rec.note
             rec.currency.takeIf { it.isNotBlank() }?.let { currencyBinding?.select(it) }
@@ -104,7 +115,8 @@ class AddTradeRecordDialog(
             else
                 "<div style='margin-top:6px;color:#c08a3e'>${L10n.tradeFxMissing(name)}</div>"
         }
-        hintLabel.text = "<html><div style='width:300px;color:#888aaa'>$base$fx</div></html>"
+        val timeTip = "<div style='margin-top:6px;color:#6f86b3'>${L10n.tradeTimeTip}</div>"
+        hintLabel.text = "<html><div style='width:300px;color:#888aaa'>$base$fx$timeTip</div></html>"
     }
 
     override fun createCenterPanel(): JComponent {
@@ -128,7 +140,15 @@ class AddTradeRecordDialog(
         row(L10n.dlgTradePriceLbl, priceField, r++)
         currencyCombo?.let { row(L10n.dlgTradeCurrencyLbl, it, r++) }
         row(L10n.dlgTradeQtyLbl,   qtyField,   r++)
-        row(L10n.dlgTradeDateLbl,  dateField,  r++)
+        // 日期与时间同行：日期占主宽度，右侧时间选择器 + “现在”
+        val dateTimeRow = JPanel(BorderLayout(6, 0)).apply {
+            add(dateField, BorderLayout.CENTER)
+            add(JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
+                add(timeField)
+                add(nowBtn)
+            }, BorderLayout.EAST)
+        }
+        row(L10n.dlgTradeDateLbl,  dateTimeRow, r++)
         row(L10n.dlgTradeNoteLbl,  noteField,  r++)
 
         // 说明区域
@@ -141,7 +161,7 @@ class AddTradeRecordDialog(
         }
 
         val panel = JPanel(BorderLayout(0, 0)).apply {
-            preferredSize = Dimension(380, if (currencyCombo != null) 360 else 330)
+            preferredSize = Dimension(420, if (currencyCombo != null) 375 else 345)
             add(form,      BorderLayout.CENTER)
             add(hintPanel, BorderLayout.SOUTH)
         }
@@ -157,13 +177,7 @@ class AddTradeRecordDialog(
         if (qty == null || qty <= 0) {
             JOptionPane.showMessageDialog(contentPane, L10n.validationTradeQtyPositive()); return
         }
-        val dateStr = dateField.text.trim()
-        val tradeAt = try {
-            LocalDate.parse(dateStr, DateTimeFormatter.ofPattern("yyyy-MM-dd"))
-                .atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli()
-        } catch (_: Exception) {
-            JOptionPane.showMessageDialog(contentPane, L10n.validationTradeDateInvalid()); return
-        }
+        val tradeAt = TradeTimeUtil.toEpochMs(dateField.date, timeField.time ?: LocalTime.MIDNIGHT)
         val cur = inputCurrency
         val cnyInput = cur != nativeCurrency
         val rate: Double? = if (!cnyInput) null else {

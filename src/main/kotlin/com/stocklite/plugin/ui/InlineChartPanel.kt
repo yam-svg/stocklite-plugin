@@ -823,7 +823,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
                     Instant.ofEpochMilli(it.tradeAt).atZone(shZone).toLocalDate() >= firstDay
                 }
             } else tradesSnapshot
-            // 日内无成交时刻信息，用价格反查曲线定位；K 线按交易日对齐
+            // 日内：有成交时刻按时间定位，无时刻用价格反查曲线；K 线按交易日对齐
             val tradeMarkers =
                 if (period == PERIOD_INTRADAY) TradeMarkerUtil.matchIntraday(tradesSnapshot, points.map { it.time to it.value })
                 else TradeMarkerUtil.match(markerTrades, points.map { it.time })

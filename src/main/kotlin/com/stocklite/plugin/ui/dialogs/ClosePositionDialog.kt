@@ -4,17 +4,18 @@ import com.intellij.openapi.ui.DialogWrapper
 import com.stocklite.plugin.state.StockData
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.state.TradeInput
+import com.stocklite.plugin.ui.common.DatePickerField
 import com.stocklite.plugin.ui.common.Fmt
+import com.stocklite.plugin.ui.common.TimePickerField
 import com.stocklite.plugin.ui.common.TradeCurrencyBinding
 import com.stocklite.plugin.ui.common.TradeCurrencyUi
 import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
+import com.stocklite.plugin.util.TradeTimeUtil
 import java.awt.*
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+import java.time.LocalTime
 import javax.swing.*
 
 /**
@@ -34,10 +35,19 @@ class ClosePositionDialog(
     private val priceField = JTextField(
         if (currentPrice > 0) TradeCurrencyUi.plainPrice(currentPrice) else "", 12
     )
-    private val dateField = JTextField(
-        LocalDate.now(ZoneId.of("Asia/Shanghai"))
-            .format(DateTimeFormatter.ofPattern("yyyy-MM-dd")), 12
-    )
+    private val dateField = DatePickerField(TradeTimeUtil.today())
+    private val timeField = TimePickerField()
+    private val nowBtn = JButton(L10n.btnNowTrade).apply {
+        isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
+        font = font.deriveFont(11f)
+        foreground = Color(0x888aaa)
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        addActionListener {
+            val now = TradeTimeUtil.now()
+            dateField.date = now.toLocalDate()
+            timeField.time = now.toLocalTime()
+        }
+    }
     private val noteField = JTextField("清仓", 12)
     private val previewLbl = JLabel(" ")
 
@@ -64,7 +74,7 @@ class ClosePositionDialog(
     }
 
     override fun createCenterPanel(): JComponent {
-        val panel = JPanel(GridBagLayout()).apply { preferredSize = Dimension(380, 300) }
+        val panel = JPanel(GridBagLayout()).apply { preferredSize = Dimension(420, 300) }
         val gbc = GridBagConstraints().apply {
             insets = Insets(4, 6, 4, 6); anchor = GridBagConstraints.WEST
         }
@@ -102,7 +112,15 @@ class ClosePositionDialog(
         var r = 3
         row(L10n.dlgTradePriceLbl, priceField, r++)
         currencyCombo?.let { row(L10n.dlgTradeCurrencyLbl, it, r++) }
-        row(L10n.dlgTradeDateLbl,  dateField,  r++)
+        // 日期与时间同行：日期占主宽度，右侧时间选择器 + “现在”
+        val dateTimeRow = JPanel(BorderLayout(6, 0)).apply {
+            add(dateField, BorderLayout.CENTER)
+            add(JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
+                add(timeField)
+                add(nowBtn)
+            }, BorderLayout.EAST)
+        }
+        row(L10n.dlgTradeDateLbl,  dateTimeRow, r++)
         row(L10n.dlgTradeNoteLbl,  noteField,  r++)
 
         // 预览盈亏提示（随价格/币种变化刷新）
@@ -148,12 +166,7 @@ class ClosePositionDialog(
         if (inputPrice == null || inputPrice <= 0) {
             JOptionPane.showMessageDialog(contentPane, L10n.validationTradePricePositive()); return
         }
-        val tradeAt = try {
-            LocalDate.parse(dateField.text.trim(), DateTimeFormatter.ofPattern("yyyy-MM-dd"))
-                .atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli()
-        } catch (_: Exception) {
-            JOptionPane.showMessageDialog(contentPane, L10n.validationTradeDateInvalid()); return
-        }
+        val tradeAt = TradeTimeUtil.toEpochMs(dateField.date, timeField.time ?: LocalTime.MIDNIGHT)
         val cur = inputCurrency
         val cnyInput = cur != nativeCurrency
         val rate: Double? = if (!cnyInput) null else {

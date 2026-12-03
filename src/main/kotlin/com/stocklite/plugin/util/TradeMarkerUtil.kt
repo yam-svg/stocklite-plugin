@@ -55,28 +55,44 @@ object TradeMarkerUtil {
     }
 
     /**
-     * 日内（分时）图买卖点标记：只标“分时数据所属交易日当天”的交易。
-     * 交易记录只精确到日、没有成交时刻，按成交价反查日内曲线定位：
-     * - 价格有效时取第一个与成交价相差不超过 max(1 分钱, 0.1%) 的分时点（即价格曲线首次触及处）；
-     * - 全天未触及（价填偏或数据缺口）则标在全天价格最接近该值的位置；
-     * - 价格未填（<=0）时标在开盘第一个点。
+     * 日内（分时）图买卖点标记：
+     * - 记录带成交时刻（tradeAt 非当天 0 点）时按时间定位：取第一个不早于成交时刻的分时点；
+     *   时刻在窗口外时，同日交易夹到窗口首/尾点（如开盘前录入、行情延迟），跨日交易丢弃。
+     * - 记录只精确到日时按成交价反查日内曲线：
+     *   价格有效取第一个相差不超过 max(1 分钱, 0.1%) 的分时点（价格曲线首次触及处）；
+     *   全天未触及（价填偏或数据缺口）则标在全天价格最接近该值的位置；
+     *   价格未填（<=0）时标在开盘第一个点。
      * 输入 points 为分时点的 (time, price)，time 为秒级时间戳。
      */
     fun matchIntraday(trades: List<TradeLite>, points: List<Pair<Long, Double>>): List<Marker> {
         if (trades.isEmpty() || points.isEmpty()) return emptyList()
-        val day = Instant.ofEpochSecond(points.last().first).atZone(shZone).toLocalDate()
+        val lastDay = Instant.ofEpochSecond(points.last().first).atZone(shZone).toLocalDate()
+        val spanStartMs = points.first().first * 1000L
+        val spanEndMs   = points.last().first * 1000L
         fun dayOf(ms: Long): LocalDate = Instant.ofEpochMilli(ms).atZone(shZone).toLocalDate()
         val grouped = LinkedHashMap<Pair<Long, String>, MutableList<TradeLite>>()
         for (t in trades) {
             if (t.tradeAt <= 0L) continue
             if (t.type != "BUY" && t.type != "SELL") continue
-            if (dayOf(t.tradeAt) != day) continue  // 只标当天交易，历史交易归 K 线周期展示
-            val idx = if (t.price > 0) {
-                val tol = maxOf(0.01, t.price * 0.001)
-                val touch = points.indexOfFirst { (_, p) -> p > 0 && abs(p - t.price) <= tol }
-                if (touch >= 0) touch
-                else points.indices.minByOrNull { i -> abs(points[i].second - t.price) } ?: 0
-            } else 0
+            val day = dayOf(t.tradeAt)
+            val idx = if (TradeTimeUtil.hasTimeOfDay(t.tradeAt)) {
+                when {
+                    t.tradeAt in spanStartMs..spanEndMs ->
+                        points.indexOfFirst { it.first * 1000L >= t.tradeAt }
+                    t.tradeAt < spanStartMs ->
+                        if (day == lastDay) 0 else continue
+                    else ->
+                        if (day == lastDay) points.lastIndex else continue
+                }
+            } else {
+                if (day != lastDay) continue  // 只精确到日：只标当天交易，历史交易归 K 线周期展示
+                if (t.price > 0) {
+                    val tol = maxOf(0.01, t.price * 0.001)
+                    val touch = points.indexOfFirst { (_, p) -> p > 0 && abs(p - t.price) <= tol }
+                    if (touch >= 0) touch
+                    else points.indices.minByOrNull { i -> abs(points[i].second - t.price) } ?: 0
+                } else 0
+            }
             grouped.getOrPut(points[idx].first to t.type) { mutableListOf() }.add(t)
         }
         return grouped.entries
