@@ -496,10 +496,8 @@ class TradeFeeProfileData {
     var commissionPercent: Double = 0.0
     /** 最低佣金（该市场币种；0 = 不设下限） */
     var minCommission: Double = 0.0
-    /** 印花税率（%） */
+    /** 印花税率（%）；收取方向为法定规则，由市场决定（A股/美股仅卖出，港股双向） */
     var stampDutyPercent: Double = 0.0
-    /** 印花税收取方向："SELL" 卖出单边 | "BOTH" 双向 | "BUY" 买入单边 */
-    var stampDutySide: String = "SELL"
     /** 过户费率（%，双向） */
     var transferPercent: Double = 0.0
     /** 规费率（%，双向；A股=经手费+证管费，港股≈交易费+征费+结算费） */

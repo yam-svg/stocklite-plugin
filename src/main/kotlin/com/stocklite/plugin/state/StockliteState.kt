@@ -984,36 +984,30 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         const val FEE_MARKET_CN = "CN"
         const val FEE_MARKET_HK = "HK"
         const val FEE_MARKET_US = "US"
-        const val FEE_SIDE_SELL = "SELL"
-        const val FEE_SIDE_BUY  = "BUY"
-        const val FEE_SIDE_BOTH = "BOTH"
 
-        /** 各市场默认费用方案（贴合主流券商交割单口径） */
+        /** 各市场默认费用方案（贴合主流券商交割单口径；税类方向为法定，不开放配置） */
         fun defaultFeeProfile(market: String): TradeFeeProfileData = when (market) {
             FEE_MARKET_HK -> TradeFeeProfileData().apply {
                 this.market = FEE_MARKET_HK
                 commissionPercent = 0.03       // 万 3
                 minCommission     = 3.0        // 3 港元
-                stampDutyPercent  = 0.1        // 0.1% 双向
-                stampDutySide     = FEE_SIDE_BOTH
+                stampDutyPercent  = 0.1        // 0.1%，买卖双向
                 transferPercent   = 0.0
-                regulatoryPercent = 0.01035    // 交易费+征费+结算费，双向
+                regulatoryPercent = 0.0127     // 交易费+交易征费+会财局征费+股份交收费，双向
             }
             FEE_MARKET_US -> TradeFeeProfileData().apply {
                 this.market = FEE_MARKET_US
                 commissionPercent = 0.0        // 主流美股券商零佣金
                 minCommission     = 0.0
-                stampDutyPercent  = 0.00278    // SEC 规费，仅卖出
-                stampDutySide     = FEE_SIDE_SELL
+                stampDutyPercent  = 0.00206    // SEC Section 31，仅卖出（FY2026 费率）
                 transferPercent   = 0.0
                 regulatoryPercent = 0.0
             }
             else -> TradeFeeProfileData().apply {
                 this.market = FEE_MARKET_CN
-                commissionPercent = 0.025      // 万 2.5
+                commissionPercent = 0.02       // 万 2（2026 行业平均净佣金约万 1.7）
                 minCommission     = 5.0        // 5 元
-                stampDutyPercent  = 0.05       // 万 5，卖出单边
-                stampDutySide     = FEE_SIDE_SELL
+                stampDutyPercent  = 0.05       // 万 5，仅卖出
                 transferPercent   = 0.001      // 万 0.1，双向
                 regulatoryPercent = 0.00541    // 经手费+证管费，万 0.541
             }

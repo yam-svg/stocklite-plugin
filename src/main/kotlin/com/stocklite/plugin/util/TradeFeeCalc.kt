@@ -6,7 +6,8 @@ import com.stocklite.plugin.state.TradeFeeProfileData
 
 /**
  * 交易费用计算（口径与券商交割单一致）：
- * 佣金（双向，含最低佣金）、印花税（按方案方向）、过户费（双向）、规费（双向）。
+ * 佣金（双向，含最低佣金）、印花税（方向法定：A股/美股仅卖出、港股双向）、
+ * 过户费（双向）、规费（双向）。
  * 费用保持交易原币，只影响成本价与盈亏口径，不写入交易记录。
  */
 object TradeFeeCalc {
@@ -22,6 +23,16 @@ object TradeFeeCalc {
 
     val ZERO = Breakdown(0.0, 0.0, 0.0, 0.0)
 
+    /**
+     * 状态来源（启用开关与市场方案）。默认读取 IDE 全局服务；
+     * 单测无 IDE 容器时注入普通 [StockliteState] 以覆盖启用费用后的集成口径。
+     */
+    @Volatile
+    internal var stateProvider: (() -> StockliteState?)? = null
+
+    private fun currentState(): StockliteState? =
+        stateProvider?.invoke() ?: runCatching { StockliteState.getInstance() }.getOrNull()
+
     /** 股票所属费用市场（CN/HK/US）；非股票代码返回空串（不收取费用） */
     fun marketOf(symbol: String): String =
         if (symbol.isNotBlank() && ChartDataService.isStockSymbol(symbol))
@@ -32,7 +43,7 @@ object TradeFeeCalc {
     fun feeFor(tradeType: String, price: Double, quantity: Double, symbol: String): Breakdown {
         val market = marketOf(symbol)
         if (market.isEmpty()) return ZERO
-        val state = runCatching { StockliteState.getInstance() }.getOrNull() ?: return ZERO
+        val state = currentState() ?: return ZERO
         if (!state.tradeFeeEnabled) return ZERO
         return feeFor(tradeType, price, quantity, state.feeProfileOf(market))
     }
@@ -51,18 +62,16 @@ object TradeFeeCalc {
             val raw = amount * profile.commissionPercent / 100.0
             round2(maxOf(raw, profile.minCommission.coerceAtLeast(0.0)))
         } else 0.0
-        val stampDuty = if (profile.stampDutyPercent > 0 && sideMatches(profile.stampDutySide, tradeType))
+        val stampDuty = if (profile.stampDutyPercent > 0 && stampDutyApplies(profile.market, tradeType))
             round2(amount * profile.stampDutyPercent / 100.0) else 0.0
         val transferFee = round2(amount * profile.transferPercent / 100.0)
         val regulatoryFee = round2(amount * profile.regulatoryPercent / 100.0)
         return Breakdown(commission, stampDuty, transferFee, regulatoryFee)
     }
 
-    private fun sideMatches(side: String, tradeType: String): Boolean = when (side) {
-        StockliteState.FEE_SIDE_BOTH -> true
-        StockliteState.FEE_SIDE_BUY  -> tradeType == "BUY"
-        else -> tradeType == "SELL"
-    }
+    /** 印花税/税类费用的法定方向：港股买卖双向；A股印花税与美股 SEC 费仅卖出 */
+    private fun stampDutyApplies(market: String, tradeType: String): Boolean =
+        if (market == StockliteState.FEE_MARKET_HK) true else tradeType == "SELL"
 
     /** 各费用项四舍五入到分，与券商交割单一致 */
     private fun round2(v: Double): Double =

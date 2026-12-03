@@ -71,7 +71,6 @@ class StockliteConfigurable : Configurable {
         var commissionPercent: String = "0",
         var minCommission: String = "0",
         var stampDutyPercent: String = "0",
-        var stampDutySide: String = StockliteState.FEE_SIDE_SELL,
         var transferPercent: String = "0",
         var regulatoryPercent: String = "0"
     )
@@ -83,13 +82,10 @@ class StockliteConfigurable : Configurable {
     private val feeCommissionField   = JBTextField(7)
     private val feeMinCommissionField = JBTextField(7)
     private val feeStampField        = JBTextField(7)
-    private val feeStampSideCombo    = JComboBox(arrayOf(
-        L10n.settingsFeeSideSell, L10n.settingsFeeSideBoth, L10n.settingsFeeSideBuy
-    ))
     private val feeTransferField     = JBTextField(7)
     private val feeRegulatoryField   = JBTextField(7)
     private val feeMarketNoteLabel   = JLabel(" ").apply {
-        font = font.deriveFont(11f); foreground = Color.GRAY
+        foreground = Color.GRAY
     }
     private val feeResetDefaultsBtn  = JButton(L10n.settingsFeeResetDefaults)
     private val pendingFeeProfiles = linkedMapOf<String, PendingFeeProfile>()
@@ -488,6 +484,7 @@ class StockliteConfigurable : Configurable {
         sep(L10n.settingsTradeFee, row); row += 2
         gbc.gridy = row++; gbc.insets = Insets(2, 8, 2, 8)
         panel.add(tradeFeeEnabledCheckBox, gbc)
+        // 市场 / 佣金 / 最低佣金
         gbc.gridy = row++
         panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
             add(JLabel(L10n.settingsFeeMarket)); add(tradeFeeMarketCombo)
@@ -496,22 +493,23 @@ class StockliteConfigurable : Configurable {
             add(Box.createHorizontalStrut(14))
             add(JLabel(L10n.settingsFeeMinCommission)); add(feeMinCommissionField)
         }, gbc)
+        // 印花税 / 过户费
         gbc.gridy = row++
         panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
             add(JLabel(L10n.settingsFeeStamp)); add(feeStampField)
-            add(Box.createHorizontalStrut(4))
-            add(JLabel(L10n.settingsFeeStampSide)); add(feeStampSideCombo)
             add(Box.createHorizontalStrut(14))
             add(JLabel(L10n.settingsFeeTransfer)); add(feeTransferField)
-            add(Box.createHorizontalStrut(14))
-            add(JLabel(L10n.settingsFeeRegulatory)); add(feeRegulatoryField)
         }, gbc)
+        // 规费 / 恢复默认
         gbc.gridy = row++
         panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsFeeRegulatory)); add(feeRegulatoryField)
+            add(Box.createHorizontalStrut(14))
             add(feeResetDefaultsBtn)
-            add(Box.createHorizontalStrut(8))
-            add(feeMarketNoteLabel)
         }, gbc)
+        // 该市场默认口径说明：独占一行、默认字号，随面板宽度换行
+        gbc.gridy = row++; gbc.insets = Insets(4, 8, 2, 8)
+        panel.add(feeMarketNoteLabel, gbc)
         gbc.gridy = row++; gbc.insets = Insets(0, 8, 4, 8)
         panel.add(JLabel("<html><font color='gray' size='2'>${L10n.settingsFeeTip}</font></html>"), gbc)
         gbc.insets = Insets(2, 8, 2, 8)
@@ -1214,7 +1212,6 @@ class StockliteConfigurable : Configurable {
         p.commissionPercent = feeCommissionField.text.trim()
         p.minCommission     = feeMinCommissionField.text.trim()
         p.stampDutyPercent  = feeStampField.text.trim()
-        p.stampDutySide     = feeSideKey(feeStampSideCombo.selectedIndex)
         p.transferPercent   = feeTransferField.text.trim()
         p.regulatoryPercent = feeRegulatoryField.text.trim()
     }
@@ -1231,26 +1228,13 @@ class StockliteConfigurable : Configurable {
             feeCommissionField.text  = p.commissionPercent
             feeMinCommissionField.text = p.minCommission
             feeStampField.text       = p.stampDutyPercent
-            feeStampSideCombo.selectedIndex = feeSideIndex(p.stampDutySide)
             feeTransferField.text    = p.transferPercent
             feeRegulatoryField.text  = p.regulatoryPercent
             feeMarketNoteLabel.text =
-                "<html><font color='gray' size='2'>${feeMarketNote(market)}</font></html>"
+                "<html><font color='gray'>${feeMarketNote(market)}</font></html>"
         } finally {
             loadingFeeProfile = false
         }
-    }
-
-    private fun feeSideIndex(side: String): Int = when (side) {
-        StockliteState.FEE_SIDE_BOTH -> 1
-        StockliteState.FEE_SIDE_BUY  -> 2
-        else -> 0
-    }
-
-    private fun feeSideKey(index: Int): String = when (index) {
-        1 -> StockliteState.FEE_SIDE_BOTH
-        2 -> StockliteState.FEE_SIDE_BUY
-        else -> StockliteState.FEE_SIDE_SELL
     }
 
     private fun feeMarketNote(market: String): String = when (market) {
@@ -1269,7 +1253,6 @@ class StockliteConfigurable : Configurable {
         fmtFeeNumber(p.commissionPercent),
         fmtFeeNumber(p.minCommission),
         fmtFeeNumber(p.stampDutyPercent),
-        p.stampDutySide,
         fmtFeeNumber(p.transferPercent),
         fmtFeeNumber(p.regulatoryPercent)
     )
@@ -1288,7 +1271,6 @@ class StockliteConfigurable : Configurable {
         feeCommissionField.isEnabled   = on
         feeMinCommissionField.isEnabled = on
         feeStampField.isEnabled        = on
-        feeStampSideCombo.isEnabled    = on
         feeTransferField.isEnabled     = on
         feeRegulatoryField.isEnabled   = on
         feeResetDefaultsBtn.isEnabled  = on
@@ -1306,7 +1288,6 @@ class StockliteConfigurable : Configurable {
                 commissionPercent = parseFeeNumber(p.commissionPercent)
                 minCommission     = parseFeeNumber(p.minCommission)
                 stampDutyPercent  = parseFeeNumber(p.stampDutyPercent)
-                stampDutySide     = p.stampDutySide
                 transferPercent   = parseFeeNumber(p.transferPercent)
                 regulatoryPercent = parseFeeNumber(p.regulatoryPercent)
             }
@@ -1319,7 +1300,7 @@ class StockliteConfigurable : Configurable {
         for (key in feeMarketKeys) {
             val p = state.feeProfileOf(key)
             append('|').append(p.commissionPercent).append(',').append(p.minCommission)
-                .append(',').append(p.stampDutyPercent).append(',').append(p.stampDutySide)
+                .append(',').append(p.stampDutyPercent)
                 .append(',').append(p.transferPercent).append(',').append(p.regulatoryPercent)
         }
     }
@@ -1334,8 +1315,7 @@ class StockliteConfigurable : Configurable {
                 diff(pend.minCommission, cur.minCommission) ||
                 diff(pend.stampDutyPercent, cur.stampDutyPercent) ||
                 diff(pend.transferPercent, cur.transferPercent) ||
-                diff(pend.regulatoryPercent, cur.regulatoryPercent) ||
-                pend.stampDutySide != cur.stampDutySide
+                diff(pend.regulatoryPercent, cur.regulatoryPercent)
             ) return true
         }
         return false

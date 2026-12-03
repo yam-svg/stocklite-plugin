@@ -462,32 +462,24 @@ object L10n {
     val settingsFeeCommission get() = s("佣金率（%）:", "Commission (%):")
     val settingsFeeMinCommission get() = s("最低佣金:", "Min commission:")
     val settingsFeeStamp      get() = s("印花税率（%）:", "Stamp duty (%):")
-    val settingsFeeStampSide  get() = s("收取方向:",    "Charged on:")
-    val settingsFeeSideSell   get() = s("卖出单边",    "Sell only")
-    val settingsFeeSideBoth   get() = s("买卖双向",    "Both sides")
-    val settingsFeeSideBuy    get() = s("买入单边",    "Buy only")
     val settingsFeeTransfer   get() = s("过户费率（%）:", "Transfer fee (%):")
     val settingsFeeRegulatory get() = s("规费率（%）:",   "Regulatory fee (%):")
     val settingsFeeResetDefaults get() = s("恢复该市场默认", "Reset market defaults")
     val settingsFeeMarketNoteCn get() = s(
-        "A股默认：佣金万2.5（最低5元）、印花税卖出万5、过户费双向万0.1、规费（经手费+证管费）双向万0.541",
-        "CN defaults: 2.5bp commission (min ¥5), 5bp stamp duty on sell, 0.1bp transfer fee both ways, 0.541bp regulatory fee both ways"
+        "默认：佣金万2（最低5元，双向）、印花税万5（仅卖出）；<br>过户费万0.1、规费万0.541，均双向。",
+        "Defaults: 2bp commission (min ¥5, both ways), 5bp stamp duty (sell only);<br>0.1bp transfer & 0.541bp regulatory, both ways."
     )
     val settingsFeeMarketNoteHk get() = s(
-        "港股默认：佣金万3（最低3港元）、印花税0.1%双向、规费≈交易费+征费+结算费 0.01035%双向",
-        "HK defaults: 3bp commission (min HK$3), 0.1% stamp duty both ways, ~0.01035% levies both ways"
+        "默认：佣金万3（最低HK$3，双向）、印花税0.1%（双向）；<br>规费0.0127%（交易费+征费+会财局费+交收费，双向）。",
+        "Defaults: 3bp commission (min HK$3, both ways), 0.1% stamp duty (both ways);<br>levies 0.0127% (trading + SFC + AfRC + CCASS, both ways)."
     )
     val settingsFeeMarketNoteUs get() = s(
-        "美股默认：零佣金，SEC 规费 0.00278% 卖出单边（填入印花税项）",
-        "US defaults: zero commission, SEC fee 0.278bp on sell (set via stamp duty)"
+        "默认：主流券商零佣金；SEC 费0.00206%（仅卖出）；<br>FINRA TAF 按股计（约$0.000195/股）未计入。",
+        "Defaults: zero commission; SEC fee 0.00206% (sell only);<br>FINRA TAF per-share (~$0.000195/sh) not included."
     )
     val settingsFeeTip get() = s(
-        "费率以百分比填写（万2.5 填 0.025），金额按该市场交易币种计；佣金双向收取且不低于最低佣金；" +
-            "印花税按所选方向收取；过户费、规费双向收取。费用实时计入成本价、已实现盈亏与收益率，不修改交易记录；" +
-            "修改费率后全部历史交易按新费率重算。",
-        "Rates are in percent (2.5bp = 0.025); amounts are in the market's trade currency. Commission applies both ways " +
-            "with a minimum; stamp duty follows the selected side; transfer & regulatory fees apply both ways. Fees are applied " +
-            "live to cost, realized P&L and returns without modifying trade records; changes recalculate all history."
+        "费率按百分比填写（如万2.5 填 0.025）；修改费率后全部历史交易自动重算。",
+        "Rates are percent values (e.g. 2.5bp = 0.025); changes recalculate all history automatically."
     )
     val feeCommissionShort get() = s("佣金", "Commission")
     val feeStampShort      get() = s("印花税", "Stamp")
