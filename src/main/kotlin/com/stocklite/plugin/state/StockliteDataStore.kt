@@ -51,6 +51,19 @@ class StockliteDataStore : Disposable {
         private const val FILE_NAME = "stocklite-state.xml"
         private const val LOCK_NAME = "stocklite-state.lock"
 
+        /**
+         * 仅这些字段变化时不广播 UI：均为后台缓存快照（行情/汇率/情绪），写入频繁，
+         * 使用方各自按定时器读取；全量广播会重建表格结构，冲掉列顺序、选中行与排序。
+         */
+        private val SILENT_REMOTE_OPTIONS = setOf(
+            "breadthSnapshotJson", "breadthSnapshotTime",
+            "fxRatesJson", "fxRatesUpdatedAt",
+            "sentimentJson", "sentimentDate",
+            "turnoverHistoryJson",
+            "forecastHistory",
+            "columnWidths",
+        )
+
         fun getInstance(): StockliteDataStore =
             ApplicationManager.getApplication().getService(StockliteDataStore::class.java)
     }
@@ -181,12 +194,17 @@ class StockliteDataStore : Disposable {
             lastLocalText = null   // 强制下次 writeLocked 用可解析的内容覆盖坏文件
             return false
         }
-        val before = serializeKnown(s)
+        val before = serializeRoot(s)
         applyBeanProps(remote, s)
         lastContent = text
-        // 只看已知字段是否真的变了：另一版本写了本版本不认识的 option 不算远端更新，
+        val after = serializeRoot(s)
+        // 序列化只含本进程认识的字段：另一版本写了不认识的 option 不算远端更新，
         // 否则双方会互相视为"有变化"并无限回写，UI 也会被广播反复重建
-        return serializeKnown(s) != before
+        if (before == null || after == null) return true
+        val changed = changedOptionNames(before, after)
+        if (changed.isEmpty()) return false
+        // 后台缓存类字段的高频写入不触发 UI 广播（面板各自按定时器读取最新值）
+        return !SILENT_REMOTE_OPTIONS.containsAll(changed)
     }
 
     private fun writeLocked(s: StockliteState) {
@@ -263,9 +281,27 @@ class StockliteDataStore : Disposable {
         return JDOMUtil.write(root)
     }
 
-    /** 仅序列化本进程认识的字段：用于判断远端是否真的带来了已知字段的变化 */
-    private fun serializeKnown(s: StockliteState): String =
-        try { JDOMUtil.write(XmlSerializer.serialize(s)) } catch (_: Throwable) { "" }
+    private fun serializeRoot(s: StockliteState): Element? =
+        try { XmlSerializer.serialize(s) } catch (t: Throwable) { LOG.warn("序列化状态失败", t); null }
+
+    /** 比较前后两份已知字段文档，返回发生变化的 option 名集合 */
+    private fun changedOptionNames(before: Element, after: Element): Set<String> {
+        val beforeMap = HashMap<String, String>()
+        before.children.forEach { child ->
+            val el = child as? Element ?: return@forEach
+            el.getAttributeValue("name")?.let { beforeMap[it] = JDOMUtil.write(el) }
+        }
+        val changed = HashSet<String>()
+        val seen = HashSet<String>()
+        after.children.forEach { child ->
+            val el = child as? Element ?: return@forEach
+            val name = el.getAttributeValue("name") ?: return@forEach
+            seen.add(name)
+            if (beforeMap[name] != JDOMUtil.write(el)) changed.add(name)
+        }
+        beforeMap.keys.filterTo(changed) { it !in seen }
+        return changed
+    }
 
     /**
      * 把远端文档里本版本不认识的 option 原样并入待写入文档：
