@@ -248,6 +248,75 @@ object ChartDataService {
     }
 
     /**
+     * 指定交易日的 1 分钟走势，用于按成交价定位交易时间（首个价格触及时刻）。
+     * A 股（沪深北）走东财分钟 K（beg=end=当日，北京时间），加密货币走 Gate.io 1m；
+     * 其他市场暂无可靠的指定日期分时源，返回空。
+     */
+    fun getIntradayForDate(symbol: String, date: LocalDate): List<ChartPoint> {
+        val s = symbol.trim()
+        return when {
+            s.matches(Regex("""^(sh|sz|bj)\d{6}$""", RegexOption.IGNORE_CASE)) -> {
+                val secid = (if (s.startsWith("sh", ignoreCase = true)) "1." else "0.") + s.substring(2)
+                fetchEmMinuteKline(secid, date)
+            }
+            s.contains("_") -> fetchGateMinuteForDay(MarketDataService.normCryptoSymbol(s), date)
+            else -> emptyList()
+        }
+    }
+
+    private fun fetchEmMinuteKline(secid: String, date: LocalDate): List<ChartPoint> {
+        val ymd = date.format(DateTimeFormatter.BASIC_ISO_DATE)
+        val url = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=$secid" +
+            "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57" +
+            "&klt=1&fqt=1&beg=$ymd&end=$ymd&lmt=600"
+        val raw = emGet(url, "东财分钟K($secid)") ?: return emptyList()
+        val zone = ZoneId.of("Asia/Shanghai")
+        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+        return try {
+            val klines = JSONObject(raw).optJSONObject("data")?.optJSONArray("klines") ?: return emptyList()
+            val list = ArrayList<ChartPoint>(klines.length())
+            for (i in 0 until klines.length()) {
+                val f = klines.optString(i, "").split(',')
+                if (f.size < 6) continue
+                val close = f[2].toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+                val ts = runCatching {
+                    LocalDateTime.parse(f[0], fmt).atZone(zone).toInstant().epochSecond
+                }.getOrNull() ?: continue
+                list.add(ChartPoint(
+                    time   = ts,
+                    value  = close,
+                    open   = f[1].toDoubleOrNull() ?: Double.NaN,
+                    high   = f[3].toDoubleOrNull() ?: Double.NaN,
+                    low    = f[4].toDoubleOrNull() ?: Double.NaN,
+                    volume = f[5].toDoubleOrNull() ?: Double.NaN
+                ))
+            }
+            list.sortedBy { it.time }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Gate.io 1 分钟线：取上海时区某一天 [0点, 当日或当前时刻]，单次 1000 点，分两页覆盖全天 */
+    private fun fetchGateMinuteForDay(pair: String, date: LocalDate): List<ChartPoint> {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val startSec = date.atStartOfDay(zone).toEpochSecond()
+        val dayEnd = date.plusDays(1).atStartOfDay(zone).toEpochSecond() - 60
+        val endSec = minOf(dayEnd, System.currentTimeMillis() / 1000 / 60 * 60)
+        if (endSec <= startSec) return emptyList()
+        val page1 = fetchCryptoCandlesGate(pair, "1m", 1000,
+            fromSec = maxOf(startSec, endSec - 999 * 60), toSec = endSec)
+        if (page1.isEmpty()) return emptyList()
+        val merged = if (page1.first().time > startSec) {
+            val to2 = page1.first().time - 60
+            val page2 = fetchCryptoCandlesGate(pair, "1m", 1000,
+                fromSec = maxOf(startSec, to2 - 999 * 60), toSec = to2)
+            (page2 + page1).distinctBy { it.time }.sortedBy { it.time }
+        } else page1
+        return merged.filter { it.time in startSec..dayEnd }
+    }
+
+    /**
      * 历史 K 线（日/周/月，股票另支持 30/60/120 分钟与季/年），供图表面板切换周期使用。
      * @param symbol  A 股 "sh600519"，全球指数 "^GSPC"，期货 "nf_IF0"/"hf_NQ"，基金 "fund_161725"（暂不支持）
      * @param period  "daily" | "weekly" | "monthly" | "m30" | "m60" | "m120" | "quarterly" | "yearly"

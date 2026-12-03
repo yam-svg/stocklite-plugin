@@ -105,4 +105,36 @@ class TradeMarkerUtilTest {
         assertEquals(points[1].first, markers[1].time)
         assertEquals("SELL", markers[1].type)
     }
+
+    @Test
+    fun `first touch time returns first point within tolerance`() {
+        val dayPoints = listOf(
+            at(LocalTime.of(9, 31)) / 1000 to 10.50,
+            at(LocalTime.of(9, 35)) / 1000 to 10.00,
+            at(LocalTime.of(10, 0)) / 1000 to 10.00,
+        )
+        assertEquals(
+            dayPoints[1].first,
+            TradeMarkerUtil.firstTouchTime(dayPoints, 10.005)
+        )
+    }
+
+    @Test
+    fun `first touch time uses at least one cent tolerance`() {
+        // 0.1% 容差对小价格不足 1 分钱，需按 1 分钱兜底
+        val dayPoints = listOf(at(LocalTime.of(9, 31)) / 1000 to 3.00)
+        assertEquals(dayPoints[0].first, TradeMarkerUtil.firstTouchTime(dayPoints, 3.005))
+    }
+
+    @Test
+    fun `first touch time returns null when price never touched`() {
+        val dayPoints = listOf(at(LocalTime.of(9, 31)) / 1000 to 10.0)
+        assertEquals(null, TradeMarkerUtil.firstTouchTime(dayPoints, 12.0))
+    }
+
+    @Test
+    fun `first touch time returns null for invalid inputs`() {
+        assertEquals(null, TradeMarkerUtil.firstTouchTime(emptyList(), 10.0))
+        assertEquals(null, TradeMarkerUtil.firstTouchTime(points, 0.0))
+    }
 }

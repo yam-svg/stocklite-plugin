@@ -1,6 +1,8 @@
 package com.stocklite.plugin.ui.dialogs
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.ui.DialogWrapper
+import com.stocklite.plugin.service.ChartDataService
 import com.stocklite.plugin.state.StockData
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.state.TradeInput
@@ -13,9 +15,13 @@ import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
+import com.stocklite.plugin.util.TradeMarkerUtil
 import com.stocklite.plugin.util.TradeTimeUtil
 import java.awt.*
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import javax.swing.*
 
@@ -68,6 +74,12 @@ class AddTradeRecordDialog(
         // 初始化提示文字（对应默认选中的类型/币种）
         updateHint()
         typeCombo.addActionListener { updateHint() }
+        // 价格确认（失焦/回车）或日期变更后，自动按成交价匹配当日首个触及时刻填入时间
+        dateField.onDateChanged = { autoLocateTime() }
+        priceField.addFocusListener(object : FocusAdapter() {
+            override fun focusLost(e: FocusEvent) = autoLocateTime()
+        })
+        priceField.addActionListener { autoLocateTime() }
         init()
     }
 
@@ -166,6 +178,56 @@ class AddTradeRecordDialog(
             add(hintPanel, BorderLayout.SOUTH)
         }
         return panel
+    }
+
+    /** 输入价按当前选择的币种折算成本币价；失败返回 null，非静默时弹窗提示 */
+    private fun toNativePrice(inputPrice: Double, silent: Boolean = false): Double? {
+        fun fail(msg: String): Double? {
+            if (!silent) JOptionPane.showMessageDialog(contentPane, msg)
+            return null
+        }
+        val cur = inputCurrency
+        if (cur == nativeCurrency) return inputPrice
+        if (!StockliteState.getInstance().fxEnabled) return fail(L10n.validationFxDisabled())
+        val rate = TradeCurrencyUi.nativeRate(nativeCurrency)
+            ?: return fail(L10n.tradeFxMissing(L10n.currencyName(nativeCurrency)))
+        return CurrencyUtil.convertTradePrice(inputPrice, cur, nativeCurrency, rate)
+            ?: fail(L10n.tradeFxMissing(L10n.currencyName(nativeCurrency)))
+    }
+
+    private var lastLocateKey: Pair<Double, LocalDate>? = null
+    private var locateSeq = 0
+    private var autoTime: LocalTime? = null
+
+    /**
+     * 价格/日期确定后自动按成交价匹配当日首个触及时刻；
+     * 只填空白或上次自动填的时间，不覆盖用户手动选择的时间。
+     */
+    private fun autoLocateTime() {
+        val inputPrice = priceField.text.trim().toDoubleOrNull() ?: return
+        if (inputPrice <= 0) return
+        val date = dateField.date
+        val key = inputPrice to date
+        if (key == lastLocateKey && timeField.time != null) return
+        lastLocateKey = key
+        val nativePrice = toNativePrice(inputPrice, silent = true) ?: return
+        val seq = ++locateSeq
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val points = runCatching { ChartDataService.getIntradayForDate(stock.symbol, date) }
+                .getOrDefault(emptyList())
+            if (points.isEmpty()) return@executeOnPooledThread
+            val hit = TradeMarkerUtil.firstTouchTime(points.map { it.time to it.value }, nativePrice)
+                ?: return@executeOnPooledThread
+            val t = Instant.ofEpochSecond(hit).atZone(TradeTimeUtil.SHANGHAI).toLocalTime()
+            SwingUtilities.invokeLater {
+                if (seq != locateSeq || !isShowing) return@invokeLater
+                val cur = timeField.time
+                if (cur == null || cur == autoTime) {
+                    timeField.time = t
+                    autoTime = t
+                }
+            }
+        }
     }
 
     override fun doOKAction() {

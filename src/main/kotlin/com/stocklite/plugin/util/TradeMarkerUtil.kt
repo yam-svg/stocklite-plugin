@@ -99,4 +99,15 @@ object TradeMarkerUtil {
             .map { (k, v) -> Marker(k.first, k.second, v.sortedBy { it.tradeAt }) }
             .sortedWith(compareBy({ it.time }, { if (it.type == "BUY") 0 else 1 }))
     }
+
+    /**
+     * 按成交价反查首个触及时刻（秒级时间戳）：
+     * 取第一个与 [price] 相差不超过 max(1 分钱, 0.1%) 的分时点；
+     * 全天未触及返回 null（不做最近点回退，价格定位需要真实匹配）。
+     */
+    fun firstTouchTime(points: List<Pair<Long, Double>>, price: Double): Long? {
+        if (price <= 0 || points.isEmpty()) return null
+        val tol = maxOf(0.01, price * 0.001)
+        return points.firstOrNull { (_, p) -> p > 0 && abs(p - price) <= tol }?.first
+    }
 }
