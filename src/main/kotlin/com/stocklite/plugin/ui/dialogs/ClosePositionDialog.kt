@@ -13,6 +13,7 @@ import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
+import com.stocklite.plugin.util.TradeFeeCalc
 import com.stocklite.plugin.util.TradeTimeUtil
 import java.awt.*
 import java.time.LocalTime
@@ -153,12 +154,16 @@ class ClosePositionDialog(
             }
             CurrencyUtil.convertTradePrice(inputPrice, cur, nativeCurrency, rate) ?: inputPrice
         }
-        val pnl    = (nativePrice - stock.costPrice) * stock.quantity
-        val pnlPct = (nativePrice - stock.costPrice) / stock.costPrice * 100
+        // 卖出费用按当前费用方案预估，净盈亏 = 价差盈亏 − 卖出费用
+        val fee    = TradeFeeCalc.feeFor("SELL", nativePrice, stock.quantity, stock.symbol).total
+        val pnl    = (nativePrice - stock.costPrice) * stock.quantity - fee
+        val pnlPct = pnl / (stock.costPrice * stock.quantity) * 100
         val sign   = if (pnl >= 0) "+" else ""
         val color  = if (pnl >= 0) "#4caf50" else "#e05555"
+        val feeNote = if (fee > 0)
+            "<span style='color:#888aaa'>（已扣费用 ${Fmt.value(fee)}）</span>" else ""
         previewLbl.text = "<html><span style='color:#888aaa'>预计实现盈亏：</span>" +
-            "<b style='color:$color'>$sign${Fmt.value(pnl)}（$sign${"%.2f".format(pnlPct)}%）</b></html>"
+            "<b style='color:$color'>$sign${Fmt.value(pnl)}（$sign${"%.2f".format(pnlPct)}%）</b>$feeNote</html>"
     }
 
     override fun doOKAction() {

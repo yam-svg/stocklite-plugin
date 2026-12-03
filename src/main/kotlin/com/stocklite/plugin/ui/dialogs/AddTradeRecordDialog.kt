@@ -8,6 +8,7 @@ import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.state.TradeInput
 import com.stocklite.plugin.state.TradeRecordData
 import com.stocklite.plugin.ui.common.DatePickerField
+import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.TimePickerField
 import com.stocklite.plugin.ui.common.TradeCurrencyBinding
 import com.stocklite.plugin.ui.common.TradeCurrencyUi
@@ -15,6 +16,7 @@ import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
+import com.stocklite.plugin.util.TradeFeeCalc
 import com.stocklite.plugin.util.TradeMarkerUtil
 import com.stocklite.plugin.util.TradeTimeUtil
 import java.awt.*
@@ -74,6 +76,14 @@ class AddTradeRecordDialog(
         // 初始化提示文字（对应默认选中的类型/币种）
         updateHint()
         typeCombo.addActionListener { updateHint() }
+        // 价格/数量变化时实时刷新预计费用
+        val feeHintListener = object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent?) = updateHint()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent?) = updateHint()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent?) = updateHint()
+        }
+        priceField.document.addDocumentListener(feeHintListener)
+        qtyField.document.addDocumentListener(feeHintListener)
         // 价格确认（失焦/回车）或日期变更后，自动按成交价匹配当日首个触及时刻填入时间
         dateField.onDateChanged = { autoLocateTime() }
         priceField.addFocusListener(object : FocusAdapter() {
@@ -127,8 +137,31 @@ class AddTradeRecordDialog(
             else
                 "<div style='margin-top:6px;color:#c08a3e'>${L10n.tradeFxMissing(name)}</div>"
         }
+        val feeTip = feeEstimateHtml()
         val timeTip = "<div style='margin-top:6px;color:#6f86b3'>${L10n.tradeTimeTip}</div>"
-        hintLabel.text = "<html><div style='width:300px;color:#888aaa'>$base$fx$timeTip</div></html>"
+        hintLabel.text = "<html><div style='width:300px;color:#888aaa'>$base$fx$feeTip$timeTip</div></html>"
+    }
+
+    /** 当前输入下的预计交易费用（按设置中的市场方案，原币计）；不满足条件时为空 */
+    private fun feeEstimateHtml(): String {
+        val inputPrice = priceField.text.trim().toDoubleOrNull() ?: return ""
+        val qty = qtyField.text.trim().toDoubleOrNull() ?: return ""
+        if (inputPrice <= 0 || qty <= 0) return ""
+        val nativePrice = if (inputCurrency == nativeCurrency) inputPrice else {
+            val rate = TradeCurrencyUi.nativeRate(nativeCurrency) ?: return ""
+            CurrencyUtil.convertTradePrice(inputPrice, inputCurrency, nativeCurrency, rate) ?: return ""
+        }
+        val type = if (typeCombo.selectedIndex == 0) "BUY" else "SELL"
+        val fee = TradeFeeCalc.feeFor(type, nativePrice, qty, stock.symbol)
+        if (fee.total <= 0.0) return ""
+        val parts = buildList {
+            if (fee.commission > 0) add("${L10n.feeCommissionShort} ${Fmt.value(fee.commission)}")
+            if (fee.stampDuty > 0) add("${L10n.feeStampShort} ${Fmt.value(fee.stampDuty)}")
+            if (fee.transferFee > 0) add("${L10n.feeTransferShort} ${Fmt.value(fee.transferFee)}")
+            if (fee.regulatoryFee > 0) add("${L10n.feeRegulatoryShort} ${Fmt.value(fee.regulatoryFee)}")
+        }
+        return "<div style='margin-top:6px;color:#6f86b3'>" +
+            "${L10n.tradeFeeEstimate(Fmt.value(fee.total), parts.joinToString(" + "))}</div>"
     }
 
     override fun createCenterPanel(): JComponent {

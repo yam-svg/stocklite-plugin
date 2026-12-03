@@ -19,6 +19,7 @@ import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
+import com.stocklite.plugin.util.TradeFeeCalc
 import com.stocklite.plugin.util.TradeTimeUtil
 import java.awt.*
 import java.awt.event.MouseAdapter
@@ -46,23 +47,25 @@ class TradeHistoryDialog(
     private val COL_PRICE    = 2
     private val COL_CURRENCY = 3
     private val COL_QTY      = 4
-    private val COL_NOTE     = 5
+    private val COL_FEE      = 5
+    private val COL_NOTE     = 6
 
     private val tableModel = object : AbstractTableModel() {
         override fun getRowCount() = records.size
-        override fun getColumnCount() = 6
+        override fun getColumnCount() = 7
         override fun getColumnName(col: Int) = when (col) {
             COL_DATE     -> L10n.colTradeDate
             COL_TYPE     -> L10n.colTradeType
             COL_PRICE    -> L10n.colTradePrice
             COL_CURRENCY -> L10n.colCurrency
             COL_QTY      -> L10n.colTradeQty
+            COL_FEE      -> L10n.colTradeFee
             COL_NOTE     -> L10n.colTradeNote
             else -> ""
         }
         override fun isCellEditable(r: Int, c: Int) = false
         override fun getColumnClass(col: Int): Class<*> = when (col) {
-            COL_PRICE, COL_QTY -> Double::class.javaObjectType
+            COL_PRICE, COL_QTY, COL_FEE -> Double::class.javaObjectType
             else -> String::class.java
         }
         override fun getValueAt(row: Int, col: Int): Any {
@@ -82,11 +85,16 @@ class TradeHistoryDialog(
                     CurrencyUtil.symbolOf(code).ifBlank { code }
                 }
                 COL_QTY   -> r.quantity
+                COL_FEE   -> feeOf(r)
                 COL_NOTE  -> r.note
                 else -> ""
             }
         }
     }
+
+    /** 按当前费用方案实时计算的单笔费用（原币） */
+    private fun feeOf(r: TradeRecordData): Double =
+        TradeFeeCalc.feeFor(r.tradeType, r.price, r.quantity, r.symbol.ifBlank { stock.symbol }).total
 
     private val table       = JBTable(tableModel)
     private val addBtn      = JButton(L10n.btnAddTrade2)
@@ -149,7 +157,9 @@ class TradeHistoryDialog(
     private fun buildSummary(): String {
         val buyQty  = records.filter { it.tradeType == "BUY"  }.sumOf { it.quantity }
         val sellQty = records.filter { it.tradeType == "SELL" }.sumOf { it.quantity }
-        val base = "${L10n.tradeTypeBuy} ${Fmt.qty(buyQty)} 股 / ${L10n.tradeTypeSell} ${Fmt.qty(sellQty)} 股 / 共 ${records.size} 条记录"
+        val feeSum  = records.sumOf { feeOf(it) }
+        val feeNote = if (feeSum > 0) " ｜ ${L10n.tradeFeeSum(Fmt.value(feeSum))}" else ""
+        val base = "${L10n.tradeTypeBuy} ${Fmt.qty(buyQty)} 股 / ${L10n.tradeTypeSell} ${Fmt.qty(sellQty)} 股 / 共 ${records.size} 条记录$feeNote"
         // 旧数据检测：成本价与现价比值接近汇率量级时，提示可能曾按人民币录入
         if (CurrencyUtil.looksLikeCnyEnteredCost(nativeCurrency, stock.costPrice, currentPrice)) {
             val times = String.format(java.util.Locale.ROOT, "%.1f", stock.costPrice / currentPrice)
@@ -170,11 +180,12 @@ class TradeHistoryDialog(
         table.columnModel.getColumn(COL_PRICE).preferredWidth    = 88
         table.columnModel.getColumn(COL_CURRENCY).preferredWidth = 56
         table.columnModel.getColumn(COL_QTY).preferredWidth      = 80
-        table.columnModel.getColumn(COL_NOTE).preferredWidth     = 150
+        table.columnModel.getColumn(COL_FEE).preferredWidth      = 64
+        table.columnModel.getColumn(COL_NOTE).preferredWidth     = 130
 
         // 居中
         val center = DefaultTableCellRenderer().also { it.horizontalAlignment = SwingConstants.CENTER }
-        for (i in 0..5) table.columnModel.getColumn(i).cellRenderer = center
+        for (i in 0..6) table.columnModel.getColumn(i).cellRenderer = center
 
         // 价格列：人民币录入的记录悬浮显示折算后的原币价
         table.toolTipText = ""
@@ -197,6 +208,33 @@ class TradeHistoryDialog(
                             entered, TradeCurrencyUi.rateText(rec.fxRate), native
                         )
                     }
+                }
+                return comp
+            }
+        }
+
+        // 费用列：无费用显示 "--"，悬浮显示按费用项拆分明细
+        table.viewColumn(COL_FEE)?.cellRenderer = object : DefaultTableCellRenderer() {
+            init { horizontalAlignment = SwingConstants.CENTER }
+            override fun getTableCellRendererComponent(
+                t: JTable?, v: Any?, sel: Boolean, foc: Boolean, row: Int, col: Int
+            ): Component {
+                val comp = super.getTableCellRendererComponent(t, v, sel, foc, row, col) as JLabel
+                val fee = (v as? Double) ?: 0.0
+                comp.text = if (fee > 0) Fmt.value(fee) else "--"
+                comp.toolTipText = null
+                val modelRow = try { t?.convertRowIndexToModel(row) ?: -1 } catch (_: Exception) { -1 }
+                if (fee > 0 && modelRow in records.indices) {
+                    val r = records[modelRow]
+                    val b = TradeFeeCalc.feeFor(r.tradeType, r.price, r.quantity,
+                        r.symbol.ifBlank { stock.symbol })
+                    comp.toolTipText = listOf(
+                        L10n.feeCommissionShort to b.commission,
+                        L10n.feeStampShort to b.stampDuty,
+                        L10n.feeTransferShort to b.transferFee,
+                        L10n.feeRegulatoryShort to b.regulatoryFee
+                    ).filter { it.second > 0 }
+                        .joinToString("  ") { "${it.first} ${Fmt.value(it.second)}" }
                 }
                 return comp
             }
