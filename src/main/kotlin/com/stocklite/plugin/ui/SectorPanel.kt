@@ -678,7 +678,7 @@ class SectorPanel : JPanel(BorderLayout()),
     }
 
     private fun memberUrl(symbol: String): String = if (symbol.startsWith("bj"))
-        "https://quote.eastmoney.com/bj/$symbol.html"
+        "https://quote.eastmoney.com/bj/${symbol.removePrefix("bj")}.html"
     else
         "https://quote.eastmoney.com/${symbol.uppercase()}.html"
 

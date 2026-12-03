@@ -613,7 +613,7 @@ class ShortTermPanel : JPanel(BorderLayout()),
     }
 
     private fun stockUrl(symbol: String): String = when {
-        symbol.startsWith("bj") -> "https://quote.eastmoney.com/bj/$symbol.html"
+        symbol.startsWith("bj") -> "https://quote.eastmoney.com/bj/${symbol.removePrefix("bj")}.html"
         else -> "https://quote.eastmoney.com/${symbol.uppercase()}.html"
     }
 
