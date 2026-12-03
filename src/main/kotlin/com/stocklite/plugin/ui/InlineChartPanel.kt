@@ -1036,6 +1036,10 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
             "series.createPriceLine({price:0,color:'#666688',lineWidth:1,lineStyle:LightweightCharts.LineStyle.Solid});"
         else ""
         val timeVisible = if (isIntraday || isFiveDay || isMinute) "true" else "false"
+        // 日内/五日：库默认柱间距下限 0.5px，24h 的 1441 个分钟点需 ≥720px 才能画满，
+        // 窄面板下 fitContent 会被夹住只剩尾部一段；固定左右边缘后下限放宽为“宽度/点数”，
+        // 一次视野即可展示全部数据（滚轮缩放/拖动仍可用）
+        val fitAllEdges = isIntraday || isFiveDay
 
         // ── 买卖点标记（B/S）：字母标签 + 竖直短线指向 K 线（同主流软件），+ 悬浮明细 ──
         val BUY_COL  = "#ff5b5b"   // 买入：红色标签，置于柱下方
@@ -1249,7 +1253,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     layout:{background:{color:'#1e1e2e'},textColor:'#cdd6f4'},
     grid:{vertLines:{color:'#252538'},horzLines:{color:'#252538'}},
     crosshair:{mode:LightweightCharts.CrosshairMode.Normal},
-    timeScale:{timeVisible:$timeVisible,secondsVisible:false,borderColor:'#3a3a5a',
+    timeScale:{timeVisible:$timeVisible,secondsVisible:false,borderColor:'#3a3a5a'${if (fitAllEdges) ",fixLeftEdge:true,fixRightEdge:true" else ""},
       tickMarkFormatter:function(t,type){
         if(COMPRESS) return sessionLabel(t);
         var TM=LightweightCharts.TickMarkType;
@@ -1447,7 +1451,12 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     }
   }
 
-  // 初始视野：日/周/月K 默认显示最近 N 根，日内/五日/年K 自适应全量
+  // 初始视野：日/周/月K 默认显示最近 N 根，日内/五日/年K 自适应全量。
+  // 用户手动缩放/平移后不再自动复位；双击恢复初始视野并重新启用自动适配。
+  var userTouched=false;
+  ['wheel','mousedown','touchstart'].forEach(function(ev){
+    el.addEventListener(ev,function(){userTouched=true;},{passive:true});
+  });
   function resetView(){
     var INIT_BARS=$initBars;
     if(INIT_BARS>0&&raw.length>INIT_BARS){
@@ -1455,13 +1464,14 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         from:raw[raw.length-INIT_BARS].time,
         to:raw[raw.length-1].time
       });
-    } else {
+    } else if(el.clientWidth>0){
+      // 布局过渡期宽度可能为 0：跳过，等 ResizeObserver 拿到真实宽度后补做
       chart.timeScale().fitContent();
     }
   }
   resetView();
   // 双击图表复原：缩放/平移后回到初始视野，自适应当前窗口宽度
-  el.addEventListener('dblclick',resetView);
+  el.addEventListener('dblclick',function(){userTouched=false;resetView();});
 
   chart.timeScale().subscribeVisibleLogicalRangeChange(updateDayDecor);
   updateDayDecor();
@@ -1626,6 +1636,8 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
 
   new ResizeObserver(function(){
     chart.applyOptions({width:el.clientWidth,height:el.clientHeight});
+    // 未手动缩放/平移时保持全量视野：补正加载期宽度未定，面板拉宽/收窄后也不必拖动
+    if(!userTouched) resetView();
     updateHiLo();
     updateTradeMarkers();
     updateDayDecor();
