@@ -392,8 +392,8 @@ object L10n {
     // 盈亏日历
     val tabPnlCalendar   get() = s("盈亏日历", "P&L Calendar")
     val calendarToday    get() = s("今天", "Today")
-    val calendarMonthPnl get() = s("当月盈亏", "Month P&L")
-    val calendarDayPnl   get() = s("当日盈亏", "Day P&L")
+    val calendarMonthPnl get() = s("当月盈亏(CNY)", "Month P&L (CNY)")
+    val calendarDayPnl   get() = s("当日盈亏(CNY)", "Day P&L (CNY)")
     val calendarWinDays  get() = s("盈利", "Win")
     val calendarLoseDays get() = s("亏损", "Loss")
     val calendarWeekdays get() = s("一,二,三,四,五,六,日", "Mon,Tue,Wed,Thu,Fri,Sat,Sun")
@@ -480,6 +480,7 @@ object L10n {
     val fxSourceCache         get() = s("缓存",        "cached")
     val fxSourceHkd           get() = s("港元即期",    "HKD spot")
     val fxConvertedNote       get() = s("（按当前汇率折算）", "(converted at current FX rate)")
+    val fxNotConvertedNote    get() = s("（汇率折算已关闭，按 1:1 相加）", "(FX conversion off; summed 1:1)")
     val settingsFeatures    get() = s("功能开关",         "Features")
     val settingsGroupPanels get() = s("行情面板",         "Market Panels")
     val settingsGroupAlerts get() = s("提醒通知",         "Alerts & Notifications")

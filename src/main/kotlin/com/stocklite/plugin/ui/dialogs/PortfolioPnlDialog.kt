@@ -68,8 +68,13 @@ class PortfolioPnlDialog : DialogWrapper(true) {
 
         ApplicationManager.getApplication().executeOnPooledThread {
             data class StockRows(val name: String, val rows: List<PnlChartService.DayRow>)
-            // 多币种持仓按当前汇率整体折算（一期口径），标题注明；二期再引入交易日历史汇率
+            // 多币种持仓按当前汇率整体折算（一期口径），标题与日历注明；二期再引入交易日历史汇率
             val hasNonCny = tracked.any { CurrencyUtil.isNonCny(PortfolioCalc.currencyOf(it.symbol)) }
+            val fxNote = when {
+                !hasNonCny -> null
+                !state.fxEnabled -> L10n.fxNotConvertedNote
+                else -> L10n.fxConvertedNote
+            }
             val perStock = tracked.mapNotNull { stock ->
                 val records = state.getTradeRecordsForStock(stock.id)
                 val kline = ChartDataService.getHistoryKLine(stock.symbol, "daily", 9999)
@@ -113,9 +118,9 @@ class PortfolioPnlDialog : DialogWrapper(true) {
                     statusLbl.text = L10n.chartNoData
                     return@invokeLater
                 }
-                val title = if (hasNonCny) "${L10n.dlgPortfolioPnl} ${L10n.fxConvertedNote}" else L10n.dlgPortfolioPnl
+                val title = if (fxNote != null) "${L10n.dlgPortfolioPnl} $fxNote" else L10n.dlgPortfolioPnl
                 chartPanel.showPnlChart(title, points, totalPnl)
-                calendarPanel.setData(dailyPnl, detailMap)
+                calendarPanel.setData(dailyPnl, detailMap, fxNote)
             }
         }
     }

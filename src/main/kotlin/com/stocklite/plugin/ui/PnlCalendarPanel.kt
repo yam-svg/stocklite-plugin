@@ -35,6 +35,8 @@ class PnlCalendarPanel : JPanel(BorderLayout()) {
     private var detailsByDate: Map<LocalDate, List<DayStockRow>> = emptyMap()
     private var selectedDate: LocalDate? = null
     private var month: YearMonth = YearMonth.now(shZone)
+    /** 多币种折算口径说明，null 表示全部人民币持仓 */
+    private var fxNote: String? = null
 
     private val monthLbl   = JLabel("", SwingConstants.CENTER)
     private val prevBtn    = flatBtn("◀")
@@ -137,9 +139,14 @@ class PnlCalendarPanel : JPanel(BorderLayout()) {
         render()
     }
 
-    fun setData(map: Map<LocalDate, Double>, details: Map<LocalDate, List<DayStockRow>> = emptyMap()) {
+    fun setData(
+        map: Map<LocalDate, Double>,
+        details: Map<LocalDate, List<DayStockRow>> = emptyMap(),
+        fxNote: String? = null
+    ) {
         daily = map
         detailsByDate = details
+        this.fxNote = fxNote
         // 明细区高度按数据量一次定死（最多 140px），点击切换日期不再改变整体尺寸
         val maxRows = details.values.maxOfOrNull { it.size } ?: 0
         detailScroll.preferredSize = Dimension(0,
@@ -244,8 +251,11 @@ class PnlCalendarPanel : JPanel(BorderLayout()) {
             else -> QuoteRenderer.FLAT
         })
         summaryLbl.foreground = QuoteRenderer.FLAT
+        val noteHtml = fxNote?.let {
+            "&nbsp;<font color='${hexOf(resolve(QuoteRenderer.FLAT))}'>$it</font>"
+        } ?: ""
         summaryLbl.text = "<html>${L10n.calendarMonthPnl} <b style='color:$sumHex'>${Fmt.sign(monthSum)}${compact(monthSum)}</b>" +
-            "&nbsp;&nbsp;${L10n.calendarWinDays} $winDays&nbsp;&nbsp;${L10n.calendarLoseDays} $loseDays</html>"
+            "&nbsp;&nbsp;${L10n.calendarWinDays} $winDays&nbsp;&nbsp;${L10n.calendarLoseDays} $loseDays$noteHtml</html>"
 
         prevBtn.isEnabled  = month > minMonth
         nextBtn.isEnabled  = month < YearMonth.now(shZone)
