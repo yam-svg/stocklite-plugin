@@ -107,7 +107,7 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
             }
 
         // ── 持仓明细表 ──
-        val cols = arrayOf("名称", "代码", "币种", "现价", "涨跌幅", "持仓盈亏", "收益率", "今日盈亏").map { StealthName.uiText(it) }.toTypedArray()
+        val cols = arrayOf("名称", "代码", "币种", "现价", "成本价", "数量", "涨跌幅", "持仓盈亏", "收益率", "今日盈亏").map { StealthName.uiText(it) }.toTypedArray()
         val model = object : AbstractTableModel() {
             override fun getRowCount()    = h.size
             override fun getColumnCount() = cols.size
@@ -116,9 +116,10 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
             override fun getValueAt(row: Int, col: Int): Any = h[row].let { r ->
                 when (col) {
                     0 -> StealthName.display(r.name); 1 -> r.symbol; 2 -> r.currency
-                    3 -> r.price; 4 -> r.changePct; 5 -> r.pnl
-                    6 -> if (r.cost > 0 && r.qty > 0) r.pnl / (r.cost * r.qty) * 100.0 else 0.0
-                    7 -> r.todayPnl
+                    3 -> r.price; 4 -> r.cost; 5 -> r.qty; 6 -> r.changePct
+                    7 -> r.pnl
+                    8 -> if (r.cost > 0 && r.qty > 0) r.pnl / (r.cost * r.qty) * 100.0 else 0.0
+                    9 -> r.todayPnl
                     else -> ""
                 }
             }
@@ -131,15 +132,17 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
                 val lbl = super.getTableCellRendererComponent(t, value, sel, focus, row, col) as JLabel
                 val v   = value as? Double ?: 0.0
                 lbl.horizontalAlignment = SwingConstants.CENTER
-                if (!sel) lbl.foreground = when {
+                // 成本价、数量不参与涨跌着色
+                if (!sel && col != 4 && col != 5) lbl.foreground = when {
                     v > 0 -> QuoteRenderer.positiveColor(scheme) ?: t.foreground
                     v < 0 -> QuoteRenderer.negativeColor(scheme) ?: t.foreground
                     else  -> QuoteRenderer.FLAT
                 }
                 lbl.text = when (col) {
-                    3 -> Fmt.price(v)
-                    4, 6 -> Fmt.pct(v)
-                    5, 7 -> if (v == 0.0) "--" else "${Fmt.sign(v)}${Fmt.value(v)}"
+                    3, 4 -> Fmt.price(v)
+                    5 -> Fmt.qty(v)
+                    6, 8 -> Fmt.pct(v)
+                    7, 9 -> if (v == 0.0) "--" else "${Fmt.sign(v)}${Fmt.value(v)}"
                     else -> Fmt.value(v)
                 }
                 return lbl
@@ -156,11 +159,11 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
         table.columnModel.getColumn(0).preferredWidth = 100
         table.columnModel.getColumn(1).preferredWidth = 80
         table.columnModel.getColumn(2).preferredWidth = 56
-        for (i in 3..7) table.columnModel.getColumn(i).preferredWidth = 80
+        for (i in 3..9) table.columnModel.getColumn(i).preferredWidth = 80
 
         val tableHeight = minOf(h.size * 24 + table.tableHeader.preferredSize.height + 4, 280)
         val scroll = JBScrollPane(table)
-        scroll.preferredSize = Dimension(650, tableHeight)
+        scroll.preferredSize = Dimension(820, tableHeight)
 
         val panel = JPanel(BorderLayout())
         panel.add(summaryPanel, BorderLayout.NORTH)
