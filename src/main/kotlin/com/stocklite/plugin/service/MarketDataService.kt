@@ -422,7 +422,7 @@ object MarketDataService {
         if (prevClose <= 0) return null
         val ratio = when {
             symbol.startsWith("bj") -> 0.30
-            symbol.startsWith("sz30") || symbol.startsWith("sh688") -> 0.20
+            symbol.startsWith("sz30") || symbol.startsWith("sh688") || symbol.startsWith("sh689") -> 0.20
             else -> 0.10
         }
         fun round2(v: Double) = Math.floor(v * 100 + 0.5) / 100

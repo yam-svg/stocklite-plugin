@@ -216,7 +216,7 @@ object ShortTermService {
                 firstSeal    = z?.firstSeal,
                 openTimes    = z?.openTimes ?: 0,
                 industry     = z?.industry?.takeIf { it.isNotBlank() } ?: m.industry,
-                upSpacePct   = upSpace(price, prev, m.symbol, m.name),
+                upSpacePct   = upSpace(price, prev, m.symbol),
                 hotRank      = m.hotRank,
                 tags         = m.tags
             )
@@ -681,15 +681,14 @@ object ShortTermService {
         if (gain != null && indexGain != null) gain - indexGain else null
 
     /**
-     * 距涨停空间：涨停价/现价-1。按板块区分幅度（北交所30%、双创20%、ST主板5%、其余10%），
-     * 已封板返回 0。
+     * 距涨停空间：涨停价/现价-1。按板块区分幅度（北交所30%、双创20%、主板10%），
+     * 已封板返回 0。ST 股与所属板块一致（2026-07-06 起主板 ST 不再单独 5%）。
      */
-    private fun upSpace(price: Double?, prev: Double?, symbol: String, name: String): Double? {
+    private fun upSpace(price: Double?, prev: Double?, symbol: String): Double? {
         if (price == null || prev == null) return null
         val lp = when {
             symbol.startsWith("bj") -> 30.0
             symbol.startsWith("sh688") || symbol.startsWith("sh689") || symbol.startsWith("sz30") -> 20.0
-            name.contains("ST") -> 5.0
             else -> 10.0
         }
         val limit = Math.round(prev * (1 + lp / 100) * 100) / 100.0

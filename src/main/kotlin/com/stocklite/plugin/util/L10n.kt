@@ -119,8 +119,8 @@ object L10n {
     val shortTermTipLianban get() = s(
         "连续涨停天数，仅当日涨停股有值", "Consecutive limit-up days; only for stocks limit-up today")
     val shortTermTipUpSpace get() = s(
-        "现价距涨停价的距离：主板10%、双创20%、北交所30%、ST5%，已封板为 0",
-        "Distance from current price to limit-up: 10% main board, 20% ChiNext/STAR, 30% BSE, 5% ST; 0 if sealed")
+        "现价距涨停价的距离：沪深主板10%、创业板/科创板20%、北交所30%（ST 股与所属板块一致），已封板为 0",
+        "Distance from current price to limit-up: 10% main board, 20% ChiNext/STAR, 30% BSE (ST stocks follow their board); 0 if sealed")
     val shortTermTipIndustry get() = s(
         "所属行业（优先取涨停池行业）", "Industry (limit-up pool industry preferred)")
     val colName        get() = s("名称",   "Name")
