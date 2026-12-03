@@ -52,6 +52,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     // ── 列宽记忆 ──
     var columnWidths: MutableList<ColumnWidthEntry> = ArrayList()
 
+    // ── 列顺序记忆（股票表视图顺序，存列 key；空 = 默认顺序）──
+    var stockColumnOrder: MutableList<String> = ArrayList()
+
     // ── 涨跌幅颜色方案（RED_UP / RED_DOWN / BLACK_UP / NONE / CUSTOM）──
     var colorScheme: String = "RED_UP"
 
@@ -245,6 +248,12 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         else columnWidths.add(ColumnWidthEntry().also { it.key = key; it.width = width })
         pendingColumnWidths[key] = width
         StockliteDataStore.getInstance().markDirty()
+    }
+
+    /** 用户拖动列头后保存视图列序；走事务合并其他窗口的最新内容，避免被并发写入覆盖。 */
+    fun saveStockColumnOrder(keys: List<String>) {
+        if (stockColumnOrder == keys) return
+        mutation { stockColumnOrder = keys.toMutableList() }
     }
 
     /**

@@ -218,6 +218,10 @@ class StockPanel : JPanel(BorderLayout()),
     )
 
     private var visibleCols: List<ColDef> = emptyList()
+    /** 重建列结构时会程序化 moveColumn：此标志避免把回放过程记成用户拖动 */
+    private var restoringColumnOrder = false
+    /** fireTableStructureChanged 复用同一列模型，监听器只装一次，避免每次重建累积 */
+    private var columnModelListenerInstalled = false
     private val state get() = StockliteState.getInstance()
     private var currentGroupId = SystemGroups.ALL_STOCK_ID
     private var rows: List<Pair<StockData, StockQuote?>> = emptyList()
@@ -428,6 +432,7 @@ class StockPanel : JPanel(BorderLayout()),
         }
         applyRenderers()
         restoreColumnWidths()
+        applySavedColumnOrder()
         installColumnWidthListener()
         // fireTableStructureChanged 会重置全部自定义行高：恢复展开行高度并重新锚定面板
         adjustRowHeights()
@@ -459,6 +464,8 @@ class StockPanel : JPanel(BorderLayout()),
     }
 
     private fun installColumnWidthListener() {
+        if (columnModelListenerInstalled) return
+        columnModelListenerInstalled = true
         table.columnModel.addColumnModelListener(object : TableColumnModelListener {
             override fun columnMarginChanged(e: javax.swing.event.ChangeEvent) {
                 visibleCols.forEachIndexed { i, col ->
@@ -468,9 +475,36 @@ class StockPanel : JPanel(BorderLayout()),
             }
             override fun columnAdded(e: TableColumnModelEvent) {}
             override fun columnRemoved(e: TableColumnModelEvent) {}
-            override fun columnMoved(e: TableColumnModelEvent) {}
+            override fun columnMoved(e: TableColumnModelEvent) {
+                if (restoringColumnOrder) return
+                state.saveStockColumnOrder(currentViewColumnKeys())
+            }
             override fun columnSelectionChanged(e: javax.swing.event.ListSelectionEvent) {}
         })
+    }
+
+    private fun currentViewColumnKeys(): List<String> =
+        (0 until table.columnCount).mapNotNull { viewIdx ->
+            visibleCols.getOrNull(table.convertColumnIndexToModel(viewIdx))?.key
+        }
+
+    /** 结构重建后按保存的视图顺序重排列；新出现的列追加到末尾 */
+    private fun applySavedColumnOrder() {
+        val visibleKeys = visibleCols.map { it.key }
+        val saved = state.stockColumnOrder.filter { it in visibleKeys }
+        if (saved.isEmpty()) return
+        val desired = saved + visibleKeys.filter { it !in saved }
+        restoringColumnOrder = true
+        try {
+            desired.forEachIndexed { target, key ->
+                val modelIndex = visibleCols.indexOfFirst { it.key == key }
+                if (modelIndex < 0) return@forEachIndexed
+                val from = table.convertColumnIndexToView(modelIndex)
+                if (from >= 0 && from != target && target < table.columnCount) table.moveColumn(from, target)
+            }
+        } finally {
+            restoringColumnOrder = false
+        }
     }
 
     private fun setupTable() {
