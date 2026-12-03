@@ -14,6 +14,9 @@ import com.stocklite.plugin.state.StockSearchResult
 import com.stocklite.plugin.ui.InlineChartPanel
 import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.common.TradeCurrencyBinding
+import com.stocklite.plugin.ui.common.TradeCurrencyUi
+import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
 import java.awt.*
@@ -49,6 +52,14 @@ class AddStockDialog(
     private val aliasField   = JTextField("", 12)
     private val costField    = JTextField("0.00", 12)
     private val qtyField     = JTextField("0", 12)
+    // 建仓成本币种（原币 / 人民币）；A 股无需选择，选中股票后按市场重建选项
+    private val currencyCombo   = JComboBox(TradeCurrencyUi.optionsFor(CurrencyUtil.CNY))
+    private val currencyBinding = TradeCurrencyBinding(currencyCombo, costField, CurrencyUtil.CNY)
+    private val currencyRow     = JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
+        add(JLabel(L10n.dlgCostCurrencyLbl))
+        add(currencyCombo)
+        isVisible = false
+    }
     private val groupChecks  = linkedMapOf<String, JCheckBox>()
     private val groupListPanel = JPanel(GridLayout(0, 2, 8, 2)).apply {
         border = BorderFactory.createEmptyBorder(2, 2, 2, 2)
@@ -118,6 +129,21 @@ class AddStockDialog(
                     isOKActionEnabled = !dup
                     existsHint.isVisible = dup
                     if (dup) existsHint.text = L10n.dlgStockAlreadyAdded
+                    // 股票切换后按市场重建币种选项；A 股（人民币）隐藏币种选择
+                    val prevCur = currencyBinding.current
+                    val native = PortfolioCalc.currencyOf(r.symbol)
+                    currencyBinding.resetFor(native)
+                    // 已填成本若为人民币金额，随币种复位折算回新市场原币，避免静默改变含义
+                    val cost = costField.text.toDoubleOrNull()
+                    if (cost != null && cost > 0 && prevCur != native &&
+                        (prevCur == CurrencyUtil.CNY || native == CurrencyUtil.CNY)
+                    ) {
+                        val conv = CurrencyUtil.convertTradePrice(
+                            cost, prevCur, native, TradeCurrencyUi.nativeRate(native)
+                        )
+                        costField.text = TradeCurrencyUi.plainPrice(conv ?: cost)
+                    }
+                    currencyRow.isVisible = TradeCurrencyUi.isSelectable(native)
                     searchPanel.revalidate(); searchPanel.repaint()
                     fetchQuoteAndChart(r.symbol)
                 }
@@ -226,6 +252,11 @@ class AddStockDialog(
         comp(qtyComp, 3, row, weight = 1.0)
         row++
 
+        if (!isEditMode) {
+            comp(currencyRow, 0, row, span = 4, weight = 1.0)
+            row++
+        }
+
         label(L10n.dlgGroupMultiLbl, 0, row, GridBagConstraints.NORTHWEST)
         comp(groupScroll, 1, row, span = 3, weight = 1.0)
 
@@ -312,9 +343,9 @@ class AddStockDialog(
                 if (seq != loadSeq) return@invokeLater
                 if (q != null) {
                     quoteCard.showQuote(q)
-                    // 当 costField 仍为默认值 0.00 时，自动预填当前价，方便用户
+                    // 当 costField 仍为默认值 0.00 时，自动预填当前价（按当前所选币种）
                     if (!isEditMode && (costField.text.toDoubleOrNull() ?: 0.0) == 0.0) {
-                        costField.text = Fmt.price(q.price)
+                        costField.text = prefillCostText(q.price, symbol)
                     }
                     // 重新触发图表以带入 prevClose（基线涨跌幅计算需要）
                     chartPanel.showChart(
@@ -333,6 +364,16 @@ class AddStockDialog(
     }
 
     // ── 以下原有逻辑保持不变 ─────────────────────────────────────────────
+
+    /** 现价预填：按当前所选币种换算后展示 */
+    private fun prefillCostText(nativePrice: Double, symbol: String): String {
+        val native = PortfolioCalc.currencyOf(symbol)
+        val cur = currencyBinding.current
+        if (cur == native) return TradeCurrencyUi.plainPrice(nativePrice)
+        val rate = TradeCurrencyUi.nativeRate(native)
+        val conv = CurrencyUtil.convertTradePrice(nativePrice, native, cur, rate)
+        return TradeCurrencyUi.plainPrice(conv ?: nativePrice)
+    }
 
     private fun doSearch() {
         val kw = searchField.text.trim().ifEmpty { return }
@@ -408,8 +449,22 @@ class AddStockDialog(
             val s = existingStock!!
             onSave(symbol, name, gids, s.costPrice, s.quantity)
         } else {
-            val cost = costField.text.toDoubleOrNull() ?: 0.0
+            var cost = costField.text.toDoubleOrNull() ?: 0.0
             val qty  = qtyField.text.toDoubleOrNull()  ?: 0.0
+            // 建仓成本入库前换算为市场原币；人民币录入依赖汇率配置
+            val native = PortfolioCalc.currencyOf(symbol)
+            if (cost > 0 && currencyBinding.current != native) {
+                if (!StockliteState.getInstance().fxEnabled) {
+                    JOptionPane.showMessageDialog(contentPane, L10n.validationFxDisabled()); return
+                }
+                val rate = TradeCurrencyUi.nativeRate(native)
+                if (rate == null) {
+                    JOptionPane.showMessageDialog(
+                        contentPane, L10n.tradeFxMissing(L10n.currencyName(native))
+                    ); return
+                }
+                cost = CurrencyUtil.convertTradePrice(cost, currencyBinding.current, native, rate) ?: cost
+            }
             onSave(symbol, name, gids, cost, qty)
         }
         super.doOKAction()

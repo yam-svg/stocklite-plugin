@@ -587,6 +587,10 @@ object L10n {
     val btnAddTrade       get() = s("添加交易记录",        "Add Trade")
     val btnTradeHistory   get() = s("交易记录",           "Trade History")
     val dlgAddTradeTitle  get() = s("添加交易记录",        "Add Trade Record")
+    val dlgEditTradeTitle get() = s("编辑交易记录",        "Edit Trade Record")
+    val dlgTradeCurrencyLbl get() = s("成交币种:",         "Currency:")
+    val dlgCostCurrencyLbl  get() = s("成本币种:",         "Cost Currency:")
+    val dlgTradeConfirmTitle get() = s("确认保存",         "Confirm Save")
     val dlgTradeHistory   get() = s("交易记录",           "Trade History")
     val tradeTypeBuy      get() = s("买入",              "Buy")
     val tradeTypeSell     get() = s("卖出",              "Sell")
@@ -604,6 +608,44 @@ object L10n {
     fun validationTradePricePositive()  = s("成交价格必须大于 0", "Trade price must be > 0")
     fun validationTradeQtyPositive()    = s("成交数量必须大于 0", "Trade quantity must be > 0")
     fun validationTradeDateInvalid()    = s("日期格式不正确（yyyy-MM-dd）", "Invalid date format (yyyy-MM-dd)")
+    fun validationFxDisabled() = s(
+        "汇率折算已关闭，暂不能按人民币录入；请先在设置中开启汇率折算。",
+        "FX conversion is disabled; enable it in Settings before entering CNY amounts."
+    )
+    fun currencyName(code: String): String = when (code.uppercase()) {
+        "CNY" -> s("人民币", "Chinese Yuan")
+        "HKD" -> s("港元", "Hong Kong Dollar")
+        "USD" -> s("美元", "US Dollar")
+        else  -> code
+    }
+    fun tradeFxConvertInfo(nativeName: String, rate: String) = s(
+        "人民币将按当前汇率 1 ${nativeName} = $rate CNY 折算入库；成本与盈亏始终按${nativeName}计算。",
+        "CNY entries convert at 1 $nativeName = $rate CNY; cost and P&L stay in native currency."
+    )
+    fun tradeFxMissing(nativeName: String) = s(
+        "无法获取${nativeName}兑人民币汇率，暂不能按人民币录入；请检查设置 → 汇率折算。",
+        "FX rate for $nativeName is unavailable, so CNY entry is not possible. Check Settings → FX."
+    )
+    fun tradePriceConfirmFx(converted: String, market: String, ratio: Double) = s(
+        "录入价折合约 $converted，为现价 $market 的 ${formatRatio(ratio)} 倍，接近币种汇率量级。\n" +
+        "请确认成交币种与成交价格是否匹配，仍要保存吗？",
+        "Entered price converts to about $converted, ${formatRatio(ratio)}× the current price $market — close to an FX-rate magnitude.\n" +
+        "Please check the currency and price. Save anyway?"
+    )
+    fun tradePriceConfirmExtreme(converted: String, market: String) = s(
+        "录入价折合约 $converted，与现价 $market 差异过大。\n请确认价格是否填写正确，仍要保存吗？",
+        "Entered price converts to about $converted, far from the current price $market.\nPlease check the price. Save anyway?"
+    )
+    fun tradeConvertedTip(entered: String, rate: String, native: String) = s(
+        "录入价 $entered，按 $rate 折合 $native",
+        "Entered $entered, converted to $native at $rate"
+    )
+    fun tradeLegacyCnyHint(times: String) = s(
+        "成本价约为现价的 $times 倍，历史记录可能按人民币录入；如为误录，可右键「编辑」对应记录修正。",
+        "Cost ≈ $times× the current price; records may have been entered in CNY. Right-click a record to edit it."
+    )
+    private fun formatRatio(r: Double): String =
+        String.format(java.util.Locale.ROOT, if (r >= 1.0) "%.1f" else "%.2f", r)
     val btnAddTrade2      get() = s("+ 添加记录",         "+ Add Record")
     val btnAiDeepAnalysis get() = s("AI 深度分析",        "AI Deep Analysis")
     // ── 股票详情弹窗 ──

@@ -643,9 +643,9 @@ class StockPanel : JPanel(BorderLayout()),
         }})
         popup.addSeparator()
         popup.add(JMenuItem(L10n.btnAddTrade).also { it.addActionListener {
-            AddTradeRecordDialog(s) { type, price, qty, tradeAt, note ->
+            AddTradeRecordDialog(s, currentPrice = q?.price ?: 0.0) { input ->
                 try {
-                    state.addTradeRecordAndSync(s.id, s.symbol, s.name, type, price, qty, tradeAt, note)
+                    state.addTradeRecordAndSync(s.id, s.symbol, s.name, input)
                     loadRows()
                     fetchQuotesAsync()
                 } catch (ex: IllegalArgumentException) {
@@ -664,10 +664,9 @@ class StockPanel : JPanel(BorderLayout()),
         if (s.quantity > 0) {
             popup.add(JMenuItem(L10n.btnClosePosition).also { it.addActionListener {
                 val currentPrice = q?.price ?: 0.0
-                ClosePositionDialog(s, currentPrice) { price, tradeAt, note ->
+                ClosePositionDialog(s, currentPrice) { input ->
                     try {
-                        state.addTradeRecordAndSync(s.id, s.symbol, s.name, "SELL",
-                            price, s.quantity, tradeAt, note)
+                        state.addTradeRecordAndSync(s.id, s.symbol, s.name, input)
                         loadRows()
                         fetchQuotesAsync()
                     } catch (ex: IllegalArgumentException) {

@@ -2,8 +2,14 @@ package com.stocklite.plugin.ui.dialogs
 
 import com.intellij.openapi.ui.DialogWrapper
 import com.stocklite.plugin.state.StockData
+import com.stocklite.plugin.state.StockliteState
+import com.stocklite.plugin.state.TradeInput
 import com.stocklite.plugin.ui.common.Fmt
+import com.stocklite.plugin.ui.common.TradeCurrencyBinding
+import com.stocklite.plugin.ui.common.TradeCurrencyUi
+import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
+import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
 import java.awt.*
 import java.time.LocalDate
@@ -14,31 +20,51 @@ import javax.swing.*
 /**
  * 清仓确认对话框：卖出全部持仓。
  * - 卖出类型和数量只读（固定为 SELL + 全部持仓）
- * - 价格预填当前实时价，用户可修改
+ * - 价格预填当前实时价，用户可修改，支持按市场原币或人民币录入
  * - 日期默认今天，用户可修改
  */
 class ClosePositionDialog(
     private val stock: StockData,
     private val currentPrice: Double,
-    private val onConfirm: (price: Double, tradeAt: Long, note: String) -> Unit
+    private val onConfirm: (TradeInput) -> Unit
 ) : DialogWrapper(null, true) {
 
+    private val nativeCurrency = PortfolioCalc.currencyOf(stock.symbol)
+
     private val priceField = JTextField(
-        if (currentPrice > 0) "%.3f".format(currentPrice) else "", 12
+        if (currentPrice > 0) TradeCurrencyUi.plainPrice(currentPrice) else "", 12
     )
     private val dateField = JTextField(
         LocalDate.now(ZoneId.of("Asia/Shanghai"))
             .format(DateTimeFormatter.ofPattern("yyyy-MM-dd")), 12
     )
     private val noteField = JTextField("清仓", 12)
+    private val previewLbl = JLabel(" ")
+
+    private val currencyCombo: JComboBox<TradeCurrencyUi.Option>? =
+        if (TradeCurrencyUi.isSelectable(nativeCurrency))
+            JComboBox(TradeCurrencyUi.optionsFor(nativeCurrency))
+        else null
+    private val currencyBinding = currencyCombo?.let {
+        TradeCurrencyBinding(it, priceField, nativeCurrency) { updatePreview() }
+    }
+
+    private val inputCurrency: String
+        get() = currencyBinding?.current ?: nativeCurrency
 
     init {
         title = L10n.dlgClosePosition
         init()
+        updatePreview()
+        priceField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent?) = updatePreview()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent?) = updatePreview()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent?) = updatePreview()
+        })
     }
 
     override fun createCenterPanel(): JComponent {
-        val panel = JPanel(GridBagLayout()).apply { preferredSize = Dimension(380, 260) }
+        val panel = JPanel(GridBagLayout()).apply { preferredSize = Dimension(380, 300) }
         val gbc = GridBagConstraints().apply {
             insets = Insets(4, 6, 4, 6); anchor = GridBagConstraints.WEST
         }
@@ -73,32 +99,53 @@ class ClosePositionDialog(
             "<span style='color:#888aaa'>（全部持仓）</span></html>"
         ), gbc); gbc.weightx = 0.0
 
-        row(L10n.dlgTradePriceLbl, priceField, 3)
-        row(L10n.dlgTradeDateLbl,  dateField,  4)
-        row(L10n.dlgTradeNoteLbl,  noteField,  5)
+        var r = 3
+        row(L10n.dlgTradePriceLbl, priceField, r++)
+        currencyCombo?.let { row(L10n.dlgTradeCurrencyLbl, it, r++) }
+        row(L10n.dlgTradeDateLbl,  dateField,  r++)
+        row(L10n.dlgTradeNoteLbl,  noteField,  r++)
 
-        // 预览盈亏提示（有实时价时显示）
-        if (currentPrice > 0 && stock.costPrice > 0) {
-            val pnl     = (currentPrice - stock.costPrice) * stock.quantity
-            val pnlPct  = (currentPrice - stock.costPrice) / stock.costPrice * 100
-            val sign    = if (pnl >= 0) "+" else ""
-            val color   = if (pnl >= 0) "#4caf50" else "#e05555"
-            gbc.gridx = 0; gbc.gridy = 6; gbc.gridwidth = 2
-            gbc.fill = GridBagConstraints.HORIZONTAL; gbc.insets = Insets(8, 6, 4, 6)
-            panel.add(JLabel(
-                "<html><span style='color:#888aaa'>预计实现盈亏：</span>" +
-                "<b style='color:$color'>$sign${Fmt.value(pnl)}" +
-                "（$sign${"%.2f".format(pnlPct)}%）</b></html>"
-            ), gbc)
-            gbc.gridwidth = 1; gbc.insets = Insets(4, 6, 4, 6)
-        }
+        // 预览盈亏提示（随价格/币种变化刷新）
+        gbc.gridx = 0; gbc.gridy = r; gbc.gridwidth = 2
+        gbc.fill = GridBagConstraints.HORIZONTAL; gbc.insets = Insets(8, 6, 4, 6)
+        panel.add(previewLbl, gbc)
+        gbc.gridwidth = 1; gbc.insets = Insets(4, 6, 4, 6)
 
         return panel
     }
 
+    /** 输入价折算为原币后预估实现盈亏 */
+    private fun updatePreview() {
+        if (stock.costPrice <= 0 || stock.quantity <= 0) {
+            previewLbl.text = " "
+            return
+        }
+        val inputPrice = priceField.text.trim().toDoubleOrNull()
+        if (inputPrice == null || inputPrice <= 0) {
+            previewLbl.text = " "
+            return
+        }
+        val cur = inputCurrency
+        val nativePrice = if (cur == nativeCurrency) inputPrice else {
+            val rate = TradeCurrencyUi.nativeRate(nativeCurrency)
+            if (rate == null) {
+                previewLbl.text = "<html><span style='color:#c08a3e'>" +
+                    L10n.tradeFxMissing(L10n.currencyName(nativeCurrency)) + "</span></html>"
+                return
+            }
+            CurrencyUtil.convertTradePrice(inputPrice, cur, nativeCurrency, rate) ?: inputPrice
+        }
+        val pnl    = (nativePrice - stock.costPrice) * stock.quantity
+        val pnlPct = (nativePrice - stock.costPrice) / stock.costPrice * 100
+        val sign   = if (pnl >= 0) "+" else ""
+        val color  = if (pnl >= 0) "#4caf50" else "#e05555"
+        previewLbl.text = "<html><span style='color:#888aaa'>预计实现盈亏：</span>" +
+            "<b style='color:$color'>$sign${Fmt.value(pnl)}（$sign${"%.2f".format(pnlPct)}%）</b></html>"
+    }
+
     override fun doOKAction() {
-        val price = priceField.text.trim().toDoubleOrNull()
-        if (price == null || price <= 0) {
+        val inputPrice = priceField.text.trim().toDoubleOrNull()
+        if (inputPrice == null || inputPrice <= 0) {
             JOptionPane.showMessageDialog(contentPane, L10n.validationTradePricePositive()); return
         }
         val tradeAt = try {
@@ -107,7 +154,36 @@ class ClosePositionDialog(
         } catch (_: Exception) {
             JOptionPane.showMessageDialog(contentPane, L10n.validationTradeDateInvalid()); return
         }
-        onConfirm(price, tradeAt, noteField.text.trim())
+        val cur = inputCurrency
+        val cnyInput = cur != nativeCurrency
+        val rate: Double? = if (!cnyInput) null else {
+            if (!StockliteState.getInstance().fxEnabled) {
+                JOptionPane.showMessageDialog(contentPane, L10n.validationFxDisabled()); return
+            }
+            TradeCurrencyUi.nativeRate(nativeCurrency) ?: run {
+                JOptionPane.showMessageDialog(
+                    contentPane, L10n.tradeFxMissing(L10n.currencyName(nativeCurrency))
+                ); return
+            }
+        }
+        val nativePrice = CurrencyUtil.convertTradePrice(inputPrice, cur, nativeCurrency, rate ?: 1.0)
+            ?: run {
+                JOptionPane.showMessageDialog(
+                    contentPane, L10n.tradeFxMissing(L10n.currencyName(nativeCurrency))
+                ); return
+            }
+        if (!TradeCurrencyUi.confirmPriceAnomaly(contentPane, nativePrice, currentPrice, nativeCurrency)) return
+
+        onConfirm(TradeInput(
+            tradeType     = "SELL",
+            inputPrice    = inputPrice,
+            inputCurrency = cur,
+            nativePrice   = nativePrice,
+            fxRate        = if (cnyInput) rate ?: 0.0 else 0.0,
+            quantity      = stock.quantity,
+            tradeAt       = tradeAt,
+            note          = noteField.text.trim()
+        ))
         super.doOKAction()
     }
 }

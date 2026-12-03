@@ -807,13 +807,18 @@ class StockliteState : PersistentStateComponent<StockliteState> {
      * - BUY：加仓，重算加权均价，数量增加
      * - SELL：减仓，成本价不变，数量减少（不低于0）
      * - ADJUST：仅调整成本价，数量不变
+     * 持仓计算一律使用 [TradeInput.nativePrice]（原币价）。
      */
     fun addTradeRecordAndSync(
-        stockId: String, symbol: String, stockName: String,
-        tradeType: String, price: Double, quantity: Double,
-        tradeAt: Long, note: String = ""
+        stockId: String, symbol: String, stockName: String, input: TradeInput
     ): TradeRecordData = mutation {
-        val record = addTradeRecord(stockId, symbol, stockName, tradeType, price, quantity, tradeAt, note)
+        val price = input.nativePrice
+        val quantity = input.quantity
+        val tradeType = input.tradeType
+        val record = addTradeRecord(
+            stockId, symbol, stockName, tradeType, price, quantity, input.tradeAt, input.note,
+            input.inputCurrency, input.inputPrice, input.fxRate
+        )
         val now = System.currentTimeMillis()
         val shZone = java.time.ZoneId.of("Asia/Shanghai")
         val today = java.time.LocalDate.now(shZone)
@@ -854,7 +859,8 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     fun addTradeRecord(
         stockId: String, symbol: String, stockName: String,
         tradeType: String, price: Double, quantity: Double,
-        tradeAt: Long, note: String = ""
+        tradeAt: Long, note: String = "",
+        inputCurrency: String = "", inputPrice: Double = 0.0, fxRate: Double = 0.0
     ): TradeRecordData = mutation {
         val now = System.currentTimeMillis()
         val r = TradeRecordData().apply {
@@ -868,8 +874,30 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             this.note = note
             this.tradeAt = tradeAt
             this.createdAt = now
+            this.currency = inputCurrency
+            this.inputPrice = inputPrice
+            this.fxRate = fxRate
         }
         tradeRecords.add(r)
+        r
+    }
+
+    /**
+     * 编辑交易记录（录入价、币种、数量、日期、备注），并从全部剩余记录重算持仓。
+     * 原币价 [TradeInput.nativePrice] 由录入对话框按汇率折算后传入。
+     */
+    fun updateTradeRecord(id: String, input: TradeInput): TradeRecordData? = mutation {
+        val r = tradeRecords.find { it.id == id } ?: return@mutation null
+        r.tradeType  = input.tradeType
+        r.price      = input.nativePrice
+        r.currency   = input.inputCurrency
+        r.inputPrice = input.inputPrice
+        r.fxRate     = input.fxRate
+        r.quantity   = input.quantity
+        r.tradeAt    = input.tradeAt
+        r.note       = input.note
+        recalcStockFromRecords(r.stockId)
+        notifyDataChanged()
         r
     }
 

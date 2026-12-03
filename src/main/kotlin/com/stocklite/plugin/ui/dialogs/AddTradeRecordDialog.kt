@@ -3,9 +3,16 @@ package com.stocklite.plugin.ui.dialogs
 import com.intellij.openapi.ui.DialogWrapper
 import com.stocklite.plugin.state.StockData
 import com.stocklite.plugin.state.StockliteState
+import com.stocklite.plugin.state.TradeInput
+import com.stocklite.plugin.state.TradeRecordData
+import com.stocklite.plugin.ui.common.TradeCurrencyBinding
+import com.stocklite.plugin.ui.common.TradeCurrencyUi
+import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
+import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
 import java.awt.*
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -13,8 +20,13 @@ import javax.swing.*
 
 class AddTradeRecordDialog(
     private val stock: StockData,
-    private val onSave: (tradeType: String, price: Double, quantity: Double, tradeAt: Long, note: String) -> Unit
+    private val currentPrice: Double = 0.0,
+    private val existing: TradeRecordData? = null,
+    private val onSave: (TradeInput) -> Unit
 ) : DialogWrapper(null, true) {
+
+    private val nativeCurrency = PortfolioCalc.currencyOf(stock.symbol)
+    private val isEdit get() = existing != null
 
     private val typeCombo  = JComboBox(arrayOf(L10n.tradeTypeBuy, L10n.tradeTypeSell))
     private val priceField = JTextField("", 12)
@@ -28,38 +40,71 @@ class AddTradeRecordDialog(
         foreground = Color(0x888aaa)
     }
 
+    private val currencyCombo: JComboBox<TradeCurrencyUi.Option>? =
+        if (TradeCurrencyUi.isSelectable(nativeCurrency))
+            JComboBox(TradeCurrencyUi.optionsFor(nativeCurrency))
+        else null
+    private val currencyBinding = currencyCombo?.let {
+        TradeCurrencyBinding(it, priceField, nativeCurrency) { updateHint() }
+    }
+
+    private val inputCurrency: String
+        get() = currencyBinding?.current ?: nativeCurrency
+
     init {
-        title = L10n.dlgAddTradeTitle
-        // 初始化提示文字（对应默认选中的"买入"）
-        updateHint(0)
-        typeCombo.addActionListener { updateHint(typeCombo.selectedIndex) }
+        title = if (isEdit) L10n.dlgEditTradeTitle else L10n.dlgAddTradeTitle
+        prefill()
+        // 初始化提示文字（对应默认选中的类型/币种）
+        updateHint()
+        typeCombo.addActionListener { updateHint() }
         init()
     }
 
-    private fun updateHint(typeIndex: Int) {
-        val html = if (typeIndex == 0) {
+    private fun prefill() {
+        val rec = existing
+        if (rec != null) {
+            typeCombo.selectedIndex = if (rec.tradeType == "SELL") 1 else 0
+            val p = if (rec.inputPrice > 0) rec.inputPrice else rec.price
+            if (p > 0) priceField.text = TradeCurrencyUi.plainPrice(p)
+            qtyField.text = TradeCurrencyUi.plainPrice(rec.quantity)
+            if (rec.tradeAt > 0) {
+                dateField.text = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+                    .withZone(ZoneId.of("Asia/Shanghai"))
+                    .format(Instant.ofEpochMilli(rec.tradeAt))
+            }
+            noteField.text = rec.note
+            rec.currency.takeIf { it.isNotBlank() }?.let { currencyBinding?.select(it) }
+        } else if (currentPrice > 0) {
+            priceField.text = TradeCurrencyUi.plainPrice(currentPrice)
+        }
+    }
+
+    private fun updateHint() {
+        val base = if (typeCombo.selectedIndex == 0) {
             // 买入
-            """<html><div style='width:300px;color:#888aaa'>
-            <b style='color:#aaaacc'>买入</b>：增加持仓数量，自动重算加权平均成本价。<br>
+            """<b style='color:#aaaacc'>买入</b>：增加持仓数量，自动重算加权平均成本价。<br>
             例：持有 100 股成本 50，再买 50 股 @ 60，<br>
-            新均价 = (100×50 + 50×60) / 150 = <b style='color:#aaaacc'>53.33</b>
-            </div></html>"""
+            新均价 = (100×50 + 50×60) / 150 = <b style='color:#aaaacc'>53.33</b>"""
         } else if (StockliteState.getInstance().costBasisMode == StockliteState.COST_BASIS_DILUTED) {
             // 卖出（摊薄口径）
-            """<html><div style='width:300px;color:#888aaa'>
-            <b style='color:#aaaacc'>卖出</b>：减少持仓数量，摊薄成本按累计净投入重算。<br>
+            """<b style='color:#aaaacc'>卖出</b>：减少持仓数量，摊薄成本按累计净投入重算。<br>
             卖出盈利超过剩余成本时，摊薄成本可能为负；<br>
-            可在设置 → 持仓成本口径中切换显示方式。
-            </div></html>"""
+            可在设置 → 持仓成本口径中切换显示方式。"""
         } else {
             // 卖出（加权平均口径）
-            """<html><div style='width:300px;color:#888aaa'>
-            <b style='color:#aaaacc'>卖出</b>：减少持仓数量，成本价保持不变。<br>
+            """<b style='color:#aaaacc'>卖出</b>：减少持仓数量，成本价保持不变。<br>
             今日盈亏 = (现价 - 成本价) × 持仓数量，<br>
-            卖出本身不影响成本，仅减少持有份额。
-            </div></html>"""
+            卖出本身不影响成本，仅减少持有份额。"""
         }
-        hintLabel.text = html
+        val fx = if (currencyBinding == null || inputCurrency == nativeCurrency) "" else {
+            val name = L10n.currencyName(nativeCurrency)
+            val rate = TradeCurrencyUi.nativeRate(nativeCurrency)
+            if (rate != null)
+                "<div style='margin-top:6px;color:#6f86b3'>${L10n.tradeFxConvertInfo(name, TradeCurrencyUi.rateText(rate))}</div>"
+            else
+                "<div style='margin-top:6px;color:#c08a3e'>${L10n.tradeFxMissing(name)}</div>"
+        }
+        hintLabel.text = "<html><div style='width:300px;color:#888aaa'>$base$fx</div></html>"
     }
 
     override fun createCenterPanel(): JComponent {
@@ -78,11 +123,13 @@ class AddTradeRecordDialog(
         form.add(JLabel("<html><b>${StealthName.display(stock.alias.ifBlank { stock.name })}</b>  <span style='color:#888aaa'>${stock.symbol}</span></html>"), gbc)
         gbc.gridwidth = 1
 
-        row(L10n.dlgTradeTypeLbl,  typeCombo,  1)
-        row(L10n.dlgTradePriceLbl, priceField, 2)
-        row(L10n.dlgTradeQtyLbl,   qtyField,   3)
-        row(L10n.dlgTradeDateLbl,  dateField,  4)
-        row(L10n.dlgTradeNoteLbl,  noteField,  5)
+        var r = 1
+        row(L10n.dlgTradeTypeLbl,  typeCombo,  r++)
+        row(L10n.dlgTradePriceLbl, priceField, r++)
+        currencyCombo?.let { row(L10n.dlgTradeCurrencyLbl, it, r++) }
+        row(L10n.dlgTradeQtyLbl,   qtyField,   r++)
+        row(L10n.dlgTradeDateLbl,  dateField,  r++)
+        row(L10n.dlgTradeNoteLbl,  noteField,  r++)
 
         // 说明区域
         val hintPanel = JPanel(BorderLayout()).apply {
@@ -94,7 +141,7 @@ class AddTradeRecordDialog(
         }
 
         val panel = JPanel(BorderLayout(0, 0)).apply {
-            preferredSize = Dimension(380, 310)
+            preferredSize = Dimension(380, if (currencyCombo != null) 360 else 330)
             add(form,      BorderLayout.CENTER)
             add(hintPanel, BorderLayout.SOUTH)
         }
@@ -102,8 +149,8 @@ class AddTradeRecordDialog(
     }
 
     override fun doOKAction() {
-        val price = priceField.text.trim().toDoubleOrNull()
-        if (price == null || price <= 0) {
+        val inputPrice = priceField.text.trim().toDoubleOrNull()
+        if (inputPrice == null || inputPrice <= 0) {
             JOptionPane.showMessageDialog(contentPane, L10n.validationTradePricePositive()); return
         }
         val qty = qtyField.text.trim().toDoubleOrNull()
@@ -117,8 +164,37 @@ class AddTradeRecordDialog(
         } catch (_: Exception) {
             JOptionPane.showMessageDialog(contentPane, L10n.validationTradeDateInvalid()); return
         }
+        val cur = inputCurrency
+        val cnyInput = cur != nativeCurrency
+        val rate: Double? = if (!cnyInput) null else {
+            if (!StockliteState.getInstance().fxEnabled) {
+                JOptionPane.showMessageDialog(contentPane, L10n.validationFxDisabled()); return
+            }
+            TradeCurrencyUi.nativeRate(nativeCurrency) ?: run {
+                JOptionPane.showMessageDialog(
+                    contentPane, L10n.tradeFxMissing(L10n.currencyName(nativeCurrency))
+                ); return
+            }
+        }
+        val nativePrice = CurrencyUtil.convertTradePrice(inputPrice, cur, nativeCurrency, rate ?: 1.0)
+            ?: run {
+                JOptionPane.showMessageDialog(
+                    contentPane, L10n.tradeFxMissing(L10n.currencyName(nativeCurrency))
+                ); return
+            }
+        if (!TradeCurrencyUi.confirmPriceAnomaly(contentPane, nativePrice, currentPrice, nativeCurrency)) return
+
         val typeStr = if (typeCombo.selectedIndex == 0) "BUY" else "SELL"
-        onSave(typeStr, price, qty, tradeAt, noteField.text.trim())
+        onSave(TradeInput(
+            tradeType     = typeStr,
+            inputPrice    = inputPrice,
+            inputCurrency = cur,
+            nativePrice   = nativePrice,
+            fxRate        = if (cnyInput) rate ?: 0.0 else 0.0,
+            quantity      = qty,
+            tradeAt       = tradeAt,
+            note          = noteField.text.trim()
+        ))
         super.doOKAction()
     }
 }

@@ -5,6 +5,7 @@ import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.table.JBTable
 import com.stocklite.plugin.service.ChartDataService
+import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.service.PnlChartService
 import com.stocklite.plugin.state.StockData
 import com.stocklite.plugin.state.StockliteState
@@ -12,7 +13,11 @@ import com.stocklite.plugin.state.TradeRecordData
 import com.stocklite.plugin.ui.InlineChartPanel
 import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.common.TradeCurrencyUi
+import com.stocklite.plugin.ui.common.viewColumn
+import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
+import com.stocklite.plugin.util.PortfolioCalc
 import com.stocklite.plugin.util.StealthName
 import java.awt.*
 import java.awt.event.MouseAdapter
@@ -33,24 +38,30 @@ class TradeHistoryDialog(
     private val state = StockliteState.getInstance()
     private val shZone = ZoneId.of("Asia/Shanghai")
     private val dateFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(shZone)
+    private val nativeCurrency = PortfolioCalc.currencyOf(stock.symbol)
 
     private var records: MutableList<TradeRecordData> = mutableListOf()
 
-    private val COL_DATE  = 0
-    private val COL_TYPE  = 1
-    private val COL_PRICE = 2
-    private val COL_QTY   = 3
-    private val COL_NOTE  = 4
+    /** 当前现价（异步拉取），用于录入预填、价格校验与旧数据检测 */
+    @Volatile private var currentPrice = 0.0
+
+    private val COL_DATE     = 0
+    private val COL_TYPE     = 1
+    private val COL_PRICE    = 2
+    private val COL_CURRENCY = 3
+    private val COL_QTY      = 4
+    private val COL_NOTE     = 5
 
     private val tableModel = object : AbstractTableModel() {
         override fun getRowCount() = records.size
-        override fun getColumnCount() = 5
+        override fun getColumnCount() = 6
         override fun getColumnName(col: Int) = when (col) {
-            COL_DATE  -> L10n.colTradeDate
-            COL_TYPE  -> L10n.colTradeType
-            COL_PRICE -> L10n.colTradePrice
-            COL_QTY   -> L10n.colTradeQty
-            COL_NOTE  -> L10n.colTradeNote
+            COL_DATE     -> L10n.colTradeDate
+            COL_TYPE     -> L10n.colTradeType
+            COL_PRICE    -> L10n.colTradePrice
+            COL_CURRENCY -> L10n.colCurrency
+            COL_QTY      -> L10n.colTradeQty
+            COL_NOTE     -> L10n.colTradeNote
             else -> ""
         }
         override fun isCellEditable(r: Int, c: Int) = false
@@ -68,7 +79,12 @@ class TradeHistoryDialog(
                     "ADJUST" -> L10n.tradeTypeAdjust
                     else     -> r.tradeType
                 }
-                COL_PRICE -> r.price
+                // 价格列展示用户实际录入的金额（旧数据无录入价时回退原币价）
+                COL_PRICE    -> if (r.inputPrice > 0) r.inputPrice else r.price
+                COL_CURRENCY -> {
+                    val code = r.currency.ifBlank { nativeCurrency }
+                    CurrencyUtil.symbolOf(code).ifBlank { code }
+                }
                 COL_QTY   -> r.quantity
                 COL_NOTE  -> r.note
                 else -> ""
@@ -90,6 +106,7 @@ class TradeHistoryDialog(
         init()
         loadRecords()
         setupTable()
+        fetchCurrentPrice()
     }
 
     override fun createCenterPanel(): JComponent {
@@ -136,7 +153,13 @@ class TradeHistoryDialog(
     private fun buildSummary(): String {
         val buyQty  = records.filter { it.tradeType == "BUY"  }.sumOf { it.quantity }
         val sellQty = records.filter { it.tradeType == "SELL" }.sumOf { it.quantity }
-        return "${L10n.tradeTypeBuy} ${Fmt.qty(buyQty)} 股 / ${L10n.tradeTypeSell} ${Fmt.qty(sellQty)} 股 / 共 ${records.size} 条记录"
+        val base = "${L10n.tradeTypeBuy} ${Fmt.qty(buyQty)} 股 / ${L10n.tradeTypeSell} ${Fmt.qty(sellQty)} 股 / 共 ${records.size} 条记录"
+        // 旧数据检测：成本价与现价比值接近汇率量级时，提示可能曾按人民币录入
+        if (CurrencyUtil.looksLikeCnyEnteredCost(nativeCurrency, stock.costPrice, currentPrice)) {
+            val times = String.format(java.util.Locale.ROOT, "%.1f", stock.costPrice / currentPrice)
+            return "$base　｜　${L10n.tradeLegacyCnyHint(times)}"
+        }
+        return base
     }
 
     private fun setupTable() {
@@ -146,15 +169,42 @@ class TradeHistoryDialog(
         table.rowSorter = TriStateRowSorter(tableModel)
 
         // 列宽
-        table.columnModel.getColumn(COL_DATE).preferredWidth  = 100
-        table.columnModel.getColumn(COL_TYPE).preferredWidth  = 60
-        table.columnModel.getColumn(COL_PRICE).preferredWidth = 90
-        table.columnModel.getColumn(COL_QTY).preferredWidth   = 90
-        table.columnModel.getColumn(COL_NOTE).preferredWidth  = 160
+        table.columnModel.getColumn(COL_DATE).preferredWidth     = 96
+        table.columnModel.getColumn(COL_TYPE).preferredWidth     = 56
+        table.columnModel.getColumn(COL_PRICE).preferredWidth    = 88
+        table.columnModel.getColumn(COL_CURRENCY).preferredWidth = 56
+        table.columnModel.getColumn(COL_QTY).preferredWidth      = 80
+        table.columnModel.getColumn(COL_NOTE).preferredWidth     = 150
 
         // 居中
         val center = DefaultTableCellRenderer().also { it.horizontalAlignment = SwingConstants.CENTER }
-        for (i in 0..4) table.columnModel.getColumn(i).cellRenderer = center
+        for (i in 0..5) table.columnModel.getColumn(i).cellRenderer = center
+
+        // 价格列：人民币录入的记录悬浮显示折算后的原币价
+        table.toolTipText = ""
+        table.viewColumn(COL_PRICE)?.cellRenderer = object : DefaultTableCellRenderer() {
+            init { horizontalAlignment = SwingConstants.CENTER }
+            override fun getTableCellRendererComponent(
+                t: JTable?, v: Any?, sel: Boolean, foc: Boolean, row: Int, col: Int
+            ): Component {
+                val comp = super.getTableCellRendererComponent(t, v, sel, foc, row, col) as JLabel
+                comp.toolTipText = null
+                val modelRow = try { t?.convertRowIndexToModel(row) ?: -1 } catch (_: Exception) { -1 }
+                if (modelRow in records.indices) {
+                    val rec = records[modelRow]
+                    if (rec.inputPrice > 0 && rec.currency.isNotBlank() &&
+                        rec.currency != nativeCurrency && rec.fxRate > 0
+                    ) {
+                        val entered = "${CurrencyUtil.symbolOf(rec.currency)}${Fmt.price(rec.inputPrice)}"
+                        val native = "${CurrencyUtil.symbolOf(nativeCurrency)}${Fmt.price(rec.price)}"
+                        comp.toolTipText = L10n.tradeConvertedTip(
+                            entered, TradeCurrencyUi.rateText(rec.fxRate), native
+                        )
+                    }
+                }
+                return comp
+            }
+        }
 
         // 类型列着色
         val scheme = StockliteState.getInstance().colorScheme
@@ -185,6 +235,11 @@ class TradeHistoryDialog(
                 val modelRow = table.convertRowIndexToModel(row)
                 if (modelRow < 0 || modelRow >= records.size) return
                 val popup = JPopupMenu()
+                popup.add(JMenuItem(L10n.btnEdit).also { mi ->
+                    // ADJUST 为持仓编辑自动生成的成本调整记录，不提供编辑
+                    mi.isEnabled = records[modelRow].tradeType != "ADJUST"
+                    mi.addActionListener { openEditDialog(records[modelRow]) }
+                })
                 popup.add(JMenuItem(L10n.btnDelete).also { mi ->
                     mi.addActionListener {
                         val rec = records[modelRow]
@@ -198,9 +253,9 @@ class TradeHistoryDialog(
         })
 
         addBtn.addActionListener {
-            AddTradeRecordDialog(stock) { type, price, qty, tradeAt, note ->
+            AddTradeRecordDialog(stock, currentPrice = currentPrice) { input ->
                 try {
-                    state.addTradeRecordAndSync(stock.id, stock.symbol, stock.name, type, price, qty, tradeAt, note)
+                    state.addTradeRecordAndSync(stock.id, stock.symbol, stock.name, input)
                     loadRecords()
                     onRecordsChanged()
                 } catch (ex: IllegalArgumentException) {
@@ -208,6 +263,34 @@ class TradeHistoryDialog(
                         L10n.dlgConfirmTitle, JOptionPane.ERROR_MESSAGE)
                 }
             }.show()
+        }
+    }
+
+    private fun openEditDialog(rec: TradeRecordData) {
+        AddTradeRecordDialog(stock, currentPrice = currentPrice, existing = rec) { input ->
+            try {
+                state.updateTradeRecord(rec.id, input)
+                loadRecords()
+                onRecordsChanged()
+            } catch (ex: IllegalArgumentException) {
+                JOptionPane.showMessageDialog(contentPane, ex.message,
+                    L10n.dlgConfirmTitle, JOptionPane.ERROR_MESSAGE)
+            }
+        }.show()
+    }
+
+    /** 拉取现价用于录入预填与价格合理性校验；失败不影响功能 */
+    private fun fetchCurrentPrice() {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val price = runCatching {
+                MarketDataService.getStockQuotes(listOf(stock.symbol))[stock.symbol]?.price ?: 0.0
+            }.getOrDefault(0.0)
+            SwingUtilities.invokeLater {
+                if (price > 0) {
+                    currentPrice = price
+                    summaryLbl.text = buildSummary()
+                }
+            }
         }
     }
 

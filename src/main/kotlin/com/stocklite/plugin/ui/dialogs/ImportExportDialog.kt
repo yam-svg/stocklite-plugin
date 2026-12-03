@@ -65,7 +65,7 @@ class ImportExportDialog : DialogWrapper(true) {
         val state = StockliteState.getInstance()
         val root  = JSONObject()
 
-        root.put("version", "1.2.0")
+        root.put("version", "1.3.0")
 
         // ── 股票 ──
         root.put("stockGroups", JSONArray().also { arr ->
@@ -98,6 +98,9 @@ class ImportExportDialog : DialogWrapper(true) {
                     put("tradeType", r.tradeType); put("price", r.price)
                     put("quantity", r.quantity); put("note", r.note)
                     put("tradeAt", r.tradeAt); put("createdAt", r.createdAt)
+                    put("currency", r.currency)   // 录入币种；旧备份无此字段按原币处理
+                    put("inputPrice", r.inputPrice)
+                    put("fxRate", r.fxRate)
                 })
             }
         })
@@ -263,6 +266,9 @@ class ImportExportDialog : DialogWrapper(true) {
                     note      = o.optString("note", "")
                     tradeAt   = o.optLong("tradeAt", 0L)
                     createdAt = o.optLong("createdAt", 0L)
+                    currency  = o.optString("currency", "")
+                    inputPrice = o.optDouble("inputPrice", 0.0)
+                    fxRate    = o.optDouble("fxRate", 0.0)
                 })
             }
         }

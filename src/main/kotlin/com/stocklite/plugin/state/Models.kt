@@ -472,12 +472,35 @@ class TradeRecordData {
     var symbol: String = ""        // 冗余，方便显示
     var stockName: String = ""     // 冗余，方便显示
     var tradeType: String = "BUY"  // "BUY" | "SELL" | "ADJUST"
+    /** 原币价格：成本、盈亏、K线标注等所有计算均以此为准 */
     var price: Double = 0.0
     var quantity: Double = 0.0
     var note: String = ""
     var tradeAt: Long = 0L         // 交易日期（用户填写，精确到天）
     var createdAt: Long = 0L       // 记录创建时间
+    /** 录入币种（"CNY"/"USD"/"HKD"）；空 = 原币，兼容旧数据与自动生成的记录 */
+    var currency: String = ""
+    /** 用户实际录入的价格（按 [currency] 计价）；0 = 未记录，回退 [price] */
+    var inputPrice: Double = 0.0
+    /** 录入时汇率快照：1 原币 = fxRate 人民币；0 = 原币录入或旧数据 */
+    var fxRate: Double = 0.0
 }
+
+/**
+ * 交易录入（UI → 状态层）。
+ * [inputPrice]/[inputCurrency] 为用户实际填写；[nativePrice] 为按录入时汇率折算的原币价，
+ * 交易记录、成本与盈亏计算一律使用原币价。
+ */
+data class TradeInput(
+    val tradeType: String,
+    val inputPrice: Double,
+    val inputCurrency: String,
+    val nativePrice: Double,
+    val fxRate: Double,
+    val quantity: Double,
+    val tradeAt: Long,
+    val note: String
+)
 
 data class StockSearchResult(val symbol: String, val name: String)
 data class FundSearchResult(val code: String, val name: String)
