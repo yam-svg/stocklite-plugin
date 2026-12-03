@@ -54,6 +54,35 @@ class PnlChartServiceTest {
     }
 
     @Test
+    fun `as-of row combines realized and remaining unrealized after partial sell`() {
+        val stock = StockData().apply { symbol = "SOXS"; quantity = 50.0; costPrice = 10.0 }
+        val rows = PnlChartService.calcStockDayRows(
+            stock,
+            listOf(trade("2026-12-01", 10.0, 100.0), trade("2026-12-02", 12.0, 50.0, "SELL")),
+            listOf(bar("2026-11-28", 11.0))
+        )
+        assertEquals(1, rows.size)
+        assertEquals(LocalDate.parse("2026-12-01"), rows[0].date)
+        // 已实现 (12-10)*50=100 + 剩余 50 股浮盈 (11-10)*50=50
+        assertEquals(150.0, rows[0].cumPnl, 1e-6)
+        // 分母 = 最新收盘市值 550 - 累计盈亏 150
+        assertEquals(37.5, rows[0].dayPct, 1e-6)
+    }
+
+    @Test
+    fun `as-of row of cleared position keeps realized pnl with zero pct`() {
+        val stock = StockData().apply { symbol = "SOXS"; quantity = 0.0 }
+        val rows = PnlChartService.calcStockDayRows(
+            stock,
+            listOf(trade("2026-12-01", 10.0, 100.0), trade("2026-12-02", 12.0, 100.0, "SELL")),
+            listOf(bar("2026-11-28", 11.0))
+        )
+        assertEquals(1, rows.size)
+        assertEquals(200.0, rows[0].cumPnl, 1e-6)
+        assertEquals(0.0, rows[0].dayPct, 1e-6)
+    }
+
+    @Test
     fun `normal series starts at trade date and replays subsequent bars`() {
         val stock = StockData().apply { symbol = "AAPL" }
         val rows = PnlChartService.calcStockDayRows(

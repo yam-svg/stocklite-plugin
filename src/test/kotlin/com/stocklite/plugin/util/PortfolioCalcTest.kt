@@ -105,6 +105,34 @@ class PortfolioCalcTest {
     }
 
     @Test
+    fun `diluted basis replays in trade time order regardless of list order`() {
+        val s = stock(qty = 50.0)
+        val buy = trade("BUY", 10.0, 100.0)
+        val sell = trade("SELL", 12.0, 50.0)
+        val info = PortfolioCalc.costInfo(s, listOf(sell, buy), StockliteState.COST_BASIS_DILUTED)
+        assertEquals(8.0, info.unitCost, 1e-9)
+        assertEquals(400.0, info.basis, 1e-9)
+    }
+
+    @Test
+    fun `oversell records fall back to weighted average`() {
+        val s = stock(qty = 10.0, cost = 9.0)
+        val records = listOf(trade("BUY", 10.0, 100.0), trade("SELL", 12.0, 95.0))
+        // 回放卖出按 min(卖出量, 持仓) 截断后剩余 5 股 ≠ 当前持仓 10 股，回退加权口径
+        val info = PortfolioCalc.costInfo(s, records, StockliteState.COST_BASIS_DILUTED)
+        assertEquals(9.0, info.unitCost, 1e-9)
+        assertEquals(false, info.diluted)
+    }
+
+    @Test
+    fun `missing quote falls back to realized pnl only`() {
+        val s = stock(qty = 50.0)
+        val records = listOf(trade("BUY", 10.0, 100.0), trade("SELL", 12.0, 50.0))
+        assertEquals(100.0, PortfolioCalc.totalPnl(s, quote(0.0), records, StockliteState.COST_BASIS_DILUTED), 1e-9)
+        assertEquals(100.0, PortfolioCalc.totalPnl(s, null, records, StockliteState.COST_BASIS_AVG), 1e-9)
+    }
+
+    @Test
     fun `manual holding without records uses stored cost`() {
         val s = stock(qty = 100.0, cost = 12.5)
         val info = PortfolioCalc.costInfo(s, emptyList(), StockliteState.COST_BASIS_DILUTED)

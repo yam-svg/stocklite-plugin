@@ -110,6 +110,65 @@ class SectorParserTest {
     }
 
     @Test
+    fun `limit flags follow board ratio and half-up rounding`() {
+        val members = MarketDataService.parseTencentSectorMembers(
+            """{"retcode":"0","stocks":{"stocks_list":[
+                 {"stock_code":"300750.SZ","stock_name":"创业板涨停","price":12.0,"price_change":2.0},
+                 {"stock_code":"300751.SZ","stock_name":"创业板未封","price":11.99,"price_change":1.99},
+                 {"stock_code":"688111.SH","stock_name":"科创板跌停","price":8.0,"price_change":-2.0},
+                 {"stock_code":"689009.SH","stock_name":"CDR涨停","price":12.0,"price_change":2.0},
+                 {"stock_code":"830799.BJ","stock_name":"北交所涨停","price":13.0,"price_change":3.0},
+                 {"stock_code":"830800.BJ","stock_name":"北交所未封","price":12.5,"price_change":2.5},
+                 {"stock_code":"600001.SH","stock_name":"*ST示例","price":10.5,"price_change":0.5},
+                 {"stock_code":"600002.SH","stock_name":"四舍五入涨停","price":11.06,"price_change":1.01},
+                 {"stock_code":"600003.SH","stock_name":"差一档未封","price":11.05,"price_change":1.00}
+               ]}}"""
+        )!!.members.associateBy { it.code }
+
+        // 创业板/科创板/CDR 20%
+        assertTrue(members.getValue("300750").limitUp)
+        assertTrue(!members.getValue("300751").limitUp)
+        assertTrue(members.getValue("688111").limitDown)
+        assertTrue(members.getValue("689009").limitUp)
+        // 北交所 30%：+25% 不算封板（若误按 20% 会错判涨停）
+        assertTrue(members.getValue("830799").limitUp)
+        assertTrue(!members.getValue("830800").limitUp)
+        // 主板 ST 与普通股同为 10%：+5% 不算封板（2026-07-06 新规）
+        assertTrue(!members.getValue("600001").limitUp && !members.getValue("600001").limitDown)
+        // 四舍五入：昨收 10.05 → 涨停 10.05*1.1=11.055 → 11.06（floor+0.5）；
+        // 若截断成 11.05，价格 11.05 会被误判涨停，这里必须为未封
+        assertTrue(members.getValue("600002").limitUp)
+        assertTrue(!members.getValue("600003").limitUp)
+    }
+
+    @Test
+    fun `member with zero prev close has no limit flags`() {
+        val data = MarketDataService.parseTencentSectorMembers(
+            """{"retcode":"0","stocks":{"stocks_list":[
+                 {"stock_code":"600519.SH","stock_name":"贵州茅台","price":1.0,"price_change":1.0}
+               ]}}"""
+        )!!
+        assertEquals(1, data.members.size)
+        assertTrue(!data.members[0].limitUp && !data.members[0].limitDown)
+        assertEquals(0, data.limitUpCount)
+        assertEquals(0, data.limitDownCount)
+    }
+
+    @Test
+    fun `parseTencentSector tolerates missing optional fields`() {
+        val s = MarketDataService.parseTencentSector(
+            JSONObject("""{"code":"pt01801126","name":"房屋建设Ⅲ"}""")
+        )!!
+        assertEquals("房屋建设", s.name)
+        assertEquals(0, s.upCount)
+        assertEquals(0, s.downCount)
+        assertEquals("", s.leaderName)
+        assertEquals("", s.leaderCode)
+        assertEquals(0.0, s.mainInflow, 0.0)
+        assertTrue(s.leaderPct.isNaN())
+    }
+
+    @Test
     fun `parseTencentSectorMembers falls back to computed counts and rejects bad payloads`() {
         val noStat = membersSample().replace(
             """"quote_statis":{"up_cnt":1,"down_cnt":2,"even_cnt":0,"limit_up":1,"limit_down":1},""",
