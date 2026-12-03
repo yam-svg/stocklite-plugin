@@ -1447,7 +1447,8 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     }
   }
 
-  (function(){
+  // 初始视野：日/周/月K 默认显示最近 N 根，日内/五日/年K 自适应全量
+  function resetView(){
     var INIT_BARS=$initBars;
     if(INIT_BARS>0&&raw.length>INIT_BARS){
       chart.timeScale().setVisibleRange({
@@ -1457,7 +1458,10 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     } else {
       chart.timeScale().fitContent();
     }
-  })();
+  }
+  resetView();
+  // 双击图表复原：缩放/平移后回到初始视野，自适应当前窗口宽度
+  el.addEventListener('dblclick',resetView);
 
   chart.timeScale().subscribeVisibleLogicalRangeChange(updateDayDecor);
   updateDayDecor();
