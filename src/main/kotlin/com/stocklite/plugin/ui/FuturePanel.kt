@@ -2,7 +2,6 @@ package com.stocklite.plugin.ui
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.ui.Messages
-import com.intellij.ui.JBColor
 import com.intellij.ui.SearchTextField
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.table.JBTable
@@ -49,7 +48,7 @@ class FuturePanel : JPanel(BorderLayout()),
         val getValue: (FutureData, FutureQuote?) -> Any
     )
 
-    /** 分组列 renderer：分组名渲染成可点击的彩色标签；未分组显示占位符 */
+    /** 分组列 renderer：分组名按普通文本渲染（仍可点击）；未分组显示占位符 */
     private inner class GroupRenderer : QuoteRenderer(QuoteColumnType.PLAIN) {
         override fun getTableCellRendererComponent(
             table: JTable, value: Any?, isSelected: Boolean, hasFocus: Boolean, row: Int, column: Int
@@ -60,25 +59,16 @@ class FuturePanel : JPanel(BorderLayout()),
             if (text.isEmpty()) {
                 comp.text = "—"
                 if (!isSelected) comp.foreground = QuoteRenderer.FLAT
-                return comp
+            } else {
+                comp.text = text
             }
-            val hex = QuoteRenderer.hex(if (isSelected) comp.foreground else GROUP_TAG_COLOR)
-            comp.text = "<html><center>" +
-                text.split(GROUP_TAG_SEP).joinToString(GROUP_TAG_SEP) {
-                    "<span style='color:$hex'>${htmlEscape(it)}</span>"
-                } +
-                "</center></html>"
             return comp
         }
     }
 
-    private fun htmlEscape(s: String): String =
-        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
     private companion object {
         /** 分组列多标签分隔符：渲染与点击命中计算共用，保证两者排版一致 */
         const val GROUP_TAG_SEP = " · "
-        val GROUP_TAG_COLOR = JBColor(java.awt.Color(0x2D7FF9), java.awt.Color(0x6EA8FE))
     }
 
     private val allCols get() = listOf(
