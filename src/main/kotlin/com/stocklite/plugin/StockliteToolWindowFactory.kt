@@ -44,7 +44,7 @@ class StockliteToolWindowFactory : ToolWindowFactory {
                 e.presentation.isEnabled = true
             }
             override fun actionPerformed(e: AnActionEvent) {
-                OnboardingDialog(project, panel).show()
+                OnboardingDialog(project, panel, panel.currentComponent()).show()
             }
         }
 

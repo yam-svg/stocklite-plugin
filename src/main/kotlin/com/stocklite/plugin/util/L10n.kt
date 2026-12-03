@@ -837,47 +837,144 @@ object L10n {
 
     // ── 新手指引 ──
     val onbHintTitle    get() = s("${StealthName.pluginName()} 已就绪", "${StealthName.pluginName()} is ready")
-    val onbHintMsg      get() = s("点击右侧「打开设置」齿轮左边的 ? 按钮，随时查看新手指引。",
-                                  "Click the ? button left of the settings gear to open the beginner guide anytime.")
+    val onbHintMsg      get() = s("点击标题栏的 ? 按钮查看新手指引，每个标签页都有专属指引。",
+                                  "Click the ? button in the title bar for the guide; every tab has its own tips.")
     val onbTitle        get() = s("${StealthName.pluginName()} 新手指引", "${StealthName.pluginName()} Beginner Guide")
-    val onbIntro        get() = s("安装时已内置示例行情，照着下面几条点一点就能上手。",
-                                  "Sample watchlists are pre-loaded. Try the tips below to get started.")
-    val onbBtnStockTab  get() = s("去股票页试试", "Go to Stocks")
-    val onbBtnFundTab   get() = s("去基金页试试", "Go to Funds")
+    val onbIntro        get() = s("按标签页查看专属指引。看不到某个标签页时，可在设置里开启对应功能。",
+                                  "Browse the guide by tab. If a tab is missing, enable it in Settings.")
+    val onbBtnStockTab  get() = s("去股票页看看", "Go to Stocks")
+    val onbBtnGlobalTab get() = s("去全球页看看", "Go to Global")
+    val onbBtnFundTab   get() = s("去基金页看看", "Go to Funds")
+    val onbBtnFutureTab get() = s("去期货页看看", "Go to Futures")
+    val onbBtnIpoTab    get() = s("去新股页看看", "Go to IPO")
+    val onbBtnSectorTab get() = s("去板块页看看", "Go to Sectors")
     val onbBtnSettings  get() = s("打开设置",     "Open Settings")
-    val onbTipChart     get() = s("点任意一行的「涨跌幅」单元格（别点列头），在表格下方展开该股票的 K 线/分时图。",
-                                  "Click the Change% cell of a row (not the header) to open its K-line/intraday chart below the table.")
-    val onbTipSummary   get() = s("点表格底部汇总栏，查看总持仓盈亏走势曲线。",
-                                  "Click the summary bar under the table for portfolio P/L trend.")
-    val onbTipTrades    get() = s("右键任意股票行：添加交易记录、查看历史、一键清仓。",
-                                  "Right-click a stock row: add trades, view history, or close the position.")
-    val onbTipAlert     get() = s("右键任意股票行「设置提醒」，到价时 IDE 弹通知。",
-                                  "Right-click a row and choose Set alert to get notified at your price.")
-    val onbTipAi        get() = s("各面板右键选「AI 深度分析」（需先在设置里填 DeepSeek Key）。",
-                                  "Right-click any row for AI deep analysis (add a DeepSeek key in Settings first).")
-    val onbTipSort      get() = s("选中一行后用工具栏 ↑↓ 或直接拖拽排序；点列头可三态排序。",
-                                  "Select a row then use ↑↓ or drag to reorder; click a header for tri-state sort.")
-    val onbTipEtf       get() = s("给股票页右键出现「基金持仓明细」，试试内置的沪深300ETF 510300。",
-                                  "ETF/LOF rows show a Holdings item on right-click — try 510300.")
-    val onbTipStatusBar get() = s("启用后，IDE 底部状态栏常驻显示持仓/今日盈亏，可点击查看明细。",
-                                  "When enabled, the status bar shows holdings/today's P/L — click for details.")
-    val onbTipFundNav   get() = s("场外基金净值更新、今日新股申购也会自动弹通知。",
-                                  "Fund NAV updates and today's IPO subscriptions also pop automatic alerts.")
-    val onbTipToggle    get() = s("设置里可开关板块/新股/美股/日志标签页、提醒类型与图表选项。",
-                                  "Settings toggles: Sectors/IPO/US/Logs tabs, alert types and chart options.")
-    val onbTipImport    get() = s("设置页底部可一键导入/导出全部数据（换机备份），并提交意见反馈。",
-                                  "Settings bottom: one-click import/export for backup, plus feedback.")
-    val onbTChart     get() = s("内嵌 K 线图", "Inline K-line")
-    val onbTSummary   get() = s("总持仓盈亏走势", "Portfolio P/L Trend")
-    val onbTTrades    get() = s("交易记录与清仓", "Trade Records")
-    val onbTAlert     get() = s("到价提醒", "Price Alerts")
-    val onbTSort      get() = s("拖拽排序", "Reorder Rows")
-    val onbTEtf       get() = s("ETF 基金持仓明细", "ETF Holdings")
-    val onbTFund      get() = s("场外基金功能", "Over-the-counter Funds")
-    val onbTStatusBar get() = s("底部状态栏持仓", "Status Bar Holdings")
-    val onbTAi        get() = s("AI 深度分析", "AI Deep Analysis")
-    val onbTToggle    get() = s("功能开关", "Feature Toggles")
-    val onbTImport    get() = s("数据导入导出", "Import / Export")
+    val onbTabGeneral   get() = s("通用", "General")
+    val onbTabStock     get() = s("股票", "Stocks")
+    val onbTabGlobal    get() = s("全球", "Global")
+    val onbTabFund      get() = s("基金", "Funds")
+    val onbTabFuture    get() = s("期货", "Futures")
+    val onbTabIpo       get() = s("新股", "IPO")
+    val onbTabSector    get() = s("板块", "Sectors")
+
+    // 通用
+    val onbN1 get() = s("设置入口与标签页开关", "Settings & Tab Toggles")
+    val onbN1Tip get() = s("标题栏齿轮打开设置；板块/新股/美股/日志等默认关闭的标签页可在这里开启。",
+                           "Open Settings from the gear in the title bar; enable default-off tabs such as Sectors, IPO, US Sectors and Logs here.")
+    val onbN2 get() = s("隐秘模式与插件名", "Stealth Mode & Plugin Name")
+    val onbN2Tip get() = s("标题栏眼睛按钮循环切换隐秘模式；设置里可自定义插件名，防止旁人窥屏。",
+                           "The eye button in the title bar cycles stealth mode; customize the plugin name in Settings to avoid shoulder surfing.")
+    val onbN3 get() = s("AI 能力配置", "AI Setup")
+    val onbN3Tip get() = s("设置里填入 DeepSeek Key 后，可使用底部 AI 分析栏和右键「AI 深度分析」。",
+                           "Add a DeepSeek key in Settings to use the bottom AI bar and right-click AI deep analysis.")
+    val onbN4 get() = s("提醒类型总览", "Alerts Overview")
+    val onbN4Tip get() = s("到价、基金净值、新股申购、封单锐减、新版本和反馈回复都会气泡提醒，类型可在设置里开关。",
+                           "Price, fund NAV, IPO, seal-order shrink, new-version and feedback-reply alerts all pop balloons; toggle them in Settings.")
+    val onbN5 get() = s("数据备份与意见反馈", "Backup & Feedback")
+    val onbN5Tip get() = s("设置页底部可一键导入/导出全部数据（换机备份），也能提交意见反馈。",
+                           "Import/export all data for backup at the bottom of Settings, and send feedback there too.")
+
+    // 股票
+    val onbS1 get() = s("点涨跌幅开 K 线/分时", "Open Chart from Change%")
+    val onbS1Tip get() = s("单击任意一行的「涨跌幅」单元格（不是双击行，也别点列头），图表在表格下方展开；再点同一单元格收起。",
+                           "Single-click a row's Change% cell (not double-click the row, not the header) to open the chart below; click it again to close.")
+    val onbS2 get() = s("图表周期与分钟 K", "Chart Periods & Minute K")
+    val onbS2Tip get() = s("图表顶部可切分时/五日/日/周/月/季/年；A股和港股还支持 30/60/120 分钟 K。",
+                           "Switch Intraday/5-day/Daily/Weekly/Monthly/Quarterly/Yearly at the top; A-shares and HK also support 30/60/120-minute K.")
+    val onbS3 get() = s("图表缩放与双击复位", "Zoom & Double-click Reset")
+    val onbS3Tip get() = s("滚轮缩放、拖动平移，悬浮看数值；双击图表恢复自适应视野。",
+                           "Scroll to zoom, drag to pan and hover for values; double-click the chart to reset the view.")
+    val onbS4 get() = s("图表叠加与时区", "Chart Overlays & Time Zones")
+    val onbS4Tip get() = s("设置里可开关均线、成交量、零轴、均价线和买卖点 B/S；时间轴按交易所时区并对照北京时间。",
+                           "Toggle MA, volume, zero line, VWAP and B/S trade markers in Settings; the axis follows the exchange time zone with a Beijing-time reference.")
+    val onbS5 get() = s("股票详情", "Stock Detail")
+    val onbS5Tip get() = s("右键行 →「股票详情」：换手/量比、股本市值、ETF 净值折溢价、资金博弈和相关板块。",
+                           "Right-click a row > Stock Detail: turnover/volume ratio, shares/market cap, ETF NAV & premium, fund flow and related sectors.")
+    val onbS6 get() = s("行内分时盘口", "Inline Order Book")
+    val onbS6Tip get() = s("右键行 →「行内分时盘口」：A股买卖五档/十档，3 秒刷新，可多行同时展开。",
+                           "Right-click a row > Inline Order Book: A-share 5/10 levels, refreshed every 3s, expandable on multiple rows.")
+    val onbS7 get() = s("总持仓盈亏与日历", "Portfolio P/L & Calendar")
+    val onbS7Tip get() = s("点击表格底部汇总栏，打开「盈亏走势」和「盈亏日历」两个页签。",
+                           "Click the summary bar under the table to open the P/L trend and P/L calendar tabs.")
+    val onbS8 get() = s("交易记录与成本口径", "Trades & Cost Basis")
+    val onbS8Tip get() = s("右键行可添加交易记录、查看历史、一键清仓；设置里可切换加权平均/摊薄成本口径。",
+                           "Right-click a row to add trades, view history or close a position; switch average/diluted cost basis in Settings.")
+    val onbS9 get() = s("汇率折算", "FX Conversion")
+    val onbS9Tip get() = s("币种、市值(CNY)、今日盈亏(CNY)、盈亏(CNY) 列自动折算；设置里可选自动（在岸/离岸）或手动汇率。",
+                           "Currency, CNY value, CNY day P/L and CNY P/L columns convert automatically; choose auto (onshore/offshore) or manual rates in Settings.")
+    val onbS10 get() = s("分组列", "Group Column")
+    val onbS10Tip get() = s("点分组标签按组筛选，点空白处维护分组；右键可勾选多个分组；拖拽行调整顺序。",
+                            "Click a group tag to filter, click blank space to manage groups; right-click to assign multiple groups; drag rows to reorder.")
+    val onbS11 get() = s("批量操作与列表效率", "Bulk Actions & List Efficiency")
+    val onbS11Tip get() = s("Ctrl/Shift 多选后批量删除或改分组，Delete 键删除；支持批量导入、三态排序、搜索过滤和暂停刷新。",
+                            "Ctrl/Shift multi-select to bulk delete or regroup, Delete to remove; supports batch import, tri-state sort, filtering and pause refresh.")
+    val onbS12 get() = s("提醒与状态栏", "Alerts & Status Bar")
+    val onbS12Tip get() = s("右键「设置提醒」待到价通知；封单锐减会提醒；IDE 底部状态栏常驻持仓，点击看明细。",
+                            "Right-click Set Alert for price alerts; seal-order shrink triggers alerts; the IDE status bar shows holdings and opens details on click.")
+    val onbS13 get() = s("隐秘模式与 AI", "Stealth Mode & AI")
+    val onbS13Tip get() = s("标题栏眼睛按钮切换隐秘模式；设置里可改插件名；底部 AI 分析栏和右键 AI 深度分析需先填 DeepSeek Key。",
+                            "Use the eye button for stealth mode; rename the plugin in Settings; the AI bar and deep analysis need a DeepSeek key.")
+    val onbS14 get() = s("ETF、情绪指数与列设置", "ETF, Sentiment Index & Columns")
+    val onbS14Tip get() = s("点 ETF/LOF 名称查看基金持仓明细；可搜索添加同花顺情绪指数 883404；设置里能勾选列、调涨跌配色、导入导出和反馈。",
+                            "Click an ETF/LOF name for fund holdings; add the THS sentiment index 883404 via search; configure columns, colors, import/export and feedback in Settings.")
+
+    // 全球
+    val onbG1 get() = s("市场分类标签", "Market Tabs")
+    val onbG1Tip get() = s("表格上方「全部 / CN / HK / US / 其他」可快速筛选市场。",
+                           "Use All / CN / HK / US / Other above the table to filter markets.")
+    val onbG2 get() = s("点涨跌幅开分时", "Open Intraday from Change%")
+    val onbG2Tip get() = s("单击指数涨跌幅单元格打开分时图；时间轴按交易所时区并对照北京时间。",
+                           "Single-click an index Change% cell to open intraday; the axis follows the exchange time zone with a Beijing-time reference.")
+    val onbG3 get() = s("涨跌家数与涨跌停", "Advancers & Limit Counts")
+    val onbG3Tip get() = s("概览条显示全市场涨跌家数和涨停/跌停数，悬浮可看统计时间。",
+                           "The overview bar shows advancers/decliners and limit-up/down counts; hover for the statistics time.")
+    val onbG4 get() = s("成交额与量能", "Turnover & Volume")
+    val onbG4Tip get() = s("三市成交额、同期放量/缩量、主力净流入和期指持仓都在概览条，悬浮看分市明细。",
+                           "Total turnover, volume change, main inflow and index-futures positions are in the overview bar; hover for per-market details.")
+    val onbG5 get() = s("盘前研判", "Pre-open Forecast")
+    val onbG5Tip get() = s("8:40 初版 / 9:15 终版，给出隐含跳空和全天倾向；悬浮可看历史命中率。",
+                           "First version at 8:40 and final at 9:15 with implied gap and day bias; hover for historical hit rate.")
+    val onbG6 get() = s("市场天气情绪分", "Market Sentiment Score")
+    val onbG6Tip get() = s("按涨跌家数、涨停生态和量能环比打分，冰点~过热五档。",
+                           "Scores market breadth, limit-up ecology and volume change from freezing to overheated.")
+    val onbG7 get() = s("领涨/领跌板块", "Top/Bottom Sectors")
+    val onbG7Tip get() = s("概览条列出 TOP6 板块；点领涨股名称或涨幅可直接看该股分时图。",
+                           "The overview bar lists top/bottom 6 sectors; click a leader name or change to open its intraday chart.")
+    val onbG8 get() = s("指数管理与个性化", "Index Management")
+    val onbG8Tip get() = s("设置里勾选要显示的指数（网络不可达会自动隐藏）；右键可重命名别名、拖拽排序、AI 深度分析。",
+                           "Choose visible indexes in Settings (unreachable ones are hidden); right-click to rename, drag to reorder, or run AI analysis.")
+
+    // 基金
+    val onbF1 get() = s("基金持仓明细", "Fund Holdings")
+    val onbF1Tip get() = s("点基金名称或右键，查看该基金持有的股票明细。",
+                           "Click the fund name or right-click to view its stock holdings.")
+    val onbF2 get() = s("净值 K 线与提醒", "NAV Chart & Alerts")
+    val onbF2Tip get() = s("点「官方涨跌」看日/周/月净值 K 线；净值更新和新股申购会自动气泡提醒；分组列可筛选。",
+                           "Click Official Change for daily/weekly/monthly NAV charts; NAV updates and IPO subscriptions trigger balloons; the group column filters.")
+
+    // 期货
+    val onbU1 get() = s("分时图与重命名", "Intraday & Rename")
+    val onbU1Tip get() = s("点涨跌幅单元格看分时图；右键可重命名合约、复制代码或打开浏览器。",
+                           "Click a Change% cell for intraday; right-click to rename the contract, copy its code or open the browser.")
+    val onbU2 get() = s("分组与外盘合约", "Groups & Global Contracts")
+    val onbU2Tip get() = s("分组列可筛选和维护，拖拽行排序；内置纳指100、布伦特原油等外盘默认合约。",
+                           "Filter and manage groups from the group column, drag to reorder; built-in global contracts include Nasdaq 100 and Brent crude.")
+
+    // 新股
+    val onbI1 get() = s("申购日历与标记", "IPO Calendar & Marking")
+    val onbI1Tip get() = s("右键申购行可加入自选、标记已申购；悬浮发行市盈率可与行业市盈率对比。新股页默认关闭，可在设置里开启。",
+                           "Right-click a subscription row to add it to watchlist or mark as applied; hover the issue P/E to compare with the industry. The IPO tab is off by default; enable it in Settings.")
+    val onbI2 get() = s("次新股与申购提醒", "Recent IPOs & Alerts")
+    val onbI2Tip get() = s("次新股点涨跌幅可看分时图；今日有新股申购时会自动气泡提醒。",
+                           "Click a recent IPO's Change% for intraday; today's subscriptions trigger automatic balloons.")
+
+    // 板块
+    val onbC1 get() = s("分类与搜索", "Categories & Search")
+    val onbC1Tip get() = s("顶部可切换行业/概念/地域板块，搜索框可快速过滤。板块页默认关闭，可在设置里开启。",
+                           "Switch between industry/concept/region categories at the top and filter quickly with search. The Sectors tab is off by default; enable it in Settings.")
+    val onbC2 get() = s("领涨股联动", "Leader Chart")
+    val onbC2Tip get() = s("点领涨股名称或涨幅，直接在下方打开该股分时图。",
+                           "Click a leader's name or change to open its intraday chart below.")
 
     // ── 聊天室 ──
     val tabChat          get() = s("聊天", "Chat")

@@ -155,6 +155,9 @@ class StocklitePanel : JPanel(BorderLayout()),
         syncTabStrip()
     }
 
+    /** 当前选中的标签页组件：新手指引据此定位到对应的指引页 */
+    fun currentComponent(): JComponent = (tabs.selectedComponent as? JComponent) ?: stockPanel
+
     /**
      * 供新手指引跳转标签页：按组件反查下标（可开关 tab 顺序会变，不能按下标定位）。
      * @return false 表示该标签页因功能开关未启用而不在选项卡中，调用方应改为引导去设置开启
