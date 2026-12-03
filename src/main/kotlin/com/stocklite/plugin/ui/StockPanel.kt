@@ -296,7 +296,9 @@ class StockPanel : JPanel(BorderLayout()),
     /** 汇率更新后重算汇总与 CNY 列（回调可能来自后台线程，统一切回 EDT） */
     private val fxListener = FxRateService.Listener {
         SwingUtilities.invokeLater {
-            tableModel.fireTableDataChanged()
+            // 不能 fireTableDataChanged：挂了 RowSorter 时会走 allRowsChanged 分支，清空自定义行高与选中，
+            // 展开的盘口行会被压回默认高度、面板盖住后续行。只更新行值以保留行高与选中。
+            if (rows.isNotEmpty()) tableModel.fireTableRowsUpdated(0, rows.size - 1)
             updateSummary()
         }
     }
@@ -428,6 +430,9 @@ class StockPanel : JPanel(BorderLayout()),
         applyRenderers()
         restoreColumnWidths()
         installColumnWidthListener()
+        // fireTableStructureChanged 会重置全部自定义行高：恢复展开行高度并重新锚定面板
+        adjustRowHeights()
+        reanchorInlineBookPanels()
     }
 
     // 注意：columnModel.getColumn(i) 的 i 是视图序号，而 visibleCols 是模型序号；
