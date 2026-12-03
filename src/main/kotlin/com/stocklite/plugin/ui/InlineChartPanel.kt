@@ -1518,13 +1518,17 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     var price=priceMap[p.time];
     var pct=pctMap[p.time];
     var bar=barByTime[p.time];
-    // 五日：按当日昨收算涨跌幅；日内 baseline：val 已是相对昨收的涨跌幅；其他折线图：逐 bar
+    // 五日：按当日昨收算涨跌幅；日内 baseline：val 已是相对昨收的涨跌幅；
+    // 加密日内无昨收：以 24h 窗口首点为基准算累计涨跌（与标题/行情表 24h 同口径）；其他折线图：逐 bar
     var chgPct=IS5D
       ?((bar&&bar.prec!=null&&bar.prec>0&&price!=null)?((price-bar.prec)/bar.prec*100):null)
-      :(HAS?val:pct);
+      :(HAS?val
+        :((ISINTRADAY&&price!=null&&raw.length>0&&raw[0].price>0)
+          ?((price-raw[0].price)/raw[0].price*100)
+          :pct));
     var col=chgPct!=null?(chgPct>=0?UP:DN):'#cdd6f4';
     var sign=chgPct!=null&&chgPct>=0?'+':'';
-    var priceTxt=price!=null?((HAS_OHLC||HAS||IS5D)?price.toFixed(3):((price>=0?'+':'')+price.toFixed(2))):null;
+    var priceTxt=price!=null?((HAS_OHLC||HAS||IS5D)?price.toFixed(3):(ISINTRADAY?price.toFixed(2):((price>=0?'+':'')+price.toFixed(2)))):null;
     var avgTxt=avgMap[p.time]!=null?'&nbsp;&nbsp;<span style="color:'+AVG_COL+'">$lblAvg <b>'+avgMap[p.time].toFixed(3)+'</b></span>':'';
     tip.innerHTML='<span style="color:#888aaa">'+ts+'</span>'
       +(chgPct!=null?'&nbsp;&nbsp;<b style="color:'+col+'">'+sign+chgPct.toFixed(2)+'%</b>':'')

@@ -201,12 +201,50 @@ object ChartDataService {
         return withApproxAvg(fetchYahooIntraday(yahooSymbol))
     }
 
-    /** 加密日内分时：Bitget 1 分钟 K → 备源 Gate.io，返回当日 UTC 分钟点 */
+    /**
+     * 加密日内分时：滚动 24 小时窗口，与行情表 24h 涨跌幅 / 24h 最高最低同口径。
+     * 1 分钟线单次最多 1000 根（约 16.7 小时），需按时间分页补齐 24 小时；
+     * 分页不可用（源忽略 endTime 等）时退回 5 分钟粒度一次取满整窗口。
+     */
     fun getCryptoIntraday(symbol: String): List<ChartPoint> {
         val pair = MarketDataService.normCryptoSymbol(symbol)
-        val pts = fetchCryptoCandlesBitget(pair, "1min", 1000)
+        val startSec = System.currentTimeMillis() / 1000 / 60 * 60 - 24 * 3600
+        val pts = fetchCryptoIntradayBitget(pair, startSec)
         if (pts.isNotEmpty()) return pts
-        return fetchCryptoCandlesGate(pair, "1m", 1000)
+        return fetchCryptoIntradayGate(pair, startSec)
+    }
+
+    private fun fetchCryptoIntradayBitget(pair: String, startSec: Long): List<ChartPoint> {
+        val page1 = fetchCryptoCandlesBitget(pair, "1min", 1000)
+        if (page1.isEmpty()) return emptyList()
+        val merged = if (page1.first().time > startSec) {
+            val page2 = fetchCryptoCandlesBitget(pair, "1min", 1000,
+                endTimeMs = page1.first().time * 1000 - 1_000)
+            (page2 + page1).distinctBy { it.time }.sortedBy { it.time }
+        } else page1
+        val window = merged.filter { it.time >= startSec }
+        if (window.isNotEmpty() && window.first().time <= startSec + 60) return window
+        return fetchCryptoCandlesBitget(pair, "5min", 1000)
+            .filter { it.time >= startSec }
+            .ifEmpty { window }
+    }
+
+    private fun fetchCryptoIntradayGate(pair: String, startSec: Long): List<ChartPoint> {
+        val toSec = System.currentTimeMillis() / 1000 / 60 * 60
+        val page1 = fetchCryptoCandlesGate(pair, "1m", 1000,
+            fromSec = toSec - 999 * 60, toSec = toSec)
+        if (page1.isEmpty()) return emptyList()
+        val merged = if (page1.first().time > startSec) {
+            val to2 = page1.first().time - 60
+            val page2 = fetchCryptoCandlesGate(pair, "1m", 1000,
+                fromSec = to2 - 999 * 60, toSec = to2)
+            (page2 + page1).distinctBy { it.time }.sortedBy { it.time }
+        } else page1
+        val window = merged.filter { it.time >= startSec }
+        if (window.isNotEmpty() && window.first().time <= startSec + 60) return window
+        return fetchCryptoCandlesGate(pair, "5m", 1000, fromSec = startSec, toSec = toSec)
+            .filter { it.time >= startSec }
+            .ifEmpty { window }
     }
 
     /**
@@ -1373,10 +1411,12 @@ object ChartDataService {
     // ── 加密 K 线（Bitget / Gate.io 公开接口）─────────────────────────
 
     /** Bitget candles 行格式：[ts(ms), open, high, low, close, baseVol, quoteVol, …]，返回升序 */
-    private fun fetchCryptoCandlesBitget(pair: String, granularity: String, limit: Int): List<ChartPoint> {
+    private fun fetchCryptoCandlesBitget(pair: String, granularity: String, limit: Int,
+                                         endTimeMs: Long? = null): List<ChartPoint> {
         val sym = pair.replace("_", "")
+        val end = endTimeMs?.let { "&endTime=$it" } ?: ""
         val raw = HttpUtil.get(
-            "https://api.bitget.com/api/v2/spot/market/candles?symbol=$sym&granularity=$granularity&limit=$limit",
+            "https://api.bitget.com/api/v2/spot/market/candles?symbol=$sym&granularity=$granularity&limit=$limit$end",
             label = "加密K线/Bitget") ?: return emptyList()
         return try {
             val arr = JSONObject(raw).optJSONArray("data") ?: return emptyList()
@@ -1397,9 +1437,14 @@ object ChartDataService {
     }
 
     /** Gate.io candlesticks 行格式：[ts(s), quoteVol, close, high, low, open, baseVol, finished]，返回升序 */
-    private fun fetchCryptoCandlesGate(pair: String, interval: String, limit: Int): List<ChartPoint> {
+    private fun fetchCryptoCandlesGate(pair: String, interval: String, limit: Int,
+                                       fromSec: Long? = null, toSec: Long? = null): List<ChartPoint> {
+        val range = buildString {
+            if (fromSec != null) append("&from=$fromSec")
+            if (toSec != null) append("&to=$toSec")
+        }
         val raw = HttpUtil.get(
-            "https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=$pair&interval=$interval&limit=$limit",
+            "https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=$pair&interval=$interval&limit=$limit$range",
             label = "加密K线/Gate.io") ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
