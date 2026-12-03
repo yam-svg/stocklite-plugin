@@ -88,7 +88,8 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
             }
             return lbl
         }
-        val totalCost   = h.sumOf { if (it.rate > 0) it.cost * it.qty * it.rate else 0.0 }
+        // 摊薄口径下净投入可能为负：汇总收益率的分母只累计正成本，避免负数抵消
+        val totalCost   = h.sumOf { if (it.rate > 0) (it.cost * it.qty * it.rate).coerceAtLeast(0.0) else 0.0 }
         val totalPnlPct = if (totalCost > 0) totalPnl / totalCost * 100.0 else 0.0
 
         summaryPanel.add(JLabel("总市值 ${Fmt.value(totalValue)}"))

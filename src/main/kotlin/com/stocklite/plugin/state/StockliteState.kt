@@ -72,6 +72,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     // ── 名称列同时显示代码（如 贵州茅台 (sh600519)）──
     var showStockCodeInName: Boolean = false
 
+    // ── 持仓成本显示口径（AVG=移动加权平均，卖出不改成本；DILUTED=摊薄成本，按累计净投入重算，可能为负）──
+    var costBasisMode: String = COST_BASIS_AVG
+
     // ── 行内「分时盘口」展开的股票 id（跨重启保留）──
     var expandedBookIds: MutableList<String> = ArrayList()
 
@@ -912,6 +915,10 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     companion object {
         const val CUSTOM_UP_DEFAULT   = "#E53935"
         const val CUSTOM_DOWN_DEFAULT = "#2E9D4F"
+
+        /** 成本显示口径：移动加权平均 / 摊薄成本 */
+        const val COST_BASIS_AVG     = "AVG"
+        const val COST_BASIS_DILUTED = "DILUTED"
 
         /** 股票默认可见列（未配置过列设置时；分组列需在设置中手动开启） */
         val DEFAULT_STOCK_COLUMNS = setOf("name", "price", "changePercent")

@@ -432,6 +432,16 @@ object L10n {
     val settingsCustomDown  get() = s("下跌:",               "Down:")
     val settingsColorPreview get() = s("方案预览:",           "Preview:")
     val btnResetDefault     get() = s("恢复默认",            "Reset")
+    // ── 持仓成本口径 ──
+    val settingsCostBasis get() = s("持仓成本口径", "Position Cost Basis")
+    val settingsCostBasisAvg get() = s("加权平均成本（卖出不改变成本价）",
+                                       "Weighted average (selling keeps cost)")
+    val settingsCostBasisDiluted get() = s("摊薄成本（卖出后按净投入重算，可能为负）",
+                                           "Diluted (recomputed after selling, may be negative)")
+    val settingsCostBasisTip get() = s(
+        "摊薄成本 =（累计买入金额 − 累计卖出金额）÷ 当前持仓；卖出盈利超过剩余成本时显示为负数。只影响成本价、盈亏与收益率展示，不修改持仓数据。",
+        "Diluted cost = (cumulative buys − cumulative sells) ÷ current position; can be negative after profit-taking. Display only; stored data is unchanged."
+    )
     val settingsNoColor     get() = s("无颜色",              "No color")
     val settingsRefreshIntervals get() = s("刷新间隔",       "Refresh Intervals")
     val settingsStockInterval    get() = s("股票（秒）:",     "Stocks (sec):")

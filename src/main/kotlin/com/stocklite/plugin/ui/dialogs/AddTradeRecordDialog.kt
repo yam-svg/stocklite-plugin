@@ -2,6 +2,7 @@ package com.stocklite.plugin.ui.dialogs
 
 import com.intellij.openapi.ui.DialogWrapper
 import com.stocklite.plugin.state.StockData
+import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StealthName
 import java.awt.*
@@ -43,8 +44,15 @@ class AddTradeRecordDialog(
             例：持有 100 股成本 50，再买 50 股 @ 60，<br>
             新均价 = (100×50 + 50×60) / 150 = <b style='color:#aaaacc'>53.33</b>
             </div></html>"""
+        } else if (StockliteState.getInstance().costBasisMode == StockliteState.COST_BASIS_DILUTED) {
+            // 卖出（摊薄口径）
+            """<html><div style='width:300px;color:#888aaa'>
+            <b style='color:#aaaacc'>卖出</b>：减少持仓数量，摊薄成本按累计净投入重算。<br>
+            卖出盈利超过剩余成本时，摊薄成本可能为负；<br>
+            可在设置 → 持仓成本口径中切换显示方式。
+            </div></html>"""
         } else {
-            // 卖出
+            // 卖出（加权平均口径）
             """<html><div style='width:300px;color:#888aaa'>
             <b style='color:#aaaacc'>卖出</b>：减少持仓数量，成本价保持不变。<br>
             今日盈亏 = (现价 - 成本价) × 持仓数量，<br>

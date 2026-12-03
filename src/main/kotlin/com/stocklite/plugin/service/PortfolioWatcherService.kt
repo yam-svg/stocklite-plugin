@@ -63,6 +63,9 @@ class PortfolioWatcherService : Disposable {
         }
     }
 
+    /** 成本口径等设置变更后立即按最近行情重算状态栏 */
+    fun refreshNow() = recomputeWithLastQuotes()
+
     /** 汇率变化后按最近一次行情重算状态栏（不重新拉行情） */
     private fun recomputeWithLastQuotes() {
         val quotes = lastQuotes
@@ -85,7 +88,7 @@ class PortfolioWatcherService : Disposable {
                 PortfolioStatusWidget.HoldingRow(
                     name      = r.stock.name,        symbol    = r.stock.symbol,
                     qty       = r.stock.quantity,     price     = r.quote?.price ?: 0.0,
-                    cost      = r.stock.costPrice,    changePct = r.quote?.changePercent ?: 0.0,
+                    cost      = r.cost,               changePct = r.quote?.changePercent ?: 0.0,
                     pnl       = r.totalPnl,           todayPnl  = r.todayPnl,
                     currency  = r.currency,           rate      = r.rate ?: 0.0
                 )

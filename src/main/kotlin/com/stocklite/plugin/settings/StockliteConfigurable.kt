@@ -9,6 +9,7 @@ import com.intellij.ui.table.JBTable
 import com.stocklite.plugin.service.ChatService
 import com.stocklite.plugin.service.FeedbackService
 import com.stocklite.plugin.service.FxRateService
+import com.stocklite.plugin.service.PortfolioWatcherService
 import com.stocklite.plugin.service.UsageStatsService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.PortfolioStatusWidget
@@ -49,6 +50,15 @@ class StockliteConfigurable : Configurable {
         "NONE"     to JRadioButton(L10n.settingsNoColor)
     )
     init { ButtonGroup().also { g -> colorRadios.values.forEach { g.add(it) } } }
+
+    // 持仓成本口径（AVG=加权平均；DILUTED=摊薄成本）
+    private val costBasisRadios = linkedMapOf(
+        "AVG"     to JRadioButton(L10n.settingsCostBasisAvg),
+        "DILUTED" to JRadioButton(L10n.settingsCostBasisDiluted).apply {
+            toolTipText = L10n.settingsCostBasisTip
+        }
+    )
+    init { ButtonGroup().also { g -> costBasisRadios.values.forEach { g.add(it) } } }
 
     // 自定义配色（一对涨/跌色，浅色与深色主题共用；点色块自动选中"自定义"）
     private val customUpButton = JButton().apply {
@@ -428,6 +438,16 @@ class StockliteConfigurable : Configurable {
         }, gbc)
         gbc.gridy = row++
         panel.add(fxStatusLabel, gbc)
+
+        // ── 持仓成本口径 ──
+        sep(L10n.settingsCostBasis, row); row += 2
+        costBasisRadios.values.forEach { rb ->
+            gbc.gridy = row++; gbc.insets = Insets(2, 8, 2, 8)
+            panel.add(rb, gbc)
+        }
+        gbc.gridy = row++; gbc.insets = Insets(0, 8, 4, 8)
+        panel.add(JLabel("<html><font color='gray' size='2'>${L10n.settingsCostBasisTip}</font></html>"), gbc)
+        gbc.insets = Insets(2, 8, 2, 8)
 
         // ── 功能开关（按用途分组，灰体小标题 + 缩进复选框）──
         sep(L10n.settingsFeatures, row); row += 2
@@ -809,6 +829,8 @@ class StockliteConfigurable : Configurable {
         val sv = state.effectiveStockColumns()
         val fv = state.effectiveFundColumns()
         val selectedScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
+        val selectedCostBasis = costBasisRadios.entries.firstOrNull { it.value.isSelected }?.key
+            ?: StockliteState.COST_BASIS_AVG
         val selectedLang   = langRadios.entries.firstOrNull  { it.value.isSelected }?.key ?: "ZH"
         val selectedStealth = stealthRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "OFF"
         val stateUpColor    = QuoteRenderer.parseHex(state.customUpColor, Color(0xE53935))
@@ -817,6 +839,7 @@ class StockliteConfigurable : Configurable {
                fundBoxes.any  { (k, cb) -> cb.isSelected != fv.contains(k) } ||
                stockShowCodeCheckBox.isSelected != state.showStockCodeInName ||
                selectedScheme != state.colorScheme ||
+               selectedCostBasis != state.costBasisMode ||
                pendingCustomUp != stateUpColor ||
                pendingCustomDown != stateDownColor ||
                selectedLang   != state.language ||
@@ -881,6 +904,7 @@ class StockliteConfigurable : Configurable {
         val prevRenameEnabled = state.stealthRenameEnabled
         val prevStealthName = state.stealthDisplayName
         val prevFxKey = "${state.fxEnabled}|${state.fxMode}|${state.fxRateBasis}|${state.fxManualUsdCny}|${state.fxManualHkdCny}"
+        val prevCostBasis = state.costBasisMode
         // 所有设置字段在跨进程事务内一次性「读远端 → 改内存 → 立即落盘」：
         // 避免改完只置脏、延迟落盘期间被另一窗口的并发写入通过 syncLocked 覆盖回旧值。
         state.mutation {
@@ -895,6 +919,8 @@ class StockliteConfigurable : Configurable {
             state.columnSelectionV2 = true
             state.showStockCodeInName = stockShowCodeCheckBox.isSelected
             state.colorScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
+            state.costBasisMode = costBasisRadios.entries.firstOrNull { it.value.isSelected }?.key
+                ?: StockliteState.COST_BASIS_AVG
             state.customUpColor   = colorToHex(pendingCustomUp)
             state.customDownColor = colorToHex(pendingCustomDown)
             state.language    = langRadios.entries.firstOrNull  { it.value.isSelected }?.key ?: "ZH"
@@ -953,6 +979,7 @@ class StockliteConfigurable : Configurable {
         // 汇率设置改动后立即生效：手动模式重算、实时模式清缓存并重新拉取
         val newFxKey = "${state.fxEnabled}|${state.fxMode}|${state.fxRateBasis}|${state.fxManualUsdCny}|${state.fxManualHkdCny}"
         if (newFxKey != prevFxKey) FxRateService.onSettingsChanged()
+        if (prevCostBasis != state.costBasisMode) PortfolioWatcherService.getInstance().refreshNow()
         updateFxStatusLabel()
         // 关闭状态栏组件后立即清空其渲染数据，避免残留
         if (!state.enablePortfolioStatusBar) PortfolioStatusWidget.update(0.0, 0.0, 0.0, emptyList())
@@ -991,6 +1018,8 @@ class StockliteConfigurable : Configurable {
         pendingCustomUp   = QuoteRenderer.parseHex(state.customUpColor, Color(0xE53935))
         pendingCustomDown = QuoteRenderer.parseHex(state.customDownColor, Color(0x2E9D4F))
         (colorRadios[state.colorScheme] ?: colorRadios["RED_UP"])?.isSelected = true
+        (costBasisRadios[state.costBasisMode] ?: costBasisRadios[StockliteState.COST_BASIS_AVG])
+            ?.isSelected = true
         updateCustomColorUI()
         (langRadios[state.language]     ?: langRadios["ZH"])?.isSelected = true
         (stealthRadios[state.stealthMode] ?: stealthRadios["OFF"])?.isSelected = true

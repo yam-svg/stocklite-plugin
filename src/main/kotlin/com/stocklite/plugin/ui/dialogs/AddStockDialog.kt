@@ -15,6 +15,7 @@ import com.stocklite.plugin.ui.InlineChartPanel
 import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.util.L10n
+import com.stocklite.plugin.util.PortfolioCalc
 import java.awt.*
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
@@ -190,7 +191,9 @@ class AddStockDialog(
         val qtyComp: JComponent
         if (isEditMode) {
             val s = existingStock!!
-            val costValueLbl = JLabel(s.costPrice.toString())
+            fun displayCost() =
+                PortfolioCalc.displayCost(s, StockliteState.getInstance().getTradeRecordsForStock(s.id))
+            val costValueLbl = JLabel(Fmt.price(displayCost()))
             val tradeLink = JButton("<html><u>${L10n.btnTradeHistory}</u></html>").apply {
                 isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
@@ -199,7 +202,7 @@ class AddStockDialog(
                 toolTipText = L10n.tradeEditHint
                 addActionListener {
                     TradeHistoryDialog(s) {
-                        costValueLbl.text = s.costPrice.toString()
+                        costValueLbl.text = Fmt.price(displayCost())
                         qtyValueLbl.text  = s.quantity.toString()
                     }.show()
                 }

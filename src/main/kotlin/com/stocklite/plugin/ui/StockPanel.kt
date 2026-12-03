@@ -185,7 +185,9 @@ class StockPanel : JPanel(BorderLayout()),
             groupTagsOf(s).joinToString(GROUP_TAG_SEP) { it.second }
         },
         ColDef("quantity",     L10n.colQty,       QuoteColumnType.QTY)      { s, _  -> s.quantity },
-        ColDef("cost",         L10n.colCost,      QuoteColumnType.PRICE)    { s, _  -> s.costPrice },
+        ColDef("cost",         L10n.colCost,      QuoteColumnType.PRICE)    { s, _  ->
+            PortfolioCalc.displayCost(s, state.getTradeRecordsForStock(s.id))
+        },
         ColDef("price",        L10n.colPrice,     QuoteColumnType.PRICE)    { _, q  -> q?.price ?: 0.0 },
         ColDef("currency",     L10n.colCurrency,  QuoteColumnType.PLAIN)    { s, _  -> PortfolioCalc.currencyOf(s.symbol) },
         ColDef("changePercent",L10n.colChangePct, QuoteColumnType.PCT)      { _, q  ->
@@ -206,19 +208,13 @@ class StockPanel : JPanel(BorderLayout()),
         },
         ColDef("dayPnlCny",    L10n.colDayPnlCny, QuoteColumnType.PNL)      { s, q  -> PortfolioCalc.dayPnlCny(s, q) },
         ColDef("pnl",          L10n.colPnl,       QuoteColumnType.PNL)      { s, q  ->
-            val p = q?.price ?: 0.0
-            val unrealized = if (p > 0) (p - s.costPrice) * s.quantity else 0.0
-            MarketTimeUtil.calcRealizedPnl(state.getTradeRecordsForStock(s.id)) + unrealized
+            PortfolioCalc.totalPnl(s, q, state.getTradeRecordsForStock(s.id))
         },
         ColDef("pnlCny",       L10n.colPnlCny,    QuoteColumnType.PNL)      { s, q  ->
             PortfolioCalc.totalPnlCny(s, q, state.getTradeRecordsForStock(s.id))
         },
         ColDef("pnlPercent",   L10n.colPnlPct,   QuoteColumnType.PCT)      { s, q  ->
-            val p = q?.price ?: 0.0
-            val unrealized = if (p > 0) (p - s.costPrice) * s.quantity else 0.0
-            val totalPnl = MarketTimeUtil.calcRealizedPnl(state.getTradeRecordsForStock(s.id)) + unrealized
-            val costBasis = s.costPrice * s.quantity
-            if (costBasis > 0) totalPnl / costBasis * 100.0 else 0.0
+            PortfolioCalc.pnlPercent(s, q, state.getTradeRecordsForStock(s.id))
         },
     )
 
@@ -760,9 +756,11 @@ class StockPanel : JPanel(BorderLayout()),
             sb.appendLine("现价：${"%.3f".format(q.price)}")
             sb.appendLine("涨跌幅：$sign${"%.2f".format(q.changePercent)}%")
             sb.appendLine("昨收：${"%.3f".format(q.prevClose)}")
-            if (s.costPrice > 0) {
-                sb.appendLine("持仓成本：${"%.3f".format(s.costPrice)}")
-                val pnlPct = (q.price - s.costPrice) / s.costPrice * 100
+            val records = state.getTradeRecordsForStock(s.id)
+            val cost = PortfolioCalc.displayCost(s, records)
+            if (cost != 0.0) {
+                sb.appendLine("持仓成本：${"%.3f".format(cost)}")
+                val pnlPct = PortfolioCalc.pnlPercent(s, q, records)
                 val pSign  = if (pnlPct >= 0) "+" else ""
                 sb.appendLine("持仓盈亏：$pSign${"%.2f".format(pnlPct)}%")
             }
@@ -1199,7 +1197,7 @@ class StockPanel : JPanel(BorderLayout()),
                 PortfolioStatusWidget.HoldingRow(
                     name      = r.stock.name,     symbol    = r.stock.symbol,
                     qty       = r.stock.quantity, price     = r.quote?.price ?: 0.0,
-                    cost      = r.stock.costPrice, changePct = r.quote?.changePercent ?: 0.0,
+                    cost      = r.cost,            changePct = r.quote?.changePercent ?: 0.0,
                     pnl       = r.totalPnl,       todayPnl  = r.todayPnl,
                     currency  = r.currency,       rate      = r.rate ?: 0.0
                 )
@@ -1330,14 +1328,15 @@ class StockPanel : JPanel(BorderLayout()),
             for ((s, q) in holdings) {
                 val chgSign = if (q!!.changePercent >= 0) "+" else ""
                 val price   = q.price
-                val pnl     = if (price > 0) (price - s.costPrice) * s.quantity else 0.0
-                val pnlPct  = if (price > 0 && s.costPrice > 0)
-                                  (price - s.costPrice) / s.costPrice * 100.0 else 0.0
+                val records = state.getTradeRecordsForStock(s.id)
+                val pnl     = PortfolioCalc.totalPnl(s, q, records)
+                val pnlPct  = PortfolioCalc.pnlPercent(s, q, records)
                 val pnlSign = if (pnl >= 0) "+" else ""
                 sb.appendLine(
                     "- ${s.name}(${s.symbol}): ${"%.3f".format(price)}  " +
                     "$chgSign${"%.2f".format(q.changePercent)}%  " +
-                    "成本${"%.3f".format(s.costPrice)}  持仓${"%.0f".format(s.quantity)}股  " +
+                    "成本${"%.3f".format(PortfolioCalc.displayCost(s, records))}  " +
+                    "持仓${"%.0f".format(s.quantity)}股  " +
                     "盈亏$pnlSign${"%.2f".format(pnl)}($pnlSign${"%.2f".format(pnlPct)}%)"
                 )
             }
