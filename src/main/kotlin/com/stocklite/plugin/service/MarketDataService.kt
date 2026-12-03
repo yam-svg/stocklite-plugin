@@ -2635,11 +2635,14 @@ object MarketDataService {
         return if (top != null && bottom != null && top.isNotEmpty() && bottom.isNotEmpty()) top to bottom else null
     }
 
-    // ── A股板块行情（行业/概念/地域全量列表，东财 clist 同一接口族） ──
+    // ── A股板块行情（行业/概念/地域全量列表，东财 clist 主源 + 腾讯板块排行备源） ──
+
+    /** 板块数据源：东财 BK 代码与详情页，腾讯备源在部分网络下东财 clist 被整段拒答时启用 */
+    enum class SectorSource { EM, TX }
 
     /** A股板块行情条目。fsT 对应东财板块分类：1=地域 2=行业 3=概念 */
     data class AStockSector(
-        val code: String,           // 板块代码，如 BK0475
+        val code: String,           // 板块代码，东财 BK0475 / 腾讯 pt01801120
         val name: String,
         val price: Double,          // 板块指数点位，缺失为 NaN
         val changePct: Double,      // 涨跌幅%
@@ -2648,10 +2651,18 @@ object MarketDataService {
         val upCount: Int,           // 板块内上涨家数
         val downCount: Int,         // 板块内下跌家数
         val leaderName: String,     // 领涨股名称
-        val leaderCode: String,     // 领涨股代码（f140），用于点击弹走势图
-        val leaderMarket: Int,      // 领涨股市场（f141）：1=沪 0=深，北交所按代码前缀判断
-        val leaderPct: Double       // 领涨股涨幅%
-    )
+        val leaderCode: String,     // 领涨股代码（东财 f140 / 腾讯 lzg.code 去前缀），用于点击弹走势图
+        val leaderMarket: Int,      // 领涨股市场（1=沪 0=深），北交所按代码前缀判断
+        val leaderPct: Double,      // 领涨股涨幅%
+        val source: SectorSource = SectorSource.EM
+    ) {
+        /** 板块详情页：东财按 BK 代码拼，腾讯备源用其 mstats 板块列表页 */
+        val detailUrl: String
+            get() = when (source) {
+                SectorSource.EM -> "https://quote.eastmoney.com/bk/90.$code.html"
+                SectorSource.TX -> "https://stockapp.finance.qq.com/mstats/#mod=list&id=$code&module=pt"
+            }
+    }
 
     // 60秒新鲜度与大盘概览同节奏；该接口偶发限流断连，沿用 StaleCache 的失败兜底窗口
     // 覆盖休市时段（收盘后东财仍返回收盘数据，真正取不到时靠旧值撑住界面）
@@ -2662,37 +2673,83 @@ object MarketDataService {
         3 to StaleCache<List<AStockSector>>(sectorListTtl.first, sectorListTtl.second)
     )
 
-    /** 板块全量行情（t: 1地域/2行业/3概念）。缓存新鲜时不发请求；失败时兜底期内沿用旧值 */
-    fun getSectorQuotes(fsT: Int): List<AStockSector>? =
-        sectorListCaches[fsT]?.getOrFetch { fetchSectorList(fsT) }
+    /** 东财板块整段失败后的冷却期：期间直接走腾讯备源，避免每轮刷新都空等重试 */
+    private const val EM_SECTOR_COOLDOWN_MS = 10 * 60_000L
+    @Volatile private var emSectorRetryAt = 0L
+
+    /** 已缓存的板块列表（不论新鲜度，不触发网络）。用于切换分类时立即出旧数据 */
+    fun getSectorQuotesCached(fsT: Int): List<AStockSector>? = sectorListCaches[fsT]?.peek()
 
     /**
-     * 抓取一个分类的板块列表。实测该接口对直连请求随机断连（HTTP 层握手失败，约七成请求
-     * 被拒，数字镜像域名同样如此），且大分页（pz>=500）易触发连坐封禁；因此：
-     * 单页固定 100 条按 pn 翻页（概念板块 500+ 条）、上限 12 页防死循环；
-     * 每页失败间隔 1.2 秒重试一次（背靠背重试无意义），页间留 400ms 缓和。
-     * 中途断连时返回已取到的部分——接口按涨跌幅降序返回，已取部分即板块榜头部，
-     * 状态栏"共 N 个"如实反映条数，面板 60 秒轮询下一轮自动补全。
+     * 板块全量行情（t: 1地域/2行业/3概念）。缓存新鲜时不发请求；失败时兜底期内沿用旧值。
+     * @param force 用户手动刷新：忽略新鲜度强制重取
      */
+    fun getSectorQuotes(fsT: Int, force: Boolean = false): List<AStockSector>? =
+        sectorListCaches[fsT]?.getOrFetch(force) { fetchSectorList(fsT) }
+
+    /** 东财失败（整段拒答）时冷却期内直接走腾讯，其余情况以东财为主 */
     private fun fetchSectorList(fsT: Int): List<AStockSector>? {
+        val now = System.currentTimeMillis()
+        if (now >= emSectorRetryAt) {
+            val em = fetchEastmoneySectorList(fsT)
+            if (em != null) {
+                emSectorRetryAt = 0
+                return em
+            }
+            // 线程中断（插件卸载/面板销毁）不算接口故障，不触发冷却
+            if (Thread.currentThread().isInterrupted) return null
+            emSectorRetryAt = now + EM_SECTOR_COOLDOWN_MS
+        }
+        return fetchTencentSectorList(fsT)
+    }
+
+    /**
+     * 东财板块列表。实测该接口对直连请求随机断连（HTTP 层握手失败，约七成请求被拒，
+     * 数字镜像域名同样如此），且大分页（pz>=500）易触发连坐封禁；因此单页固定 100 条。
+     * 首屏页拿到 total 后，其余页并发抓取（3 路），每页失败间隔 0.8 秒重试一次。
+     * 中途断连时返回已取到的部分——接口按涨跌幅降序返回，已取部分即板块榜头部。
+     */
+    private fun fetchEastmoneySectorList(fsT: Int): List<AStockSector>? {
         val fields = "f2,f3,f8,f12,f14,f62,f104,f105,f128,f136,f140,f141"
-        val result = ArrayList<AStockSector>()
-        var total = Int.MAX_VALUE
-        var page = 1
-        while (result.size < total && page <= 12) {
-            if (page > 1) runCatching { Thread.sleep(400) }
+        val pageSize = 100
+
+        fun fetchPage(page: Int): JSONObject? {
             val url = "https://push2.eastmoney.com/api/qt/clist/get" +
-                "?pn=$page&pz=100&po=1&np=1&fltt=2&invt=2&fid=f3&fs=m:90+t:$fsT&fields=$fields"
+                "?pn=$page&pz=$pageSize&po=1&np=1&fltt=2&invt=2&fid=f3&fs=m:90+t:$fsT&fields=$fields"
             var raw = HttpUtil.get(url, referer = "https://data.eastmoney.com/", label = "板块行情")
             if (raw == null) {
-                if (runCatching { Thread.sleep(1200) }.isFailure) break   // 线程中断（插件卸载）时收尾返回已取部分
+                if (runCatching { Thread.sleep(800) }.isFailure) return null
                 raw = HttpUtil.get(url, referer = "https://data.eastmoney.com/", label = "板块行情")
             }
-            val data = try { raw?.let { JSONObject(it).optJSONObject("data") } } catch (_: Exception) { null }
-            val diff = data?.optJSONArray("diff")
-            if (diff == null || diff.length() == 0)
-                return if (page == 1 || result.isEmpty()) null else result
-            if (page == 1) total = data.optInt("total", 0)
+            return try { raw?.let { JSONObject(it).optJSONObject("data") } } catch (_: Exception) { null }
+        }
+
+        val first = fetchPage(1) ?: return null
+        val firstDiff = first.optJSONArray("diff") ?: return null
+        if (firstDiff.length() == 0) return null
+        val total = first.optInt("total", 0)
+        val pageCount = ((total + pageSize - 1) / pageSize).coerceIn(1, 12)
+
+        val pages = ArrayList<JSONObject>(pageCount)
+        pages.add(first)
+        if (pageCount > 1) {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(3, pageCount - 1))
+            try {
+                val futures = (2..pageCount).map { p ->
+                    p to pool.submit<JSONObject?> { fetchPage(p) }
+                }
+                for ((_, f) in futures) {
+                    runCatching { f.get(20, java.util.concurrent.TimeUnit.SECONDS) }
+                        .getOrNull()?.let { pages.add(it) }
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+
+        val result = ArrayList<AStockSector>()
+        for (data in pages) {
+            val diff = data.optJSONArray("diff") ?: continue
             for (i in 0 until diff.length()) {
                 val o = diff.optJSONObject(i) ?: continue
                 val code = o.optString("f12", "")
@@ -2712,9 +2769,86 @@ object MarketDataService {
                     leaderPct = o.optDouble("f136", Double.NaN)
                 ))
             }
-            page++
         }
         return result.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * 腾讯板块排行备源（东财 clist 在部分网络被整段拒答时启用）。
+     * 分类：dy 地域 / hy2 细分行业 / gn 概念；单页最多 200 条，offset 翻页。
+     * 接口默认按点位排序，这里统一按涨跌幅降序缓存，缺页时保留的也是板块榜头部。
+     * 字段：zxj 点位、zdf 涨跌幅、hsl 换手率、zljlr 主力净流入(万元)、
+     *       zgb "上涨家数/总家数"、lzg 领涨股。
+     */
+    private fun fetchTencentSectorList(fsT: Int): List<AStockSector>? {
+        val boardType = when (fsT) {
+            1 -> "dy"
+            2 -> "hy2"
+            3 -> "gn"
+            else -> return null
+        }
+        val pageSize = 200
+        val result = ArrayList<AStockSector>()
+        var total = Int.MAX_VALUE
+        var offset = 0
+        var failed = 0
+        while (result.size < total && offset < 2000) {
+            val url = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/pt/getRank" +
+                "?board_type=$boardType&sort_type=price&direct=down&offset=$offset&count=$pageSize"
+            var raw = HttpUtil.get(url, label = "板块行情(腾讯)")
+            if (raw == null) {
+                if (runCatching { Thread.sleep(300) }.isFailure) break
+                raw = HttpUtil.get(url, label = "板块行情(腾讯)")
+            }
+            val data = try { raw?.let { JSONObject(it).optJSONObject("data") } } catch (_: Exception) { null }
+            val arr = data?.optJSONArray("rank_list")
+            if (arr == null) {
+                // 单页失败跳过继续取后续页，连续两页失败才放弃
+                if (++failed >= 2) break
+                offset += pageSize
+                continue
+            }
+            failed = 0
+            if (arr.length() == 0) break
+            if (total == Int.MAX_VALUE) total = data.optInt("total", 0).takeIf { it > 0 } ?: arr.length()
+            for (i in 0 until arr.length()) {
+                parseTencentSector(arr.optJSONObject(i) ?: continue)?.let { result.add(it) }
+            }
+            offset += pageSize
+        }
+        return result
+            .sortedWith(compareByDescending { if (it.changePct.isFinite()) it.changePct else Double.NEGATIVE_INFINITY })
+            .takeIf { it.isNotEmpty() }
+    }
+
+    /** 腾讯板块行 → AStockSector（字段取值见 fetchTencentSectorList 注释） */
+    internal fun parseTencentSector(o: JSONObject): AStockSector? {
+        val code = o.optString("code", "")
+        val name = o.optString("name", "")
+        if (code.isEmpty() || name.isEmpty()) return null
+        val leader = o.optJSONObject("lzg")
+        val leaderRawCode = leader?.optString("code", "") ?: ""
+        val (up, down) = o.optString("zgb", "").split("/").let { parts ->
+            val upCnt = parts.getOrNull(0)?.toIntOrNull() ?: 0
+            val totalCnt = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            upCnt to (totalCnt - upCnt).coerceAtLeast(0)
+        }
+        return AStockSector(
+            code = code,
+            // 申万二级行业名带 Ⅱ/Ⅲ 后缀，去掉后与东财行业板块的常见叫法一致
+            name = name.removeSuffix("Ⅱ").removeSuffix("Ⅲ"),
+            price = o.optDouble("zxj", Double.NaN),
+            changePct = o.optDouble("zdf", Double.NaN),
+            turnoverRate = o.optDouble("hsl", Double.NaN),
+            mainInflow = (o.optDouble("zljlr", 0.0) * 10_000).takeIf { it.isFinite() } ?: 0.0,
+            upCount = up,
+            downCount = down,
+            leaderName = leader?.optString("name", "") ?: "",
+            leaderCode = leaderRawCode.removePrefix("sh").removePrefix("sz").removePrefix("bj"),
+            leaderMarket = if (leaderRawCode.startsWith("sh")) 1 else 0,
+            leaderPct = leader?.optDouble("zdf", Double.NaN) ?: Double.NaN,
+            source = SectorSource.TX
+        )
     }
 
     /** 主力资金净流入（沪深两市合计），单位元，负数为净流出 */
@@ -2843,13 +2977,16 @@ object MarketDataService {
      *   避免接口偶发失败/限流时界面频繁跳"--"；超过兜底期才返回 null。
      */
     private class StaleCache<T>(private val freshTtlMs: Long, private val staleTtlMs: Long) {
-        private var value: T? = null
-        private var time = 0L
+        // value/time 跨线程（池化线程写入、EDT 读取 peek）访问，必须保证可见性
+        @Volatile private var value: T? = null
+        @Volatile private var time = 0L
         /** 最后一次成功获取到新鲜数据的时间戳（毫秒），0 表示从未成功 */
         val lastSuccessTime: Long get() = time
-        fun getOrFetch(fetch: () -> T?): T? {
+        /** 读取已缓存值（不论新鲜度），永不发起网络请求 */
+        fun peek(): T? = value
+        fun getOrFetch(force: Boolean = false, fetch: () -> T?): T? {
             val now = System.currentTimeMillis()
-            if (value != null && now - time < freshTtlMs) return value
+            if (!force && value != null && now - time < freshTtlMs) return value
             val fresh = fetch()
             if (fresh != null) { value = fresh; time = now; return fresh }
             return if (value != null && now - time < staleTtlMs) value else null
