@@ -12,6 +12,7 @@ import com.stocklite.plugin.service.FxRateService
 import com.stocklite.plugin.service.PortfolioWatcherService
 import com.stocklite.plugin.service.UsageStatsService
 import com.stocklite.plugin.state.StockliteState
+import com.stocklite.plugin.state.TradeFeeProfileData
 import com.stocklite.plugin.ui.PortfolioStatusWidget
 import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.ui.dialogs.ChatAgreementDialog
@@ -59,6 +60,40 @@ class StockliteConfigurable : Configurable {
         }
     )
     init { ButtonGroup().also { g -> costBasisRadios.values.forEach { g.add(it) } } }
+
+    // ── 交易费用（按市场三套方案，费用实时计入成本与盈亏）──
+    private val feeMarketKeys = listOf(
+        StockliteState.FEE_MARKET_CN, StockliteState.FEE_MARKET_HK, StockliteState.FEE_MARKET_US
+    )
+
+    /** 编辑中的单市场费用方案（文本缓冲；切换市场时先存后取） */
+    private class PendingFeeProfile(
+        var commissionPercent: String = "0",
+        var minCommission: String = "0",
+        var stampDutyPercent: String = "0",
+        var stampDutySide: String = StockliteState.FEE_SIDE_SELL,
+        var transferPercent: String = "0",
+        var regulatoryPercent: String = "0"
+    )
+
+    private val tradeFeeEnabledCheckBox = JBCheckBox(L10n.settingsTradeFeeEnabled)
+    private val tradeFeeMarketCombo = JComboBox(arrayOf(
+        L10n.settingsFeeMarketCn, L10n.settingsFeeMarketHk, L10n.settingsFeeMarketUs
+    ))
+    private val feeCommissionField   = JBTextField(7)
+    private val feeMinCommissionField = JBTextField(7)
+    private val feeStampField        = JBTextField(7)
+    private val feeStampSideCombo    = JComboBox(arrayOf(
+        L10n.settingsFeeSideSell, L10n.settingsFeeSideBoth, L10n.settingsFeeSideBuy
+    ))
+    private val feeTransferField     = JBTextField(7)
+    private val feeRegulatoryField   = JBTextField(7)
+    private val feeMarketNoteLabel   = JLabel(" ").apply {
+        font = font.deriveFont(11f); foreground = Color.GRAY
+    }
+    private val feeResetDefaultsBtn  = JButton(L10n.settingsFeeResetDefaults)
+    private val pendingFeeProfiles = linkedMapOf<String, PendingFeeProfile>()
+    private var loadingFeeProfile = false
 
     // 自定义配色（一对涨/跌色，浅色与深色主题共用；点色块自动选中"自定义"）
     private val customUpButton = JButton().apply {
@@ -448,6 +483,43 @@ class StockliteConfigurable : Configurable {
         gbc.gridy = row++; gbc.insets = Insets(0, 8, 4, 8)
         panel.add(JLabel("<html><font color='gray' size='2'>${L10n.settingsCostBasisTip}</font></html>"), gbc)
         gbc.insets = Insets(2, 8, 2, 8)
+
+        // ── 交易费用（按市场方案：佣金/印花税/过户费/规费，计入成本与盈亏）──
+        sep(L10n.settingsTradeFee, row); row += 2
+        gbc.gridy = row++; gbc.insets = Insets(2, 8, 2, 8)
+        panel.add(tradeFeeEnabledCheckBox, gbc)
+        gbc.gridy = row++
+        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsFeeMarket)); add(tradeFeeMarketCombo)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFeeCommission)); add(feeCommissionField)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFeeMinCommission)); add(feeMinCommissionField)
+        }, gbc)
+        gbc.gridy = row++
+        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsFeeStamp)); add(feeStampField)
+            add(Box.createHorizontalStrut(4))
+            add(JLabel(L10n.settingsFeeStampSide)); add(feeStampSideCombo)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFeeTransfer)); add(feeTransferField)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFeeRegulatory)); add(feeRegulatoryField)
+        }, gbc)
+        gbc.gridy = row++
+        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(feeResetDefaultsBtn)
+            add(Box.createHorizontalStrut(8))
+            add(feeMarketNoteLabel)
+        }, gbc)
+        gbc.gridy = row++; gbc.insets = Insets(0, 8, 4, 8)
+        panel.add(JLabel("<html><font color='gray' size='2'>${L10n.settingsFeeTip}</font></html>"), gbc)
+        gbc.insets = Insets(2, 8, 2, 8)
+
+        // 市场切换先保存当前输入再载入目标市场；费率变更由 apply() 统一落盘并重算
+        tradeFeeMarketCombo.addActionListener { switchFeeMarket() }
+        feeResetDefaultsBtn.addActionListener { resetCurrentFeeMarketDefaults() }
+        tradeFeeEnabledCheckBox.addActionListener { updateFeeFieldState() }
 
         // ── 功能开关（按用途分组，灰体小标题 + 缩进复选框）──
         sep(L10n.settingsFeatures, row); row += 2
@@ -840,6 +912,8 @@ class StockliteConfigurable : Configurable {
                stockShowCodeCheckBox.isSelected != state.showStockCodeInName ||
                selectedScheme != state.colorScheme ||
                selectedCostBasis != state.costBasisMode ||
+               tradeFeeEnabledCheckBox.isSelected != state.tradeFeeEnabled ||
+               feeProfilesModified(state) ||
                pendingCustomUp != stateUpColor ||
                pendingCustomDown != stateDownColor ||
                selectedLang   != state.language ||
@@ -905,6 +979,8 @@ class StockliteConfigurable : Configurable {
         val prevStealthName = state.stealthDisplayName
         val prevFxKey = "${state.fxEnabled}|${state.fxMode}|${state.fxRateBasis}|${state.fxManualUsdCny}|${state.fxManualHkdCny}"
         val prevCostBasis = state.costBasisMode
+        val prevFeeKey = feeSettingsKey(state)
+        val newFeeProfiles = buildFeeProfiles()
         // 所有设置字段在跨进程事务内一次性「读远端 → 改内存 → 立即落盘」：
         // 避免改完只置脏、延迟落盘期间被另一窗口的并发写入通过 syncLocked 覆盖回旧值。
         state.mutation {
@@ -921,6 +997,8 @@ class StockliteConfigurable : Configurable {
             state.colorScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
             state.costBasisMode = costBasisRadios.entries.firstOrNull { it.value.isSelected }?.key
                 ?: StockliteState.COST_BASIS_AVG
+            state.tradeFeeEnabled  = tradeFeeEnabledCheckBox.isSelected
+            state.tradeFeeProfiles = newFeeProfiles
             state.customUpColor   = colorToHex(pendingCustomUp)
             state.customDownColor = colorToHex(pendingCustomDown)
             state.language    = langRadios.entries.firstOrNull  { it.value.isSelected }?.key ?: "ZH"
@@ -979,7 +1057,11 @@ class StockliteConfigurable : Configurable {
         // 汇率设置改动后立即生效：手动模式重算、实时模式清缓存并重新拉取
         val newFxKey = "${state.fxEnabled}|${state.fxMode}|${state.fxRateBasis}|${state.fxManualUsdCny}|${state.fxManualHkdCny}"
         if (newFxKey != prevFxKey) FxRateService.onSettingsChanged()
-        if (prevCostBasis != state.costBasisMode) PortfolioWatcherService.getInstance().refreshNow()
+        // 费率变更后按新方案重算全部历史持仓（成本价/已实现盈亏），再统一刷新状态栏与面板
+        val feeChanged = feeSettingsKey(state) != prevFeeKey
+        if (feeChanged) state.recalcAllFromTradeRecords()
+        if (prevCostBasis != state.costBasisMode || feeChanged)
+            PortfolioWatcherService.getInstance().refreshNow()
         updateFxStatusLabel()
         // 关闭状态栏组件后立即清空其渲染数据，避免残留
         if (!state.enablePortfolioStatusBar) PortfolioStatusWidget.update(0.0, 0.0, 0.0, emptyList())
@@ -1020,6 +1102,17 @@ class StockliteConfigurable : Configurable {
         (colorRadios[state.colorScheme] ?: colorRadios["RED_UP"])?.isSelected = true
         (costBasisRadios[state.costBasisMode] ?: costBasisRadios[StockliteState.COST_BASIS_AVG])
             ?.isSelected = true
+        // 交易费用：回填启用状态与各市场方案（默认停在 A股）
+        tradeFeeEnabledCheckBox.isSelected = state.tradeFeeEnabled
+        loadingFeeProfile = true
+        try {
+            tradeFeeMarketCombo.selectedIndex = 0
+        } finally {
+            loadingFeeProfile = false
+        }
+        feeMarketKeys.forEach { key -> pendingFeeProfiles[key] = toPending(state.feeProfileOf(key)) }
+        loadFeeFields(StockliteState.FEE_MARKET_CN)
+        updateFeeFieldState()
         updateCustomColorUI()
         (langRadios[state.language]     ?: langRadios["ZH"])?.isSelected = true
         (stealthRadios[state.stealthMode] ?: stealthRadios["OFF"])?.isSelected = true
@@ -1106,6 +1199,146 @@ class StockliteConfigurable : Configurable {
 
     private fun updateFxStatusLabel() {
         fxStatusLabel.text = FxRateService.statusText()
+    }
+
+    // ── 交易费用分组辅助 ──
+
+    private fun currentFeeMarketKey(): String =
+        feeMarketKeys.getOrElse(tradeFeeMarketCombo.selectedIndex) { StockliteState.FEE_MARKET_CN }
+
+    /** 把当前输入框内容存回所选市场的缓冲 */
+    private fun stashFeeFields() {
+        if (loadingFeeProfile) return
+        val key = currentFeeMarketKey()
+        val p = pendingFeeProfiles.getOrPut(key) { PendingFeeProfile() }
+        p.commissionPercent = feeCommissionField.text.trim()
+        p.minCommission     = feeMinCommissionField.text.trim()
+        p.stampDutyPercent  = feeStampField.text.trim()
+        p.stampDutySide     = feeSideKey(feeStampSideCombo.selectedIndex)
+        p.transferPercent   = feeTransferField.text.trim()
+        p.regulatoryPercent = feeRegulatoryField.text.trim()
+    }
+
+    private fun switchFeeMarket() {
+        stashFeeFields()
+        loadFeeFields(currentFeeMarketKey())
+    }
+
+    private fun loadFeeFields(market: String) {
+        loadingFeeProfile = true
+        try {
+            val p = pendingFeeProfiles.getOrPut(market) { PendingFeeProfile() }
+            feeCommissionField.text  = p.commissionPercent
+            feeMinCommissionField.text = p.minCommission
+            feeStampField.text       = p.stampDutyPercent
+            feeStampSideCombo.selectedIndex = feeSideIndex(p.stampDutySide)
+            feeTransferField.text    = p.transferPercent
+            feeRegulatoryField.text  = p.regulatoryPercent
+            feeMarketNoteLabel.text =
+                "<html><font color='gray' size='2'>${feeMarketNote(market)}</font></html>"
+        } finally {
+            loadingFeeProfile = false
+        }
+    }
+
+    private fun feeSideIndex(side: String): Int = when (side) {
+        StockliteState.FEE_SIDE_BOTH -> 1
+        StockliteState.FEE_SIDE_BUY  -> 2
+        else -> 0
+    }
+
+    private fun feeSideKey(index: Int): String = when (index) {
+        1 -> StockliteState.FEE_SIDE_BOTH
+        2 -> StockliteState.FEE_SIDE_BUY
+        else -> StockliteState.FEE_SIDE_SELL
+    }
+
+    private fun feeMarketNote(market: String): String = when (market) {
+        StockliteState.FEE_MARKET_HK -> L10n.settingsFeeMarketNoteHk
+        StockliteState.FEE_MARKET_US -> L10n.settingsFeeMarketNoteUs
+        else -> L10n.settingsFeeMarketNoteCn
+    }
+
+    private fun resetCurrentFeeMarketDefaults() {
+        val market = currentFeeMarketKey()
+        pendingFeeProfiles[market] = toPending(StockliteState.defaultFeeProfile(market))
+        loadFeeFields(market)
+    }
+
+    private fun toPending(p: TradeFeeProfileData) = PendingFeeProfile(
+        fmtFeeNumber(p.commissionPercent),
+        fmtFeeNumber(p.minCommission),
+        fmtFeeNumber(p.stampDutyPercent),
+        p.stampDutySide,
+        fmtFeeNumber(p.transferPercent),
+        fmtFeeNumber(p.regulatoryPercent)
+    )
+
+    /** 去掉末尾无意义的 0（0.00541 → "0.00541"），避免 isModified 因格式反复触发 */
+    private fun fmtFeeNumber(v: Double): String =
+        if (v <= 0.0) "0"
+        else java.math.BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
+
+    private fun parseFeeNumber(text: String): Double =
+        text.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+
+    private fun updateFeeFieldState() {
+        val on = tradeFeeEnabledCheckBox.isSelected
+        tradeFeeMarketCombo.isEnabled  = on
+        feeCommissionField.isEnabled   = on
+        feeMinCommissionField.isEnabled = on
+        feeStampField.isEnabled        = on
+        feeStampSideCombo.isEnabled    = on
+        feeTransferField.isEnabled     = on
+        feeRegulatoryField.isEnabled   = on
+        feeResetDefaultsBtn.isEnabled  = on
+    }
+
+    /** 由文本缓冲构建待保存的方案列表（apply 落盘用） */
+    private fun buildFeeProfiles(): MutableList<TradeFeeProfileData> {
+        stashFeeFields()
+        val state = StockliteState.getInstance()
+        return feeMarketKeys.mapTo(ArrayList()) { key ->
+            // 未经 reset 的兜底：按已保存方案初始化，避免把费率清零
+            val p = pendingFeeProfiles.getOrPut(key) { toPending(state.feeProfileOf(key)) }
+            TradeFeeProfileData().apply {
+                market = key
+                commissionPercent = parseFeeNumber(p.commissionPercent)
+                minCommission     = parseFeeNumber(p.minCommission)
+                stampDutyPercent  = parseFeeNumber(p.stampDutyPercent)
+                stampDutySide     = p.stampDutySide
+                transferPercent   = parseFeeNumber(p.transferPercent)
+                regulatoryPercent = parseFeeNumber(p.regulatoryPercent)
+            }
+        }
+    }
+
+    /** 费用设置指纹：仅当启用状态或任一费率变化时才触发历史重算 */
+    private fun feeSettingsKey(state: StockliteState): String = buildString {
+        append(state.tradeFeeEnabled)
+        for (key in feeMarketKeys) {
+            val p = state.feeProfileOf(key)
+            append('|').append(p.commissionPercent).append(',').append(p.minCommission)
+                .append(',').append(p.stampDutyPercent).append(',').append(p.stampDutySide)
+                .append(',').append(p.transferPercent).append(',').append(p.regulatoryPercent)
+        }
+    }
+
+    private fun feeProfilesModified(state: StockliteState): Boolean {
+        stashFeeFields()
+        for (key in feeMarketKeys) {
+            val pend = pendingFeeProfiles[key] ?: continue
+            val cur  = state.feeProfileOf(key)
+            fun diff(a: String, b: Double) = Math.abs(parseFeeNumber(a) - b) > 1e-9
+            if (diff(pend.commissionPercent, cur.commissionPercent) ||
+                diff(pend.minCommission, cur.minCommission) ||
+                diff(pend.stampDutyPercent, cur.stampDutyPercent) ||
+                diff(pend.transferPercent, cur.transferPercent) ||
+                diff(pend.regulatoryPercent, cur.regulatoryPercent) ||
+                pend.stampDutySide != cur.stampDutySide
+            ) return true
+        }
+        return false
     }
 
     /** Tavily Key 行跟随联网搜索开关显示/隐藏 */

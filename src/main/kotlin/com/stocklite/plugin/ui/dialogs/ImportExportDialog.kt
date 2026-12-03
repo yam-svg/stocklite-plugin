@@ -189,6 +189,21 @@ class ImportExportDialog : DialogWrapper(true) {
                 state.fundVisibleColumns.forEach { arr.put(it) }
             })
             put("columnSelectionV2",      state.columnSelectionV2)
+            // 交易费用方案（费用为动态计算，随配置一起迁移）
+            put("tradeFeeEnabled",        state.tradeFeeEnabled)
+            put("tradeFeeProfiles", JSONArray().also { arr ->
+                state.tradeFeeProfiles.forEach { p ->
+                    arr.put(JSONObject().apply {
+                        put("market",            p.market)
+                        put("commissionPercent", p.commissionPercent)
+                        put("minCommission",     p.minCommission)
+                        put("stampDutyPercent",  p.stampDutyPercent)
+                        put("stampDutySide",     p.stampDutySide)
+                        put("transferPercent",   p.transferPercent)
+                        put("regulatoryPercent", p.regulatoryPercent)
+                    })
+                }
+            })
         })
 
         return root.toString(2)
@@ -389,6 +404,28 @@ class ImportExportDialog : DialogWrapper(true) {
             }
             // 旧备份没有该字段：保持 false，导入后仍按旧版"固定列 + 可选列"合并
             if (s.has("columnSelectionV2")) state.columnSelectionV2 = s.getBoolean("columnSelectionV2")
+            // 交易费用方案
+            if (s.has("tradeFeeEnabled")) state.tradeFeeEnabled = s.getBoolean("tradeFeeEnabled")
+            s.optJSONArray("tradeFeeProfiles")?.let { arr ->
+                val profiles = ArrayList<TradeFeeProfileData>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    profiles.add(TradeFeeProfileData().apply {
+                        market            = o.optString("market", "CN")
+                        commissionPercent = o.optDouble("commissionPercent", 0.0)
+                        minCommission     = o.optDouble("minCommission", 0.0)
+                        stampDutyPercent  = o.optDouble("stampDutyPercent", 0.0)
+                        stampDutySide     = o.optString("stampDutySide", "SELL")
+                        transferPercent   = o.optDouble("transferPercent", 0.0)
+                        regulatoryPercent = o.optDouble("regulatoryPercent", 0.0)
+                    })
+                }
+                state.tradeFeeProfiles = profiles
+            }
+            // 费用方案随备份迁移后按新方案重算历史（嵌套事务直接执行，通知延迟到落盘后）
+            if (s.has("tradeFeeEnabled") || s.has("tradeFeeProfiles")) {
+                state.recalcAllFromTradeRecords()
+            }
         }
     }
 }

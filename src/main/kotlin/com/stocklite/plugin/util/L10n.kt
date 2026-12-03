@@ -449,6 +449,53 @@ object L10n {
         "摊薄成本 =（累计买入金额 − 累计卖出金额）÷ 当前持仓；卖出盈利超过剩余成本时显示为负数。只影响成本价、盈亏与收益率展示，不修改持仓数据。",
         "Diluted cost = (cumulative buys − cumulative sells) ÷ current position; can be negative after profit-taking. Display only; stored data is unchanged."
     )
+    // ── 交易费用（设置页）──
+    val settingsTradeFee get() = s("交易费用（按市场）", "Trading Fees (per market)")
+    val settingsTradeFeeEnabled get() = s(
+        "启用交易费用（佣金、印花税等计入成本与盈亏）",
+        "Enable trading fees (commission, stamp duty etc. in cost & P&L)"
+    )
+    val settingsFeeMarket     get() = s("市场:",       "Market:")
+    val settingsFeeMarketCn   get() = s("A股",        "A-shares")
+    val settingsFeeMarketHk   get() = s("港股",        "HK")
+    val settingsFeeMarketUs   get() = s("美股",        "US")
+    val settingsFeeCommission get() = s("佣金率（%）:", "Commission (%):")
+    val settingsFeeMinCommission get() = s("最低佣金:", "Min commission:")
+    val settingsFeeStamp      get() = s("印花税率（%）:", "Stamp duty (%):")
+    val settingsFeeStampSide  get() = s("收取方向:",    "Charged on:")
+    val settingsFeeSideSell   get() = s("卖出单边",    "Sell only")
+    val settingsFeeSideBoth   get() = s("买卖双向",    "Both sides")
+    val settingsFeeSideBuy    get() = s("买入单边",    "Buy only")
+    val settingsFeeTransfer   get() = s("过户费率（%）:", "Transfer fee (%):")
+    val settingsFeeRegulatory get() = s("规费率（%）:",   "Regulatory fee (%):")
+    val settingsFeeResetDefaults get() = s("恢复该市场默认", "Reset market defaults")
+    val settingsFeeMarketNoteCn get() = s(
+        "A股默认：佣金万2.5（最低5元）、印花税卖出万5、过户费双向万0.1、规费（经手费+证管费）双向万0.541",
+        "CN defaults: 2.5bp commission (min ¥5), 5bp stamp duty on sell, 0.1bp transfer fee both ways, 0.541bp regulatory fee both ways"
+    )
+    val settingsFeeMarketNoteHk get() = s(
+        "港股默认：佣金万3（最低3港元）、印花税0.1%双向、规费≈交易费+征费+结算费 0.01035%双向",
+        "HK defaults: 3bp commission (min HK$3), 0.1% stamp duty both ways, ~0.01035% levies both ways"
+    )
+    val settingsFeeMarketNoteUs get() = s(
+        "美股默认：零佣金，SEC 规费 0.00278% 卖出单边（填入印花税项）",
+        "US defaults: zero commission, SEC fee 0.278bp on sell (set via stamp duty)"
+    )
+    val settingsFeeTip get() = s(
+        "费率以百分比填写（万2.5 填 0.025），金额按该市场交易币种计；佣金双向收取且不低于最低佣金；" +
+            "印花税按所选方向收取；过户费、规费双向收取。费用实时计入成本价、已实现盈亏与收益率，不修改交易记录；" +
+            "修改费率后全部历史交易按新费率重算。",
+        "Rates are in percent (2.5bp = 0.025); amounts are in the market's trade currency. Commission applies both ways " +
+            "with a minimum; stamp duty follows the selected side; transfer & regulatory fees apply both ways. Fees are applied " +
+            "live to cost, realized P&L and returns without modifying trade records; changes recalculate all history."
+    )
+    val feeCommissionShort get() = s("佣金", "Commission")
+    val feeStampShort      get() = s("印花税", "Stamp")
+    val feeTransferShort   get() = s("过户费", "Transfer")
+    val feeRegulatoryShort get() = s("规费", "Regulatory")
+    fun tradeFeeEstimate(total: String, parts: String) =
+        s("预计交易费用 $total（$parts）", "Est. trading fees $total ($parts)")
+    fun tradeFeeSum(total: String) = s("费用合计 $total", "Fees $total")
     val settingsNoColor     get() = s("无颜色",              "No color")
     val settingsRefreshIntervals get() = s("刷新间隔",       "Refresh Intervals")
     val settingsStockInterval    get() = s("股票（秒）:",     "Stocks (sec):")
@@ -600,15 +647,28 @@ object L10n {
     val colTradeType      get() = s("类型",              "Type")
     val colTradePrice     get() = s("价格",              "Price")
     val colTradeQty       get() = s("数量",              "Qty")
+    val colTradeFee       get() = s("费用",              "Fee")
     val colTradeNote      get() = s("备注",              "Note")
     val dlgTradeDateLbl   get() = s("交易日期:",          "Trade Date:")
+    val btnNowTrade       get() = s("现在",              "Now")
+    val btnClearTime      get() = s("清除",              "Clear")
+    val datePickerTip     get() = s("点击选择日期",       "Click to pick a date")
+    val timePickerTip     get() = s(
+        "点击选择时间（可选，未选择时只精确到日）",
+        "Click to pick a time (optional; without it the trade is date-only)"
+    )
+    val timePickerHour    get() = s("时",                "Hour")
+    val timePickerMinute  get() = s("分",                "Minute")
+    val tradeTimeTip      get() = s(
+        "价格与日期确定后会自动按成交价匹配当日分时走势填入时间；手动选择的时间不会被覆盖。",
+        "After price and date are set, the time auto-fills from the day's trend at that price; manually picked times are kept."
+    )
     val dlgTradeTypeLbl   get() = s("交易类型:",          "Trade Type:")
     val dlgTradePriceLbl  get() = s("成交价格:",          "Price:")
     val dlgTradeQtyLbl    get() = s("成交数量:",          "Quantity:")
     val dlgTradeNoteLbl   get() = s("备注(可选):",        "Note (optional):")
     fun validationTradePricePositive()  = s("成交价格必须大于 0", "Trade price must be > 0")
     fun validationTradeQtyPositive()    = s("成交数量必须大于 0", "Trade quantity must be > 0")
-    fun validationTradeDateInvalid()    = s("日期格式不正确（yyyy-MM-dd）", "Invalid date format (yyyy-MM-dd)")
     fun validationFxDisabled() = s(
         "汇率折算已关闭，暂不能按人民币录入；请先在设置中开启汇率折算。",
         "FX conversion is disabled; enable it in Settings before entering CNY amounts."

@@ -2,6 +2,7 @@ package com.stocklite.plugin.service
 
 import com.stocklite.plugin.state.StockData
 import com.stocklite.plugin.state.TradeRecordData
+import com.stocklite.plugin.util.TradeFeeCalc
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -99,13 +100,17 @@ object PnlChartService {
     private fun replay(pos: Position, r: TradeRecordData) {
         when (r.tradeType) {
             "BUY" -> {
+                val buyFee = TradeFeeCalc.feeFor("BUY", r.price, r.quantity, r.symbol).total
                 val newQty = pos.qty + r.quantity
-                pos.cost = if (newQty > 0) (pos.cost * pos.qty + r.price * r.quantity) / newQty else r.price
+                pos.cost = if (newQty > 0) (pos.cost * pos.qty + r.price * r.quantity + buyFee) / newQty else r.price
                 pos.qty  = newQty
             }
             "SELL" -> {
                 val actualSell = minOf(r.quantity, pos.qty)
-                if (actualSell > 0) pos.realized += (r.price - pos.cost) * actualSell
+                if (actualSell > 0) {
+                    val sellFee = TradeFeeCalc.feeFor("SELL", r.price, actualSell, r.symbol).total
+                    pos.realized += (r.price - pos.cost) * actualSell - sellFee
+                }
                 pos.qty = (pos.qty - r.quantity).coerceAtLeast(0.0)
             }
             "ADJUST" -> pos.cost = r.price

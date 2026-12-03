@@ -121,14 +121,16 @@ object PortfolioCalc {
             when (r.tradeType) {
                 "BUY" -> {
                     qty += r.quantity
-                    basis += r.price * r.quantity
+                    basis += r.price * r.quantity +
+                        TradeFeeCalc.feeFor("BUY", r.price, r.quantity, r.symbol).total
                     seen = true
                 }
                 "SELL" -> {
                     val sold = minOf(r.quantity, qty)
                     if (sold <= 0.0) continue
                     val sellPrice = if (r.price > 0) r.price else basis / qty
-                    basis -= sellPrice * sold
+                    basis -= sellPrice * sold -
+                        TradeFeeCalc.feeFor("SELL", r.price, sold, r.symbol).total
                     qty -= sold
                     seen = true
                 }

@@ -73,13 +73,17 @@ object MarketTimeUtil {
         for (r in sorted) {
             when (r.tradeType) {
                 "BUY" -> {
+                    val buyFee = TradeFeeCalc.feeFor("BUY", r.price, r.quantity, r.symbol).total
                     val newQty = qty + r.quantity
-                    cost = if (newQty > 0) (cost * qty + r.price * r.quantity) / newQty else r.price
+                    cost = if (newQty > 0) (cost * qty + r.price * r.quantity + buyFee) / newQty else r.price
                     qty = newQty
                 }
                 "SELL" -> {
                     val actualSell = minOf(r.quantity, qty)
-                    if (actualSell > 0) realized += (r.price - cost) * actualSell
+                    if (actualSell > 0) {
+                        val sellFee = TradeFeeCalc.feeFor("SELL", r.price, actualSell, r.symbol).total
+                        realized += (r.price - cost) * actualSell - sellFee
+                    }
                     qty = (qty - r.quantity).coerceAtLeast(0.0)
                 }
                 "ADJUST" -> cost = r.price
@@ -116,10 +120,13 @@ object MarketTimeUtil {
             val todayNetSell = todayRecords.filter { it.tradeType == "SELL" }.sumOf { it.quantity }
             // 今日操作前的历史持仓（昨收基准）
             val historyQty = (s.quantity - todayNetBuy + todayNetSell).coerceAtLeast(0.0)
-            // 今日买入逐笔计算
+            // 今日买入逐笔计算（买入费用即时侵蚀今日盈亏）
             val todayBuyPnl = todayRecords
                 .filter { it.tradeType == "BUY" }
-                .sumOf { r -> (q.price - r.price) * r.quantity }
+                .sumOf { r ->
+                    (q.price - r.price) * r.quantity -
+                        TradeFeeCalc.feeFor("BUY", r.price, r.quantity, r.symbol).total
+                }
             return q.change * historyQty + todayBuyPnl
         }
 

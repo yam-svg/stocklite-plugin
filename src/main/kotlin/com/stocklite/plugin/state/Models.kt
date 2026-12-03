@@ -487,6 +487,26 @@ class TradeRecordData {
 }
 
 /**
+ * 交易费用方案（按市场）。费率统一以百分比存储（0.025 表示万 2.5），
+ * 金额（最低佣金）以该市场交易币种计。费用不写入交易记录，按当前方案实时计算。
+ */
+class TradeFeeProfileData {
+    var market: String = "CN"              // "CN" | "HK" | "US"
+    /** 佣金费率（%，买卖双向） */
+    var commissionPercent: Double = 0.0
+    /** 最低佣金（该市场币种；0 = 不设下限） */
+    var minCommission: Double = 0.0
+    /** 印花税率（%） */
+    var stampDutyPercent: Double = 0.0
+    /** 印花税收取方向："SELL" 卖出单边 | "BOTH" 双向 | "BUY" 买入单边 */
+    var stampDutySide: String = "SELL"
+    /** 过户费率（%，双向） */
+    var transferPercent: Double = 0.0
+    /** 规费率（%，双向；A股=经手费+证管费，港股≈交易费+征费+结算费） */
+    var regulatoryPercent: Double = 0.0
+}
+
+/**
  * 交易录入（UI → 状态层）。
  * [inputPrice]/[inputCurrency] 为用户实际填写；[nativePrice] 为按录入时汇率折算的原币价，
  * 交易记录、成本与盈亏计算一律使用原币价。

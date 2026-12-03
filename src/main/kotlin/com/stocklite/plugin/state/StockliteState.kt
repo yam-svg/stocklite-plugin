@@ -5,6 +5,7 @@ import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.util.xmlb.XmlSerializerUtil
+import com.stocklite.plugin.util.TradeFeeCalc
 import java.util.UUID
 
 @State(
@@ -77,6 +78,12 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     // ── 持仓成本显示口径（AVG=移动加权平均，卖出不改成本；DILUTED=摊薄成本，按累计净投入重算，可能为负）──
     var costBasisMode: String = COST_BASIS_AVG
+
+    // ── 交易费用（按市场方案：CN/HK/US；费用实时计入成本价、已实现盈亏与收益率）──
+    /** 是否启用交易费用计算；关闭时与旧版本口径完全一致 */
+    var tradeFeeEnabled: Boolean = false
+    /** 各市场费用方案；缺少的市场回落到 [defaultFeeProfile] 的默认值 */
+    var tradeFeeProfiles: MutableList<TradeFeeProfileData> = ArrayList()
 
     // ── 行内「分时盘口」展开的股票 id（跨重启保留）──
     var expandedBookIds: MutableList<String> = ArrayList()
@@ -841,7 +848,8 @@ class StockliteState : PersistentStateComponent<StockliteState> {
             }
             when (tradeType) {
                 "BUY" -> {
-                    val totalCost  = this.costPrice * this.quantity + price * quantity
+                    val buyFee    = TradeFeeCalc.feeFor("BUY", price, quantity, symbol).total
+                    val totalCost  = this.costPrice * this.quantity + price * quantity + buyFee
                     val newQty     = this.quantity + quantity
                     this.quantity  = newQty
                     val rawAvg     = if (newQty > 0) totalCost / newQty else price
@@ -923,7 +931,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     }
 
     /** 从该股票的所有交易记录重新推算持仓数量和成本价。 */
-    private fun recalcStockFromRecords(stockId: String) {
+    private fun recalcStockFromRecords(stockId: String, touchUpdatedAt: Boolean = true) {
         val stock = stocks.find { it.id == stockId } ?: return
         val sorted = tradeRecords
             .filter { it.stockId == stockId }
@@ -933,8 +941,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         for (r in sorted) {
             when (r.tradeType) {
                 "BUY" -> {
+                    val buyFee = TradeFeeCalc.feeFor("BUY", r.price, r.quantity, r.symbol).total
                     val newQty = qty + r.quantity
-                    cost = if (newQty > 0) (cost * qty + r.price * r.quantity) / newQty else r.price
+                    cost = if (newQty > 0) (cost * qty + r.price * r.quantity + buyFee) / newQty else r.price
                     qty  = newQty
                 }
                 "SELL"   -> qty  = (qty - r.quantity).coerceAtLeast(0.0)
@@ -943,11 +952,25 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         }
         stock.quantity  = qty
         stock.costPrice = if (qty > 0) roundToMatchPrice(cost) else 0.0
-        stock.updatedAt = System.currentTimeMillis()
+        if (touchUpdatedAt) stock.updatedAt = System.currentTimeMillis()
+    }
+
+    /**
+     * 费率设置变化后，按新方案重算全部有交易记录的持仓（不改 updatedAt，
+     * 避免干扰今日盈亏的 snapshot 口径）。
+     */
+    fun recalcAllFromTradeRecords() = mutation {
+        val stockIds = tradeRecords.mapTo(LinkedHashSet()) { it.stockId }
+        stockIds.forEach { recalcStockFromRecords(it, touchUpdatedAt = false) }
+        notifyDataChanged()
     }
 
     fun getTradeRecordsForStock(stockId: String): List<TradeRecordData> =
         tradeRecords.filter { it.stockId == stockId }.sortedByDescending { it.tradeAt }
+
+    /** 指定市场的费用方案；未配置时返回该市场的默认方案 */
+    fun feeProfileOf(market: String): TradeFeeProfileData =
+        tradeFeeProfiles.find { it.market == market } ?: defaultFeeProfile(market)
 
     companion object {
         const val CUSTOM_UP_DEFAULT   = "#E53935"
@@ -956,6 +979,45 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         /** 成本显示口径：移动加权平均 / 摊薄成本 */
         const val COST_BASIS_AVG     = "AVG"
         const val COST_BASIS_DILUTED = "DILUTED"
+
+        /** 费用市场（与 ChartDataService.stockMarketOf 一致）与印花税收取方向 */
+        const val FEE_MARKET_CN = "CN"
+        const val FEE_MARKET_HK = "HK"
+        const val FEE_MARKET_US = "US"
+        const val FEE_SIDE_SELL = "SELL"
+        const val FEE_SIDE_BUY  = "BUY"
+        const val FEE_SIDE_BOTH = "BOTH"
+
+        /** 各市场默认费用方案（贴合主流券商交割单口径） */
+        fun defaultFeeProfile(market: String): TradeFeeProfileData = when (market) {
+            FEE_MARKET_HK -> TradeFeeProfileData().apply {
+                this.market = FEE_MARKET_HK
+                commissionPercent = 0.03       // 万 3
+                minCommission     = 3.0        // 3 港元
+                stampDutyPercent  = 0.1        // 0.1% 双向
+                stampDutySide     = FEE_SIDE_BOTH
+                transferPercent   = 0.0
+                regulatoryPercent = 0.01035    // 交易费+征费+结算费，双向
+            }
+            FEE_MARKET_US -> TradeFeeProfileData().apply {
+                this.market = FEE_MARKET_US
+                commissionPercent = 0.0        // 主流美股券商零佣金
+                minCommission     = 0.0
+                stampDutyPercent  = 0.00278    // SEC 规费，仅卖出
+                stampDutySide     = FEE_SIDE_SELL
+                transferPercent   = 0.0
+                regulatoryPercent = 0.0
+            }
+            else -> TradeFeeProfileData().apply {
+                this.market = FEE_MARKET_CN
+                commissionPercent = 0.025      // 万 2.5
+                minCommission     = 5.0        // 5 元
+                stampDutyPercent  = 0.05       // 万 5，卖出单边
+                stampDutySide     = FEE_SIDE_SELL
+                transferPercent   = 0.001      // 万 0.1，双向
+                regulatoryPercent = 0.00541    // 经手费+证管费，万 0.541
+            }
+        }
 
         /** 股票默认可见列（未配置过列设置时；分组列需在设置中手动开启） */
         val DEFAULT_STOCK_COLUMNS = setOf("name", "price", "changePercent")
