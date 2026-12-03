@@ -659,6 +659,12 @@ object L10n {
     )
     val timePickerHour    get() = s("时",                "Hour")
     val timePickerMinute  get() = s("分",                "Minute")
+    val timeCandidates    get() = s("按价匹配",          "Price matches")
+    val timeCandidatesLoading get() = s("匹配中…",       "Matching…")
+    val timeCandidatesNone get() = s("当日无匹配时刻（非交易日或超出分时范围）", "No match that day (non-trading day or out of minute-data range)")
+    val timeCandidatesNeedPrice get() = s("填写成交价后自动匹配", "Enter a price to match times")
+    val timeCandidatesUnsupported get() = s("该市场暂不支持按价匹配（目前支持 A 股与加密货币）", "Price matching supports A-shares and crypto only")
+    val timeCandidatesFetchFailed get() = s("分时数据获取失败，重新打开可重试", "Failed to fetch minute data; reopen to retry")
     val tradeTimeTip      get() = s(
         "价格与日期确定后会自动按成交价匹配当日分时走势填入时间；手动选择的时间不会被覆盖。",
         "After price and date are set, the time auto-fills from the day's trend at that price; manually picked times are kept."

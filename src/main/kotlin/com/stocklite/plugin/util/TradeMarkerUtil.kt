@@ -110,4 +110,31 @@ object TradeMarkerUtil {
         val tol = maxOf(0.01, price * 0.001)
         return points.firstOrNull { (_, p) -> p > 0 && abs(p - price) <= tol }?.first
     }
+
+    /**
+     * 按成交价聚合触及时刻：相差不超过 [windowSec] 的连续触及时刻视为同一段价格拉扯，
+     * 每段取首末时刻中点（四舍五入到分钟）作为代表；全天未触及返回空列表。
+     */
+    fun touchClusters(points: List<Pair<Long, Double>>, price: Double, windowSec: Long = 600): List<Long> {
+        if (price <= 0 || points.isEmpty()) return emptyList()
+        val tol = maxOf(0.01, price * 0.001)
+        val hits = points.filter { (_, p) -> p > 0 && abs(p - price) <= tol }
+            .map { it.first }
+            .sorted()
+        if (hits.isEmpty()) return emptyList()
+        val reps = ArrayList<Long>()
+        var start = hits.first()
+        var last = start
+        for (t in hits.drop(1)) {
+            if (t - last <= windowSec) {
+                last = t
+            } else {
+                reps.add((start + last) / 2)
+                start = t
+                last = t
+            }
+        }
+        reps.add((start + last) / 2)
+        return reps.map { (it + 30) / 60 * 60 }
+    }
 }

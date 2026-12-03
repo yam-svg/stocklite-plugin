@@ -247,33 +247,47 @@ object ChartDataService {
             .ifEmpty { window }
     }
 
+    /** 该标的的指定日期分时是否可查（目前支持 A 股与加密货币） */
+    fun supportsIntradayLookup(symbol: String): Boolean {
+        val s = symbol.trim()
+        return s.matches(Regex("""^(sh|sz|bj)\d{6}$""", RegexOption.IGNORE_CASE)) || s.contains("_")
+    }
+
     /**
-     * 指定交易日的 1 分钟走势，用于按成交价定位交易时间（首个价格触及时刻）。
-     * A 股（沪深北）走东财分钟 K（beg=end=当日，北京时间），加密货币走 Gate.io 1m；
-     * 其他市场暂无可靠的指定日期分时源，返回空。
+     * 指定交易日的分钟走势，用于按成交价定位交易时间（首个价格触及时刻）。
+     * A 股（沪深北）走东财分钟 K：1 分钟线仅保留近几个交易日，超出范围回退 5 分钟线（约一个月）；
+     * 加密货币走 Gate.io 1m；其他市场暂无可用的指定日期分时源。
+     * 返回 null 表示请求失败（可重试）；空列表表示该日无数据或不支持的市场。
      */
-    fun getIntradayForDate(symbol: String, date: LocalDate): List<ChartPoint> {
+    fun getIntradayForDate(symbol: String, date: LocalDate): List<ChartPoint>? {
         val s = symbol.trim()
         return when {
             s.matches(Regex("""^(sh|sz|bj)\d{6}$""", RegexOption.IGNORE_CASE)) -> {
                 val secid = (if (s.startsWith("sh", ignoreCase = true)) "1." else "0.") + s.substring(2)
-                fetchEmMinuteKline(secid, date)
+                val fine = fetchEmMinuteKline(secid, date, klt = 1)
+                when {
+                    fine == null -> null
+                    fine.isNotEmpty() -> fine
+                    else -> fetchEmMinuteKline(secid, date, klt = 5)
+                }
             }
             s.contains("_") -> fetchGateMinuteForDay(MarketDataService.normCryptoSymbol(s), date)
             else -> emptyList()
         }
     }
 
-    private fun fetchEmMinuteKline(secid: String, date: LocalDate): List<ChartPoint> {
+    /** 东财分钟 K：klt=1/5；返回 null 表示请求或解析失败（可重试），空列表表示该日无数据 */
+    private fun fetchEmMinuteKline(secid: String, date: LocalDate, klt: Int): List<ChartPoint>? {
         val ymd = date.format(DateTimeFormatter.BASIC_ISO_DATE)
         val url = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=$secid" +
             "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57" +
-            "&klt=1&fqt=1&beg=$ymd&end=$ymd&lmt=600"
-        val raw = emGet(url, "东财分钟K($secid)") ?: return emptyList()
+            "&klt=$klt&fqt=1&beg=$ymd&end=$ymd&lmt=600"
+        val raw = emGet(url, "东财${klt}分钟K($secid)") ?: return null
         val zone = ZoneId.of("Asia/Shanghai")
         val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
         return try {
-            val klines = JSONObject(raw).optJSONObject("data")?.optJSONArray("klines") ?: return emptyList()
+            val data = JSONObject(raw).optJSONObject("data") ?: return emptyList()
+            val klines = data.optJSONArray("klines") ?: return emptyList()
             val list = ArrayList<ChartPoint>(klines.length())
             for (i in 0 until klines.length()) {
                 val f = klines.optString(i, "").split(',')
@@ -293,7 +307,7 @@ object ChartDataService {
             }
             list.sortedBy { it.time }
         } catch (_: Exception) {
-            emptyList()
+            null
         }
     }
 

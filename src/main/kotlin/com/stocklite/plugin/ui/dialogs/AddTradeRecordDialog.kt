@@ -90,6 +90,8 @@ class AddTradeRecordDialog(
             override fun focusLost(e: FocusEvent) = autoLocateTime()
         })
         priceField.addActionListener { autoLocateTime() }
+        // 时间弹层打开时展示“按价匹配”的候选时刻
+        timeField.onPopupOpen = { onTimePickerOpen() }
         init()
     }
 
@@ -229,6 +231,7 @@ class AddTradeRecordDialog(
     }
 
     private var lastLocateKey: Pair<Double, LocalDate>? = null
+    private var candidateKey: Pair<Double, LocalDate>? = null
     private var locateSeq = 0
     private var autoTime: LocalTime? = null
 
@@ -237,6 +240,7 @@ class AddTradeRecordDialog(
      * 只填空白或上次自动填的时间，不覆盖用户手动选择的时间。
      */
     private fun autoLocateTime() {
+        if (!ChartDataService.supportsIntradayLookup(stock.symbol)) return
         val inputPrice = priceField.text.trim().toDoubleOrNull() ?: return
         if (inputPrice <= 0) return
         val date = dateField.date
@@ -244,18 +248,56 @@ class AddTradeRecordDialog(
         if (key == lastLocateKey && timeField.time != null) return
         lastLocateKey = key
         val nativePrice = toNativePrice(inputPrice, silent = true) ?: return
+        loadTouchData(nativePrice, date, fillTime = true)
+    }
+
+    /** 时间弹层打开：价格/日期未查询过时异步拉取候选时刻（不主动回填时间） */
+    private fun onTimePickerOpen() {
+        if (!ChartDataService.supportsIntradayLookup(stock.symbol)) {
+            timeField.setCandidates(emptyList(), L10n.timeCandidatesUnsupported); return
+        }
+        val inputPrice = priceField.text.trim().toDoubleOrNull()
+        if (inputPrice == null || inputPrice <= 0) {
+            timeField.setCandidates(emptyList(), L10n.timeCandidatesNeedPrice); return
+        }
+        val nativePrice = toNativePrice(inputPrice, silent = true) ?: run {
+            timeField.setCandidates(emptyList()); return
+        }
+        val date = dateField.date
+        if (candidateKey == (nativePrice to date)) return
+        timeField.setCandidates(null)
+        loadTouchData(nativePrice, date, fillTime = false)
+    }
+
+    /**
+     * 拉取当日触及时刻：候选区展示按窗口聚合后的代表时刻；
+     * fillTime 为 true 时顺带把首个触及时刻回填到时间框（不覆盖手动选择）。
+     * 请求失败不缓存结果，下次打开弹层会按最新价格/日期重试。
+     */
+    private fun loadTouchData(nativePrice: Double, date: LocalDate, fillTime: Boolean) {
         val seq = ++locateSeq
         ApplicationManager.getApplication().executeOnPooledThread {
             val points = runCatching { ChartDataService.getIntradayForDate(stock.symbol, date) }
-                .getOrDefault(emptyList())
-            if (points.isEmpty()) return@executeOnPooledThread
-            val hit = TradeMarkerUtil.firstTouchTime(points.map { it.time to it.value }, nativePrice)
-                ?: return@executeOnPooledThread
-            val t = Instant.ofEpochSecond(hit).atZone(TradeTimeUtil.SHANGHAI).toLocalTime()
+                .getOrNull()
+            if (points == null) {
+                SwingUtilities.invokeLater {
+                    if (seq != locateSeq || !isShowing) return@invokeLater
+                    timeField.setCandidates(emptyList(), L10n.timeCandidatesFetchFailed)
+                }
+                return@executeOnPooledThread
+            }
+            val pairs = points.map { it.time to it.value }
+            val hit = if (fillTime) TradeMarkerUtil.firstTouchTime(pairs, nativePrice) else null
+            val clusters = TradeMarkerUtil.touchClusters(pairs, nativePrice)
+                .map { Instant.ofEpochSecond(it).atZone(TradeTimeUtil.SHANGHAI).toLocalTime() }
             SwingUtilities.invokeLater {
                 if (seq != locateSeq || !isShowing) return@invokeLater
+                candidateKey = nativePrice to date
+                timeField.setCandidates(clusters)
+                if (hit == null) return@invokeLater
                 val cur = timeField.time
                 if (cur == null || cur == autoTime) {
+                    val t = Instant.ofEpochSecond(hit).atZone(TradeTimeUtil.SHANGHAI).toLocalTime()
                     timeField.time = t
                     autoTime = t
                 }

@@ -137,4 +137,45 @@ class TradeMarkerUtilTest {
         assertEquals(null, TradeMarkerUtil.firstTouchTime(emptyList(), 10.0))
         assertEquals(null, TradeMarkerUtil.firstTouchTime(points, 0.0))
     }
+
+    private fun sec(time: LocalTime): Long = at(time) / 1000
+
+    @Test
+    fun `touch clusters merge nearby hits and split distant ones`() {
+        val dayPoints = listOf(
+            at(LocalTime.of(9, 31)) / 1000 to 10.00,
+            at(LocalTime.of(9, 33)) / 1000 to 10.00,
+            at(LocalTime.of(9, 36)) / 1000 to 10.01,
+            at(LocalTime.of(10, 30)) / 1000 to 10.00,
+            at(LocalTime.of(10, 32)) / 1000 to 10.00,
+        )
+        val clusters = TradeMarkerUtil.touchClusters(dayPoints, 10.005)
+        // 第一段 9:31~9:36 中点 9:33:30 → 9:34；第二段 10:30~10:32 中点 10:31
+        assertEquals(listOf(sec(LocalTime.of(9, 34)), sec(LocalTime.of(10, 31))), clusters)
+    }
+
+    @Test
+    fun `touch clusters use ten-minute window boundary`() {
+        val within = listOf(
+            at(LocalTime.of(9, 30)) / 1000 to 10.0,
+            at(LocalTime.of(9, 40)) / 1000 to 10.0,
+        )
+        assertEquals(listOf(sec(LocalTime.of(9, 35))), TradeMarkerUtil.touchClusters(within, 10.0))
+
+        val beyond = listOf(
+            at(LocalTime.of(9, 30)) / 1000 to 10.0,
+            at(LocalTime.of(9, 41)) / 1000 to 10.0,
+        )
+        assertEquals(
+            listOf(sec(LocalTime.of(9, 30)), sec(LocalTime.of(9, 41))),
+            TradeMarkerUtil.touchClusters(beyond, 10.0)
+        )
+    }
+
+    @Test
+    fun `touch clusters empty when price never touched or inputs invalid`() {
+        assertEquals(emptyList<Long>(), TradeMarkerUtil.touchClusters(points, 12.0))
+        assertEquals(emptyList<Long>(), TradeMarkerUtil.touchClusters(emptyList(), 10.0))
+        assertEquals(emptyList<Long>(), TradeMarkerUtil.touchClusters(points, 0.0))
+    }
 }
