@@ -253,26 +253,100 @@ object ChartDataService {
         return s.matches(Regex("""^(sh|sz|bj)\d{6}$""", RegexOption.IGNORE_CASE)) || s.contains("_")
     }
 
+    // ── 指定日期分时缓存：录价/改日期/开弹层都会触发查询，短时复用避免重复拉取；
+    //    失败后短冷却（期内不发请求），已有成功数据时失败不覆盖、继续沿用旧数据 ──
+    private class IntradayEntry(val points: List<ChartPoint>?, val at: Long)
+    private val intradayCache = java.util.concurrent.ConcurrentHashMap<String, IntradayEntry>()
+    private const val INTRADAY_TTL_TODAY_MS = 60_000L
+    private const val INTRADAY_TTL_PAST_MS = 30 * 60_000L
+    private const val INTRADAY_FAIL_COOLDOWN_MS = 30_000L
+
     /**
      * 指定交易日的分钟走势，用于按成交价定位交易时间（首个价格触及时刻）。
-     * A 股（沪深北）走东财分钟 K：1 分钟线仅保留近几个交易日，超出范围回退 5 分钟线（约一个月）；
+     * A 股（沪深北）东财分钟 K 为主：1 分钟线仅保留近几个交易日，超出范围回退 5 分钟线（约一个月）；
+     * 东财失败/无数据时用腾讯分钟线兜底（只覆盖最近约 320 分钟，多用于当日）。
      * 加密货币走 Gate.io 1m；其他市场暂无可用的指定日期分时源。
      * 返回 null 表示请求失败（可重试）；空列表表示该日无数据或不支持的市场。
      */
     fun getIntradayForDate(symbol: String, date: LocalDate): List<ChartPoint>? {
         val s = symbol.trim()
-        return when {
-            s.matches(Regex("""^(sh|sz|bj)\d{6}$""", RegexOption.IGNORE_CASE)) -> {
-                val secid = (if (s.startsWith("sh", ignoreCase = true)) "1." else "0.") + s.substring(2)
-                val fine = fetchEmMinuteKline(secid, date, klt = 1)
-                when {
-                    fine == null -> null
-                    fine.isNotEmpty() -> fine
-                    else -> fetchEmMinuteKline(secid, date, klt = 5)
-                }
+        val key = "$s|$date"
+        val now = System.currentTimeMillis()
+        val today = LocalDate.now(ZoneId.of("Asia/Shanghai"))
+        val cached = intradayCache[key]
+        if (cached != null) {
+            val ttl = when {
+                cached.points == null -> INTRADAY_FAIL_COOLDOWN_MS
+                date >= today -> INTRADAY_TTL_TODAY_MS
+                else -> INTRADAY_TTL_PAST_MS
             }
-            s.contains("_") -> fetchGateMinuteForDay(MarketDataService.normCryptoSymbol(s), date)
-            else -> emptyList()
+            if (now - cached.at < ttl) return cached.points
+        }
+        val points = fetchIntradayForDate(s, date)
+        if (points == null && cached?.points != null) {
+            intradayCache[key] = IntradayEntry(cached.points, now)
+            return cached.points
+        }
+        intradayCache[key] = IntradayEntry(points, now)
+        return points
+    }
+
+    private fun fetchIntradayForDate(s: String, date: LocalDate): List<ChartPoint>? = when {
+        s.matches(Regex("""^(sh|sz|bj)\d{6}$""", RegexOption.IGNORE_CASE)) -> {
+            val secid = (if (s.startsWith("sh", ignoreCase = true)) "1." else "0.") + s.substring(2)
+            val fine = fetchEmMinuteKline(secid, date, klt = 1)
+            val em = when {
+                fine == null -> null
+                fine.isNotEmpty() -> fine
+                else -> fetchEmMinuteKline(secid, date, klt = 5)
+            }
+            if (em.isNullOrEmpty())
+                fetchTencentMinuteForDay(s, date)?.takeIf { it.isNotEmpty() } ?: em
+            else em
+        }
+        s.contains("_") -> fetchGateMinuteForDay(MarketDataService.normCryptoSymbol(s), date)
+        else -> emptyList()
+    }
+
+    /**
+     * 腾讯分钟线兜底：m1 返回最近约 320 分钟（当日 + 前一交易日尾盘），
+     * 东财被限流/断连时仍可定位当日时间。
+     * 返回 null 表示请求失败；空列表表示接口可用但该日无数据（超出窗口或非交易日）。
+     */
+    private fun fetchTencentMinuteForDay(symbol: String, date: LocalDate): List<ChartPoint>? {
+        val sym = symbol.trim().lowercase()
+        val raw = HttpUtil.get(
+            "https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=$sym,m1,,320",
+            referer = "https://gu.qq.com/", label = "腾讯1分钟K($sym)"
+        ) ?: return null
+        return try {
+            val node = JSONObject(raw).optJSONObject("data")
+                ?.optJSONObject(sym) ?: return emptyList()
+            val rows = node.optJSONArray("m1") ?: return emptyList()
+            val zone = ZoneId.of("Asia/Shanghai")
+            val fmt = DateTimeFormatter.ofPattern("yyyyMMddHHmm")
+            val ymd = date.format(DateTimeFormatter.BASIC_ISO_DATE)
+            val list = ArrayList<ChartPoint>()
+            for (i in 0 until rows.length()) {
+                val f = rows.optJSONArray(i) ?: continue
+                val t = f.optString(0, "")
+                if (t.length != 12 || !t.startsWith(ymd)) continue
+                val close = f.optString(2, "").toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+                val ts = runCatching {
+                    LocalDateTime.parse(t, fmt).atZone(zone).toInstant().epochSecond
+                }.getOrNull() ?: continue
+                list.add(ChartPoint(
+                    time   = ts,
+                    value  = close,
+                    open   = f.optString(1, "").toDoubleOrNull() ?: Double.NaN,
+                    high   = f.optString(3, "").toDoubleOrNull() ?: Double.NaN,
+                    low    = f.optString(4, "").toDoubleOrNull() ?: Double.NaN,
+                    volume = f.optString(5, "").toDoubleOrNull() ?: Double.NaN
+                ))
+            }
+            list.sortedBy { it.time }
+        } catch (_: Exception) {
+            null
         }
     }
 
