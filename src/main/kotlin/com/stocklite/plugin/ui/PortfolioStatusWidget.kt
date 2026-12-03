@@ -146,6 +146,9 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
             }
         })
         table.setDefaultRenderer(String::class.java, DefaultTableCellRenderer())
+        val centeredRenderer = DefaultTableCellRenderer().also { it.horizontalAlignment = SwingConstants.CENTER }
+        table.columnModel.getColumn(1).cellRenderer = centeredRenderer
+        table.columnModel.getColumn(2).cellRenderer = centeredRenderer
         table.rowHeight = 24
         table.tableHeader.reorderingAllowed = false
         table.setShowGrid(false)
