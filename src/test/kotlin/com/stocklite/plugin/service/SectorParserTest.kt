@@ -67,4 +67,69 @@ class SectorParserTest {
         val tx = MarketDataService.parseTencentSector(foodBeverageRow())!!
         assertTrue(tx.detailUrl.startsWith("https://stockapp.finance.qq.com/mstats/"))
     }
+
+    // ── 板块成分股 ──
+
+    private fun membersSample() = """
+        {"retcode":"0",
+         "quote_statis":{"up_cnt":1,"down_cnt":2,"even_cnt":0,"limit_up":1,"limit_down":1},
+         "stocks":{"total":3,"stocks_list":[
+           {"stock_code":"600519.SH","stock_name":"贵州茅台","price":1688.0,"price_change":16.88,
+            "change_percent":1.01,"turnover_ratio":0.35,"main_net_inflow":12345678,"liutong_cap":21200.5},
+           {"stock_code":"002304.SZ","stock_name":"洋河股份","price":9.90,"price_change":0.90,
+            "change_percent":10.0,"turnover_ratio":1.2,"main_net_inflow":-5000000,"liutong_cap":1500.0},
+           {"stock_code":"830799.BJ","stock_name":"艾融软件","price":2.10,"price_change":-0.90,
+            "change_percent":-30.0,"turnover_ratio":0.8,"main_net_inflow":0,"liutong_cap":30.0}
+         ]}}
+    """.trimIndent()
+
+    @Test
+    fun `parseTencentSectorMembers maps stocks and limit flags`() {
+        val data = MarketDataService.parseTencentSectorMembers(membersSample())!!
+        assertEquals(3, data.members.size)
+        // 涨跌停家数取接口 quote_statis，不按涨跌幅近似
+        assertEquals(1, data.limitUpCount)
+        assertEquals(1, data.limitDownCount)
+
+        val mt = data.members[0]
+        assertEquals("600519", mt.code)
+        assertEquals("sh600519", mt.symbol)
+        assertEquals(2_120_050_000_000.0, mt.floatCap, 1e-3)  // 亿 → 元
+        assertTrue(!mt.limitUp && !mt.limitDown)
+
+        // 主板 10%：9.90 / 9.00 = 涨停
+        val yh = data.members[1]
+        assertEquals("sz002304", yh.symbol)
+        assertTrue(yh.limitUp)
+        assertEquals(-5_000_000.0, yh.mainInflow, 1e-9)
+
+        // 北交所 30%：2.10 / 3.00 = 跌停
+        val ar = data.members[2]
+        assertEquals("bj830799", ar.symbol)
+        assertTrue(ar.limitDown)
+    }
+
+    @Test
+    fun `parseTencentSectorMembers falls back to computed counts and rejects bad payloads`() {
+        val noStat = membersSample().replace(
+            """"quote_statis":{"up_cnt":1,"down_cnt":2,"even_cnt":0,"limit_up":1,"limit_down":1},""",
+            ""
+        )
+        val data = MarketDataService.parseTencentSectorMembers(noStat)!!
+        assertEquals(1, data.limitUpCount)
+        assertEquals(1, data.limitDownCount)
+
+        assertNull(MarketDataService.parseTencentSectorMembers("""{"retcode":"1"}"""))
+        assertNull(MarketDataService.parseTencentSectorMembers("not json"))
+        // 名称缺失或代码非 6 位的行被跳过
+        val bad = MarketDataService.parseTencentSectorMembers(
+            """{"retcode":"0","stocks":{"stocks_list":[
+                 {"stock_code":"600519.SH","price":1.0},
+                 {"stock_code":"ABC.SH","stock_name":"坏行","price":1.0},
+                 {"stock_code":"000001.SZ","stock_name":"平安银行","price":10.0,"price_change":0.1}
+               ]}}"""
+        )!!
+        assertEquals(1, bad.members.size)
+        assertEquals("平安银行", bad.members[0].name)
+    }
 }

@@ -7,6 +7,7 @@ import com.intellij.ui.table.JBTable
 import com.stocklite.plugin.service.ChartDataService
 import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.service.MarketDataService.AStockSector
+import com.stocklite.plugin.service.MarketDataService.SectorMember
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
@@ -19,7 +20,9 @@ import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Cursor
+import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Font
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.awt.event.MouseAdapter
@@ -86,6 +89,63 @@ class SectorPanel : JPanel(BorderLayout()),
     /** 点领涨股列弹出的分时/日K图，与股票、新股标签页同款 */
     private val chartPanel = InlineChartPanel()
 
+    // ══════════════════ 成分股明细（点击上涨/下跌家数展开，可收起） ══════════════════
+
+    private data class MemCol(val key: String, val title: String, val type: QuoteColumnType)
+
+    private val memCols get() = listOf(
+        MemCol("name",      L10n.colName,        QuoteColumnType.PLAIN),
+        MemCol("symbol",    L10n.colSymbol,      QuoteColumnType.PLAIN),
+        MemCol("price",     L10n.colPrice,       QuoteColumnType.PRICE),
+        MemCol("changePct", L10n.colChangePct,   QuoteColumnType.PCT),
+        MemCol("turnover",  L10n.colTurnover,    QuoteColumnType.PLAIN),
+        MemCol("mainFlow",  L10n.colMainFlow,    QuoteColumnType.PNL),
+        MemCol("floatCap",  L10n.detailFloatCap, QuoteColumnType.PLAIN),
+        MemCol("state",     L10n.colStatus,      QuoteColumnType.PLAIN),
+    )
+
+    private var memAll: List<SectorMember> = emptyList()
+    private var memRows: List<SectorMember> = emptyList()
+    private var memSec: AStockSector? = null
+    private var memUp = true
+    private var memLoading = false
+    private var memFailed = false
+    private var memLimitUp = 0
+    private var memLimitDown = 0
+    /** 请求代次：连续点不同板块时丢弃在途旧结果 */
+    private var memSeq = 0
+
+    private fun memValueAt(m: SectorMember, key: String): Any? = when (key) {
+        "name"      -> StealthName.display(m.name)
+        "symbol"    -> m.symbol
+        "price"     -> m.price
+        "changePct" -> num(m.changePct)
+        "turnover"  -> num(m.turnoverRate)
+        "mainFlow"  -> m.mainInflow
+        "floatCap"  -> num(m.floatCap)
+        "state"     -> when {
+            m.limitUp   -> L10n.limitUpShort
+            m.limitDown -> L10n.limitDownShort
+            else        -> "--"
+        }
+        else        -> ""
+    }
+
+    private val memModel = object : AbstractTableModel() {
+        override fun getRowCount()           = memRows.size
+        override fun getColumnCount()        = memCols.size
+        override fun getColumnName(col: Int) = memCols[col].title
+        override fun getValueAt(row: Int, col: Int) = memValueAt(memRows[row], memCols[col].key)
+    }
+    private val memTable = JBTable(memModel)
+
+    private val memTitle = JLabel("").apply { font = font.deriveFont(Font.BOLD, 12f) }
+    private val memStats = JLabel("").apply { font = font.deriveFont(11f); foreground = Color(0x888aaa) }
+    private val memPanel = JPanel(BorderLayout()).apply {
+        isVisible = false
+        preferredSize = Dimension(0, 200)
+    }
+
     // ══════════════════ 列定义 ══════════════════
 
     private data class SecCol(val key: String, val title: String, val type: QuoteColumnType)
@@ -100,6 +160,9 @@ class SectorPanel : JPanel(BorderLayout()),
         SecCol("leader",    L10n.colLeader,     QuoteColumnType.PLAIN),
         SecCol("leaderPct", L10n.colLeaderPct,  QuoteColumnType.PCT),
     )
+
+    /** 表格中可点击跳转/展开的列 */
+    private val clickableKeys = setOf("leader", "leaderPct", "upCount", "downCount")
 
     /** NaN → null（缺失值在排序中沉底、渲染为 --） */
     private fun num(v: Double): Double? = if (v.isFinite()) v else null
@@ -125,7 +188,11 @@ class SectorPanel : JPanel(BorderLayout()),
     private val table = JBTable(model)
 
     /** 隐秘模式切换：表格取值含名称转换，重刷即可 */
-    fun stealthRefresh() { model.fireTableDataChanged() }
+    fun stealthRefresh() {
+        model.fireTableDataChanged()
+        memModel.fireTableDataChanged()
+        updateMemberHeader()
+    }
 
     /** 主力净流入：按 万亿/亿/万 自动换算（与大盘概览成交额口径一致），红涨绿跌着色 */
     private inner class MainFlowRenderer : QuoteRenderer(QuoteColumnType.PNL) {
@@ -157,6 +224,40 @@ class SectorPanel : JPanel(BorderLayout()),
         }
     }
 
+    /** 流通市值：亿 */
+    private inner class FloatCapRenderer : QuoteRenderer(QuoteColumnType.PLAIN) {
+        override fun getTableCellRendererComponent(
+            table: JTable, value: Any?, isSelected: Boolean, hasFocus: Boolean, row: Int, column: Int
+        ): Component {
+            val comp = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column)
+            if (!isSelected) text = when (value) {
+                is Double -> "%.1f亿".format(value / 1e8)
+                null      -> "--"
+                else      -> value.toString()
+            }
+            return comp
+        }
+    }
+
+    /** 涨跌停状态：涨停红 / 跌停绿并加粗，其余灰色 */
+    private inner class MemberStateRenderer : QuoteRenderer(QuoteColumnType.PLAIN) {
+        override fun getTableCellRendererComponent(
+            table: JTable, value: Any?, isSelected: Boolean, hasFocus: Boolean, row: Int, column: Int
+        ): Component {
+            val comp = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column)
+            if (!isSelected) {
+                val s = value?.toString() ?: ""
+                foreground = when (s) {
+                    L10n.limitUpShort   -> QuoteRenderer.positiveColor(state.colorScheme) ?: QuoteRenderer.FLAT
+                    L10n.limitDownShort -> QuoteRenderer.negativeColor(state.colorScheme) ?: QuoteRenderer.FLAT
+                    else                -> QuoteRenderer.FLAT
+                }
+                font = font.deriveFont(if (s == L10n.limitUpShort || s == L10n.limitDownShort) Font.BOLD else Font.PLAIN)
+            }
+            return comp
+        }
+    }
+
     private fun fmtYuanBig(v: Double): String {
         if (v == 0.0) return "--"
         val abs = kotlin.math.abs(v)
@@ -179,6 +280,7 @@ class SectorPanel : JPanel(BorderLayout()),
         categoryCombo.addActionListener {
             if (!updatingCombo && categoryCombo.selectedIndex >= 0) {
                 categoryIdx = categoryCombo.selectedIndex
+                closeMembers()
                 maybeFetch()
             }
         }
@@ -195,8 +297,14 @@ class SectorPanel : JPanel(BorderLayout()),
         }
 
         setupTable()
+        setupMemberTable()
+        buildMemberPanel()
+        val body = JPanel(BorderLayout()).apply {
+            add(JBScrollPane(table).apply { border = BorderFactory.createEmptyBorder() }, BorderLayout.CENTER)
+            add(memPanel, BorderLayout.SOUTH)
+        }
         add(toolbar, BorderLayout.NORTH)
-        add(JBScrollPane(table).apply { border = BorderFactory.createEmptyBorder() }, BorderLayout.CENTER)
+        add(body, BorderLayout.CENTER)
         add(chartPanel, BorderLayout.SOUTH)
 
         rebuildCategoryCombo()
@@ -232,21 +340,25 @@ class SectorPanel : JPanel(BorderLayout()),
                 if (SwingUtilities.isRightMouseButton(e)) return
                 val viewRow = table.rowAtPoint(e.point).takeIf { it >= 0 } ?: return
                 val viewCol = table.columnAtPoint(e.point).takeIf { it >= 0 } ?: return
-                val key = cols[viewCol].key
-                if (key != "leader" && key != "leaderPct") return
+                val key = cols[table.convertColumnIndexToModel(viewCol)].key
                 val modelRow = try { table.convertRowIndexToModel(viewRow) } catch (_: Exception) { -1 }
-                if (modelRow < 0 || modelRow >= rows.size) return
-                val sec = rows[modelRow]
-                val symbol = leaderSymbol(sec)
-                if (symbol.isEmpty() || sec.leaderName.isEmpty()) return
-                chartPanel.showChart(
-                    displayName   = sec.leaderName,
-                    displaySymbol = symbol,
-                    changePercent = if (sec.leaderPct.isFinite()) sec.leaderPct else 0.0,
-                    prevClose     = 0.0,
-                    fetchData     = { ChartDataService.getStockIntraday(symbol) },
-                    market        = "CN"
-                )
+                val sec = rows.getOrNull(modelRow) ?: return
+                when (key) {
+                    "upCount"   -> openMembers(sec, up = true)
+                    "downCount" -> openMembers(sec, up = false)
+                    "leader", "leaderPct" -> {
+                        val symbol = leaderSymbol(sec)
+                        if (symbol.isEmpty() || sec.leaderName.isEmpty()) return
+                        chartPanel.showChart(
+                            displayName   = sec.leaderName,
+                            displaySymbol = symbol,
+                            changePercent = if (sec.leaderPct.isFinite()) sec.leaderPct else 0.0,
+                            prevClose     = 0.0,
+                            fetchData     = { ChartDataService.getStockIntraday(symbol) },
+                            market        = "CN"
+                        )
+                    }
+                }
             }
             override fun mousePressed(e: MouseEvent)  { if (SwingUtilities.isRightMouseButton(e)) showRowMenu(e) }
             override fun mouseReleased(e: MouseEvent) { if (SwingUtilities.isRightMouseButton(e)) showRowMenu(e) }
@@ -254,10 +366,140 @@ class SectorPanel : JPanel(BorderLayout()),
         table.addMouseMotionListener(object : MouseMotionAdapter() {
             override fun mouseMoved(e: MouseEvent) {
                 val col = table.columnAtPoint(e.point)
-                table.cursor = if (col >= 0 && (cols[col].key == "leader" || cols[col].key == "leaderPct"))
+                val key = if (col >= 0) cols[table.convertColumnIndexToModel(col)].key else ""
+                table.cursor = if (key in clickableKeys)
                     Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) else Cursor.getDefaultCursor()
             }
         })
+    }
+
+    private fun setupMemberTable() {
+        memTable.autoResizeMode = JTable.AUTO_RESIZE_ALL_COLUMNS
+        memTable.rowHeight = 24
+        memTable.fillsViewportHeight = true
+        centerTableHeader(memTable)
+        memTable.rowSorter = newMemberSorter()
+        memTable.emptyText.text = L10n.sectorMemberEmpty
+        memTable.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (SwingUtilities.isRightMouseButton(e)) return
+                val viewRow = memTable.rowAtPoint(e.point).takeIf { it >= 0 } ?: return
+                val viewCol = memTable.columnAtPoint(e.point).takeIf { it >= 0 } ?: return
+                if (memCols[memTable.convertColumnIndexToModel(viewCol)].key != "changePct") return
+                val modelRow = try { memTable.convertRowIndexToModel(viewRow) } catch (_: Exception) { -1 }
+                val m = memRows.getOrNull(modelRow) ?: return
+                chartPanel.showChart(
+                    displayName   = m.name,
+                    displaySymbol = m.symbol,
+                    changePercent = if (m.changePct.isFinite()) m.changePct else 0.0,
+                    prevClose     = 0.0,
+                    fetchData     = { ChartDataService.getStockIntraday(m.symbol) },
+                    market        = "CN"
+                )
+            }
+            override fun mousePressed(e: MouseEvent)  { if (SwingUtilities.isRightMouseButton(e)) showMemberMenu(e) }
+            override fun mouseReleased(e: MouseEvent) { if (SwingUtilities.isRightMouseButton(e)) showMemberMenu(e) }
+        })
+        memTable.addMouseMotionListener(object : MouseMotionAdapter() {
+            override fun mouseMoved(e: MouseEvent) {
+                val col = memTable.columnAtPoint(e.point)
+                val isChg = col >= 0 && memCols[memTable.convertColumnIndexToModel(col)].key == "changePct"
+                memTable.cursor = if (isChg)
+                    Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) else Cursor.getDefaultCursor()
+            }
+        })
+    }
+
+    private fun newMemberSorter() = TriStateRowSorter(memModel).also { s ->
+        memCols.forEachIndexed { i, c ->
+            if (c.key in setOf("price", "changePct", "turnover", "mainFlow", "floatCap"))
+                s.setComparator(i, TriStateRowSorter.numericComparator)
+        }
+    }
+
+    /** 明细面板头部：板块名 + 涨/跌范围与涨跌停家数 + 收起按钮 */
+    private fun buildMemberPanel() {
+        val header = JPanel(BorderLayout()).apply {
+            border = BorderFactory.createEmptyBorder(4, 8, 2, 4)
+            add(JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
+                add(memTitle); add(memStats)
+            }, BorderLayout.WEST)
+            add(JButton("✕").apply {
+                font = font.deriveFont(11f)
+                toolTipText = L10n.sectorMemberCloseTip
+                isContentAreaFilled = false
+                isBorderPainted = false
+                addActionListener { closeMembers() }
+            }, BorderLayout.EAST)
+        }
+        memPanel.add(header, BorderLayout.NORTH)
+        memPanel.add(JBScrollPane(memTable).apply { border = BorderFactory.createEmptyBorder() }, BorderLayout.CENTER)
+    }
+
+    // ══════════════════ 成分股明细数据 ══════════════════
+
+    /** 点上涨/下跌家数：下方展开该板块成分股（只列涨/只列跌），头部展示板块涨停/跌停家数 */
+    private fun openMembers(sec: AStockSector, up: Boolean) {
+        memSec = sec
+        memUp = up
+        memLoading = true
+        memFailed = false
+        memAll = emptyList()
+        memRows = emptyList()
+        memLimitUp = 0
+        memLimitDown = 0
+        memModel.fireTableDataChanged()
+        memPanel.isVisible = true
+        updateMemberHeader()
+        updateMemberEmptyText()
+        revalidate(); repaint()
+        val seq = ++memSeq
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val data = MarketDataService.getSectorMembers(sec)
+            SwingUtilities.invokeLater {
+                if (seq != memSeq) return@invokeLater
+                memLoading = false
+                memFailed = data == null
+                memAll = data?.members ?: emptyList()
+                memLimitUp = data?.limitUpCount ?: 0
+                memLimitDown = data?.limitDownCount ?: 0
+                rebuildMemberRows()
+                updateMemberHeader()
+            }
+        }
+    }
+
+    private fun rebuildMemberRows() {
+        memRows = memAll
+            .filter { if (memUp) it.changePct > 0 else it.changePct < 0 }
+            .sortedWith(if (memUp) compareByDescending { it.changePct } else compareBy { it.changePct })
+        memModel.fireTableDataChanged()
+        updateMemberEmptyText()
+    }
+
+    private fun updateMemberHeader() {
+        val sec = memSec ?: return
+        memTitle.text = StealthName.display(sec.name)
+        memStats.text = when {
+            memLoading -> " · ${L10n.sectorMemberLoading}"
+            memFailed  -> " · ${L10n.sectorMemberFailed}"
+            else       -> " · ${L10n.sectorMemberScope(memUp, memRows.size)}" +
+                          " · ${L10n.sectorMemberLimits(memLimitUp, memLimitDown)}"
+        }
+    }
+
+    private fun updateMemberEmptyText() {
+        memTable.emptyText.text = when {
+            memLoading -> L10n.sectorMemberLoading
+            memFailed  -> L10n.sectorMemberFailed
+            else       -> L10n.sectorMemberEmpty
+        }
+    }
+
+    private fun closeMembers() {
+        memSeq++
+        memPanel.isVisible = false
+        revalidate(); repaint()
     }
 
     /** 领涨股 6 位代码 → 新浪格式 symbol；北交所（4/8 开头）优先按代码前缀，其余按 f141 市场位（1=沪） */
@@ -416,6 +658,30 @@ class SectorPanel : JPanel(BorderLayout()),
         popup.show(table, e.x, e.y)
     }
 
+    private fun showMemberMenu(e: MouseEvent) {
+        val viewRow = memTable.rowAtPoint(e.point).takeIf { it >= 0 } ?: return
+        memTable.setRowSelectionInterval(viewRow, viewRow)
+        val modelRow = try { memTable.convertRowIndexToModel(viewRow) } catch (_: Exception) { -1 }
+        val m = memRows.getOrNull(modelRow) ?: return
+        val popup = JPopupMenu()
+        popup.add(JMenuItem(L10n.btnOpenBrowser).also { mi ->
+            mi.addActionListener { BrowserUtil.browse(memberUrl(m.symbol)) } })
+        popup.add(JMenuItem(L10n.btnCopyName).also { mi ->
+            mi.addActionListener {
+                Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(m.name), null)
+            } })
+        popup.add(JMenuItem(L10n.btnCopySymbol).also { mi ->
+            mi.addActionListener {
+                Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(m.code), null)
+            } })
+        popup.show(memTable, e.x, e.y)
+    }
+
+    private fun memberUrl(symbol: String): String = if (symbol.startsWith("bj"))
+        "https://quote.eastmoney.com/bj/$symbol.html"
+    else
+        "https://quote.eastmoney.com/${symbol.uppercase()}.html"
+
     // ══════════════════ 语言 ══════════════════
 
     private fun rebuildCategoryCombo() {
@@ -442,6 +708,20 @@ class SectorPanel : JPanel(BorderLayout()),
             }
         }
         model.fireTableDataChanged()
+        // 成分股明细表头与列名同样随语言变化
+        memModel.fireTableStructureChanged()
+        memTable.rowSorter = newMemberSorter()
+        memCols.forEachIndexed { i, col ->
+            memTable.viewColumn(i)?.cellRenderer = when (col.key) {
+                "mainFlow" -> MainFlowRenderer()
+                "floatCap" -> FloatCapRenderer()
+                "state"    -> MemberStateRenderer()
+                else       -> QuoteRenderer(col.type)
+            }
+        }
+        memModel.fireTableDataChanged()
+        updateMemberHeader()
+        updateMemberEmptyText()
         // 状态栏文案含语言相关部分，切换语言后按当前数据重算
         val time = lastUpdatedAt
         if (time != null && allSectors.isNotEmpty()) lastSummary = buildSummary(allSectors, time)

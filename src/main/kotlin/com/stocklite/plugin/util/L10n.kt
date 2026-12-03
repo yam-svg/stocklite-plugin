@@ -33,6 +33,16 @@ object L10n {
     val sectorNoMatch  get() = s("无匹配板块", "No matching sectors")
     val sectorRefreshing get() = s("更新中…", "refreshing…")
     val sectorFallbackSource get() = s("腾讯备源", "Tencent fallback")
+    // 板块成分股明细（点击上涨/下跌家数展开）
+    val sectorMemberLoading get() = s("成分股加载中…", "Loading constituents…")
+    val sectorMemberFailed get() = s("成分股获取失败", "Failed to load constituents")
+    val sectorMemberEmpty get() = s("暂无符合条件的个股", "No matching stocks")
+    val sectorMemberCloseTip get() = s("收起成分股明细", "Collapse constituents")
+    val limitUpShort get() = s("涨停", "Limit up")
+    val limitDownShort get() = s("跌停", "Limit down")
+    fun sectorMemberScope(up: Boolean, n: Int) =
+        if (up) s("上涨 $n 家", "$n advancing") else s("下跌 $n 家", "$n declining")
+    fun sectorMemberLimits(up: Int, down: Int) = s("涨停 $up / 跌停 $down", "limit up $up / down $down")
     // ── 短线题材标签页 ──
     val tabShortTerm get() = s("短线题材", "Hot Themes")
     val shortTermFilterHint get() = s("筛选题材、逻辑或成分股", "Filter themes, logic or constituents")

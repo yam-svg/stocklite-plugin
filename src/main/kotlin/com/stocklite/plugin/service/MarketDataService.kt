@@ -2851,6 +2851,161 @@ object MarketDataService {
         )
     }
 
+    // ── 板块成分股（点上涨/下跌家数看明细） ──
+
+    /** 板块成分股一行 */
+    data class SectorMember(
+        val code: String,          // 6 位代码
+        val symbol: String,        // sh/sz/bj 前缀
+        val name: String,
+        val price: Double,
+        val changePct: Double,     // %
+        val turnoverRate: Double,  // %
+        val mainInflow: Double,    // 元
+        val floatCap: Double,      // 元
+        val limitUp: Boolean,
+        val limitDown: Boolean
+    )
+
+    data class SectorMembers(
+        val members: List<SectorMember>,
+        val limitUpCount: Int,
+        val limitDownCount: Int
+    )
+
+    private val sectorMemberCaches =
+        java.util.concurrent.ConcurrentHashMap<String, StaleCache<SectorMembers>>()
+
+    /** 点击时按需取数，短缓存避免上下家数来回点重复请求 */
+    fun getSectorMembers(sec: AStockSector, force: Boolean = false): SectorMembers? =
+        sectorMemberCaches.computeIfAbsent(sec.code) { StaleCache(60_000L, 10 * 60_000L) }
+            .getOrFetch(force) { fetchSectorMembers(sec) }
+
+
+    private fun fetchSectorMembers(sec: AStockSector): SectorMembers? = when (sec.source) {
+        SectorSource.TX -> fetchTencentSectorMembers(sec)
+        SectorSource.EM -> fetchEastmoneySectorMembers(sec)
+    }
+
+    /**
+     * 腾讯板块成分股：与 mstats 板块详情页同源，plate_code 去掉 pt 前缀，
+     * sign = md5(参数串 + 页面内固定 key)。quote_statis 提供板块涨停/跌停家数。
+     */
+    private fun fetchTencentSectorMembers(sec: AStockSector): SectorMembers? {
+        if (!sec.code.startsWith("pt")) return null
+        val time = System.currentTimeMillis()
+        val params = "exchange=12&plate_code=${sec.code.removePrefix("pt")}&sort_type=1" +
+            "&source=zxg&stocks_type=3&time=$time&user_type=4"
+        val sign = md5Hex("$params&key=7ad247390dafce0cf9911de0f2083eba")
+        val raw = HttpUtil.get(
+            "https://bisheng.tenpay.com/fcgi-bin/xg_plate_stocks.fcgi?$params&sign=$sign",
+            referer = "https://stockapp.finance.qq.com/", label = "板块成分股(腾讯)"
+        ) ?: return null
+        return parseTencentSectorMembers(raw)
+    }
+
+    internal fun parseTencentSectorMembers(raw: String): SectorMembers? = try {
+        val root = JSONObject(raw)
+        val arr = root.optJSONObject("stocks")?.optJSONArray("stocks_list")
+        if (root.optString("retcode", "0") != "0" || arr == null) {
+            null
+        } else {
+            val members = (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let { parseTencentSectorMember(it) }
+            }
+            val stat = root.optJSONObject("quote_statis")
+            val statUp = stat?.optInt("limit_up", -1) ?: -1
+            val statDown = stat?.optInt("limit_down", -1) ?: -1
+            SectorMembers(
+                members = members,
+                limitUpCount = if (statUp >= 0) statUp else members.count { it.limitUp },
+                limitDownCount = if (statDown >= 0) statDown else members.count { it.limitDown }
+            )
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun parseTencentSectorMember(o: JSONObject): SectorMember? {
+        val full = o.optString("stock_code", "")   // 600000.SH
+        val name = o.optString("stock_name", "")
+        val code = full.substringBefore('.')
+        if (code.length != 6 || name.isEmpty()) return null
+        val symbol = when (full.substringAfter('.', "")) {
+            "SH" -> "sh$code"
+            "SZ" -> "sz$code"
+            "BJ" -> "bj$code"
+            else -> return null
+        }
+        val price = o.optDouble("price", Double.NaN)
+        if (!price.isFinite() || price <= 0) return null
+        val prevClose = price - o.optDouble("price_change", 0.0)
+        val (limitUpPx, limitDownPx) = cnLimitPrices(symbol, prevClose) ?: (Double.NaN to Double.NaN)
+        val floatCapYi = o.optDouble("liutong_cap", Double.NaN)
+        return SectorMember(
+            code = code,
+            symbol = symbol,
+            name = name,
+            price = price,
+            changePct = o.optDouble("change_percent", Double.NaN),
+            turnoverRate = o.optDouble("turnover_ratio", Double.NaN),
+            mainInflow = o.optDouble("main_net_inflow", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            floatCap = if (floatCapYi.isFinite()) floatCapYi * 1e8 else Double.NaN,
+            limitUp = limitUpPx.isFinite() && price >= limitUpPx - 1e-6,
+            limitDown = limitDownPx.isFinite() && price <= limitDownPx + 1e-6
+        )
+    }
+
+    /** 东财板块成分股（clist 按板块代码过滤，东财可用时生效） */
+    private fun fetchEastmoneySectorMembers(sec: AStockSector): SectorMembers? {
+        val url = "https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=1000&po=1&np=1" +
+            "&fltt=2&invt=2&fid=f3&fs=b:${sec.code}&fields=f2,f3,f8,f12,f13,f14,f18,f21,f62"
+        val raw = HttpUtil.get(url, referer = "https://data.eastmoney.com/", label = "板块成分股(东财)")
+            ?: return null
+        return try {
+            val diff = JSONObject(raw).getJSONObject("data").getJSONArray("diff")
+            val members = (0 until diff.length()).mapNotNull { i ->
+                diff.optJSONObject(i)?.let { o ->
+                    val code = o.optString("f12", "")
+                    val name = o.optString("f14", "")
+                    val price = o.optDouble("f2", Double.NaN)
+                    if (code.length != 6 || name.isEmpty() || !price.isFinite() || price <= 0) {
+                        null
+                    } else {
+                        val symbol = when {
+                            code.startsWith("4") || code.startsWith("8") -> "bj$code"
+                            o.optInt("f13", 0) == 1 -> "sh$code"
+                            else -> "sz$code"
+                        }
+                        val prevClose = o.optDouble("f18", Double.NaN)
+                        val (lu, ld) = cnLimitPrices(symbol, prevClose) ?: (Double.NaN to Double.NaN)
+                        SectorMember(
+                            code = code,
+                            symbol = symbol,
+                            name = name,
+                            price = price,
+                            changePct = o.optDouble("f3", Double.NaN),
+                            turnoverRate = o.optDouble("f8", Double.NaN),
+                            mainInflow = o.optDouble("f62", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                            floatCap = o.optDouble("f21", Double.NaN),
+                            limitUp = lu.isFinite() && price >= lu - 1e-6,
+                            limitDown = ld.isFinite() && price <= ld + 1e-6
+                        )
+                    }
+                }
+            }
+            if (members.isEmpty()) null
+            else SectorMembers(members, members.count { it.limitUp }, members.count { it.limitDown })
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun md5Hex(s: String): String =
+        java.security.MessageDigest.getInstance("MD5")
+            .digest(s.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
     /** 主力资金净流入（沪深两市合计），单位元，负数为净流出 */
     private fun fetchMainCapitalFlow(): Double? {
         val raw = HttpUtil.get(
