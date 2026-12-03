@@ -17,15 +17,13 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.*
 
+/**
+ * 主数字跟随时段：盘中/休市=正式收盘涨跌幅，盘前/盘后=延伸时段涨跌幅；
+ * 延伸时段有数据时以同行灰色小字补「收盘 +X%」对照。
+ */
 class UsMarketPanel : JPanel(BorderLayout()),
     StockliteState.LanguageListener,
     StockliteState.FeatureToggleListener {
-
-    /**
-     * CLOSE：永远显示上次正式收盘涨跌幅（regularMarketPrice vs previousClose）
-     * LIVE ：盘中=实时，盘前=preMarketPrice，盘后=postMarketPrice；按钮文字随 marketState 变
-     */
-    private enum class View { CLOSE, LIVE }
 
     // 板块分组定义：组名 → ETF 列表
     private val GROUPS = linkedMapOf(
@@ -37,11 +35,12 @@ class UsMarketPanel : JPanel(BorderLayout()),
         "其他" to listOf("XLU", "XLRE", "XLC")
     )
 
-    private var view = View.CLOSE
     private var quotes: Map<String, SectorQuote> = emptyMap()
     private var panelActive = true
     private var refreshTimer: Timer? = null
     private var tickCount = 0
+    /** 最近一次刷新的时刻（HH:mm），语言切换时复用以重拼状态栏 */
+    private var lastUpdateText: String? = null
 
     private val statusLabel = JLabel("--").apply {
         font = font.deriveFont(11f); foreground = JBColor(0x666688, 0x888aaa)
@@ -52,8 +51,6 @@ class UsMarketPanel : JPanel(BorderLayout()),
     private val grids = mutableListOf<JPanel>()
     private var lastColumns = 0
 
-    private lateinit var closeBtn: JButton
-    private lateinit var liveBtn:  JButton
     private val contentPanel = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         border = BorderFactory.createEmptyBorder(4, 8, 8, 8)
@@ -79,8 +76,7 @@ class UsMarketPanel : JPanel(BorderLayout()),
     }
 
     override fun onLanguageChanged() {
-        closeBtn.text = L10n.lblSessionClose
-        updateLiveBtnText()
+        updateStatusLabel()
         updateAllPctLabels()
         revalidate(); repaint()
     }
@@ -101,14 +97,7 @@ class UsMarketPanel : JPanel(BorderLayout()),
         val toolbar = JPanel(FlowLayout(FlowLayout.LEFT, 8, 4))
         toolbar.add(JLabel(L10n.tabUsMarket).apply { font = font.deriveFont(Font.BOLD, 12f) })
         toolbar.add(JButton(L10n.btnRefresh).also { it.addActionListener { fetchAsync() } })
-        toolbar.add(JSeparator(SwingConstants.VERTICAL).apply { preferredSize = Dimension(2, 20) })
-
-        closeBtn = tabBtn(L10n.lblSessionClose) { selectView(View.CLOSE) }
-        liveBtn  = tabBtn(L10n.lblSessionLive)  { selectView(View.LIVE)  }
-        toolbar.add(closeBtn)
-        toolbar.add(liveBtn)
         toolbar.add(statusLabel)
-        highlightView(View.CLOSE)
 
         add(toolbar, BorderLayout.NORTH)
         add(JBScrollPane(contentPanel).apply {
@@ -116,13 +105,6 @@ class UsMarketPanel : JPanel(BorderLayout()),
             verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
             horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
         }, BorderLayout.CENTER)
-    }
-
-    private fun tabBtn(text: String, action: () -> Unit) = JButton(text).apply {
-        isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
-        font = font.deriveFont(11f)
-        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-        addActionListener { action() }
     }
 
     /** 隐秘模式切换：卡片中文名标签重新转写（原名从静态清单再取，不依赖已转写文本） */
@@ -238,33 +220,6 @@ class UsMarketPanel : JPanel(BorderLayout()),
         return card
     }
 
-    private fun selectView(v: View) {
-        view = v
-        highlightView(v)
-        updateAllPctLabels()
-    }
-
-    private fun highlightView(selected: View) {
-        listOf(closeBtn to View.CLOSE, liveBtn to View.LIVE).forEach { (btn, v) ->
-            btn.foreground = if (v == selected) JBColor(0x222244, 0xcdd6f4) else JBColor(0x777799, 0x888aaa)
-            btn.font = btn.font.deriveFont(if (v == selected) Font.BOLD else Font.PLAIN, 11f)
-        }
-    }
-
-    private fun updateLiveBtnText() {
-        liveBtn.text = when (MarketDataService.currentUsSession()) {
-            MarketDataService.UsSession.PRE     -> L10n.lblSessionPre
-            MarketDataService.UsSession.REGULAR -> L10n.lblSessionRegular
-            MarketDataService.UsSession.POST    -> L10n.lblSessionPost
-            MarketDataService.UsSession.CLOSED  -> L10n.lblSessionLive
-        }
-        // CLOSED 时段与"交易日但休市"两种情形都通过 tooltip 说明实时页签展示的是收盘数据
-        liveBtn.toolTipText = when (MarketDataService.currentUsSession()) {
-            MarketDataService.UsSession.CLOSED -> L10n.lblUsClosedLiveTip
-            else -> marketClosedHint()
-        }
-    }
-
     /**
      * 休市日检测：处于盘前/盘中/盘后时段，但行情时间戳均不是今天（纽约时区）→ 美股休市。
      * 无法确认（Yahoo 兜底无延伸时间戳、全部延伸缺失）时不提示，避免误报。
@@ -283,17 +238,30 @@ class UsMarketPanel : JPanel(BorderLayout()),
         return if (closed) L10n.lblUsMarketClosed else null
     }
 
+    /** 状态栏：上次更新时间 · 当前时段 · 休市日提示 */
+    private fun updateStatusLabel() {
+        val sessionLabel = when (MarketDataService.currentUsSession()) {
+            MarketDataService.UsSession.PRE     -> L10n.statusUsPre
+            MarketDataService.UsSession.REGULAR -> L10n.statusUsOpen
+            MarketDataService.UsSession.POST    -> L10n.statusUsPost
+            MarketDataService.UsSession.CLOSED  -> L10n.statusUsClosed
+        }
+        statusLabel.text = buildString {
+            append("${L10n.lblLastUpdate} ${lastUpdateText ?: "--"}")
+            append("  ·  $sessionLabel")
+            marketClosedHint()?.let { append("  ·  $it") }
+        }
+    }
+
     fun fetchAsync() {
         if (!panelActive || !StockliteState.getInstance().enableUsMarketPanel) return
         ApplicationManager.getApplication().executeOnPooledThread {
             val fetched = MarketDataService.getUsSectorQuotes()
             SwingUtilities.invokeLater {
                 quotes = fetched
-                val now = java.time.LocalTime.now()
+                lastUpdateText = java.time.LocalTime.now()
                     .let { String.format("%02d:%02d", it.hour, it.minute) }
-                val hint = marketClosedHint()
-                statusLabel.text = "${L10n.lblLastUpdate} $now" + if (hint != null) "  ·  $hint" else ""
-                updateLiveBtnText()
+                updateStatusLabel()
                 updateAllPctLabels()
             }
         }
@@ -321,10 +289,7 @@ class UsMarketPanel : JPanel(BorderLayout()),
                 MarketDataService.UsSession.POST -> q.postPct
                 else -> null
             }
-            val mainPct = when (view) {
-                View.CLOSE -> q.regularPct
-                View.LIVE  -> extPct ?: q.regularPct
-            }
+            val mainPct = extPct ?: q.regularPct
             val mainColor = when {
                 mainPct > 0 -> up ?: label.parent?.foreground ?: flat
                 mainPct < 0 -> dn ?: flat
@@ -332,16 +297,8 @@ class UsMarketPanel : JPanel(BorderLayout()),
             }
             label.foreground = mainColor
 
-            // 参考封单样式：延伸时段数据以同行灰色小字标注；LIVE 视图主行已是延伸涨跌幅时补收盘对照
-            val subText = when {
-                extPct == null -> null
-                view == View.CLOSE -> when (session) {
-                    MarketDataService.UsSession.PRE  -> "${L10n.lblPreMarket} ${signedPct(extPct)}"
-                    MarketDataService.UsSession.POST -> "${L10n.lblPostMarket} ${signedPct(extPct)}"
-                    else -> null
-                }
-                else -> "${L10n.lblSessionClose} ${signedPct(q.regularPct)}"
-            }
+            // 参考封单样式：延伸时段主行显示时段涨跌幅，同行灰色小字补「收盘」对照
+            val subText = if (extPct != null) "${L10n.lblSessionClose} ${signedPct(q.regularPct)}" else null
             label.text = if (subText == null) {
                 signedPct(mainPct)
             } else {
