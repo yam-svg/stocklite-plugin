@@ -1,6 +1,5 @@
 package com.stocklite.plugin.ui
 
-import com.intellij.ui.components.JBTabbedPane
 import com.stocklite.plugin.service.ChatService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.L10n
@@ -28,7 +27,9 @@ class StocklitePanel : JPanel(BorderLayout()),
     val apiLogPanel   = ApiLogPanel()
     val chatPanel     = ChatPanel()
 
-    private val tabs = JBTabbedPane()
+    // 标签多时单行横向滚动：自带标签区在平台滚动策略下会无限重排，故自绘标签条
+    private val tabs = HeaderlessTabbedPane()
+    private val tabStrip = ScrollableTabStrip { index -> tabs.selectedIndex = index }
     private val state = StockliteState.getInstance()
 
     /** 远程开关变化：增删聊天 tab 并刷新标题（ChatService 已在 EDT 派发） */
@@ -63,6 +64,7 @@ class StocklitePanel : JPanel(BorderLayout()),
             if (oi >= 0) { target = oi; break }
         }
         tabs.insertTab(spec.label(), null, spec.component, null, target)
+        syncTabStrip()
     }
 
     /**
@@ -80,13 +82,20 @@ class StocklitePanel : JPanel(BorderLayout()),
                 }
             }
         }
+        syncTabStrip()
+    }
+
+    private fun syncTabStrip() {
+        tabStrip.update((0 until tabs.tabCount).map { tabs.getTitleAt(it) }, tabs.selectedIndex)
     }
 
     init {
         tabs.addTab(L10n.tabStock, stockPanel)
         optionalTabs.filter { it.enabled() }.forEach { tabs.addTab(it.label(), it.component) }
+        syncTabStrip()
 
         tabs.addChangeListener {
+            tabStrip.select(tabs.selectedIndex)
             state.syncExternalChanges()
             // 聊天室仅在标签页可见时轮询，切走立即停
             chatPanel.setActive(tabs.selectedComponent === chatPanel)
@@ -110,6 +119,7 @@ class StocklitePanel : JPanel(BorderLayout()),
             }
         }
 
+        add(tabStrip, BorderLayout.NORTH)
         add(tabs, BorderLayout.CENTER)
         state.addLanguageListener(this)
         state.addFeatureToggleListener(this)
@@ -142,6 +152,7 @@ class StocklitePanel : JPanel(BorderLayout()),
             val idx = tabs.indexOfComponent(comp)
             if (idx >= 0) tabs.setTitleAt(idx, StealthName.uiText(title))
         }
+        syncTabStrip()
     }
 
     /**
