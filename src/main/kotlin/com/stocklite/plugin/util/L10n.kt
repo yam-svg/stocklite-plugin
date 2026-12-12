@@ -151,7 +151,7 @@ object L10n {
     val colDayPnlCny   get() = s("今日盈亏(CNY)", "Day P&L (CNY)")
     val colPnlCny      get() = s("盈亏(CNY)", "P&L (CNY)")
     val colNav         get() = s("当前净值", "NAV")
-    val colOfficialChg get() = s("官方涨跌", "Official Chg")
+    val colOfficialChg get() = s("涨跌幅", "Change%")
     val colNavDate     get() = s("净值日期", "NAV Date")
     val colShares      get() = s("持仓份额", "Shares")
     val colCostNav     get() = s("成本净值", "Cost NAV")
@@ -198,6 +198,9 @@ object L10n {
     val btnNewGroup     get() = s("新建分组…", "New Group…")
     val tipGroupCell    get() = s("点击标签筛选该分组；点击空白处维护分组或切换视图；右键「分组」批量维护",
                                   "Click a tag to filter; click empty space to edit groups or switch views; right-click \"Group\" for bulk edit")
+    val tipFundChangePct get() = s(
+        "国内基金净值一般当日晚间公布；QDII 基金因跨时区，净值通常延迟 1~2 个交易日公布。涨跌幅按最新已公布净值计算，QDII 显示的可能是前一交易日数据",
+        "Domestic fund NAV is usually published the same evening; QDII funds (cross-timezone) typically publish 1-2 trading days later. Change% uses the latest published NAV, so QDII may show the previous trading day's figure")
     val btnAddStock     get() = s("添加股票", "Add Stock")
     val btnAddFund      get() = s("添加基金", "Add Fund")
     val btnAddFuture    get() = s("添加期货", "Add Future")
@@ -1045,8 +1048,8 @@ object L10n {
     val onbF1Tip get() = s("点基金名称或右键，查看该基金持有的股票明细。",
                            "Click the fund name or right-click to view its stock holdings.")
     val onbF2 get() = s("净值 K 线与提醒", "NAV Chart & Alerts")
-    val onbF2Tip get() = s("点「官方涨跌」看日/周/月净值 K 线；净值更新和新股申购会自动气泡提醒；分组列可筛选。",
-                           "Click Official Change for daily/weekly/monthly NAV charts; NAV updates and IPO subscriptions trigger balloons; the group column filters.")
+    val onbF2Tip get() = s("点「涨跌幅」看日/周/月净值 K 线；净值更新和新股申购会自动气泡提醒；分组列可筛选。",
+                           "Click Change% for daily/weekly/monthly NAV charts; NAV updates and IPO subscriptions trigger balloons; the group column filters.")
 
     // 期货
     val onbU1 get() = s("分时图与重命名", "Intraday & Rename")

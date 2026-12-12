@@ -250,6 +250,7 @@ class FundPanel : JPanel(BorderLayout()),
         table.rowHeight = 24
         table.selectionModel.selectionMode = ListSelectionModel.SINGLE_SELECTION
         centerTableHeader(table)
+        installChangePctHeaderTip()
 
         table.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent)  { if (SwingUtilities.isRightMouseButton(e)) showContextMenu(e) }
@@ -280,7 +281,7 @@ class FundPanel : JPanel(BorderLayout()),
             }
         })
 
-        // 鼠标悬停在名称/涨跌幅/分组列时显示手型光标；分组列附操作提示
+        // 鼠标悬停在名称/涨跌幅/分组列时显示手型光标；分组列附操作提示，涨跌幅列附净值更新说明
         val clickableCols = setOf(L10n.colName, L10n.colOfficialChg)
         table.addMouseMotionListener(object : java.awt.event.MouseMotionAdapter() {
             override fun mouseMoved(e: MouseEvent) {
@@ -289,13 +290,31 @@ class FundPanel : JPanel(BorderLayout()),
                 table.cursor = if (isGroupCol || (col >= 0 && table.getColumnName(col) in clickableCols))
                     Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 else Cursor.getDefaultCursor()
-                table.toolTipText = if (isGroupCol) L10n.tipGroupCell else null
+                table.toolTipText = when {
+                    isGroupCol -> L10n.tipGroupCell
+                    col >= 0 && columnKeyAt(col) == "changePercent" -> L10n.tipFundChangePct
+                    else -> null
+                }
             }
         })
 
         com.stocklite.plugin.ui.common.TableRowDragHandler.install(table) { from, to ->
             moveRowTo(from, to)
         }
+    }
+
+    /** 表头悬停：涨跌幅列说明国内基金与 QDII 的净值更新时点差异（JTable 自带 tooltip 只能整条表头共用） */
+    private fun installChangePctHeaderTip() {
+        val renderer = table.tableHeader.defaultRenderer
+        val header = object : javax.swing.table.JTableHeader(table.columnModel) {
+            override fun getToolTipText(e: MouseEvent): String? {
+                val viewCol = columnAtPoint(e.point)
+                return if (viewCol >= 0 && columnKeyAt(viewCol) == "changePercent") L10n.tipFundChangePct else null
+            }
+        }
+        header.defaultRenderer = renderer
+        table.tableHeader = header
+        ToolTipManager.sharedInstance().registerComponent(header)
     }
 
     private fun showContextMenu(e: MouseEvent) {
