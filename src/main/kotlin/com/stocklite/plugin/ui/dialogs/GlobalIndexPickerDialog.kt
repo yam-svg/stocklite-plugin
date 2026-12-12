@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.ui.components.JBCheckBox
 import com.stocklite.plugin.service.MarketDataService
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.util.L10n
 import java.awt.BorderLayout
 import java.awt.FlowLayout
@@ -40,7 +41,7 @@ class GlobalIndexPickerDialog(hidden: Set<String>, enabledOptional: Set<String>)
     private val recheckBtn   = JButton(L10n.btnNetRecheck)
     private val checkedAtLbl = JLabel("").apply {
         font = font.deriveFont(11f)
-        foreground = java.awt.Color(0x888aaa)
+        foreground = UiTheme.DIM_FG
     }
     private var probing = false
 

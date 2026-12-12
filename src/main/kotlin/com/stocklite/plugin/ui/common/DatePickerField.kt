@@ -69,7 +69,7 @@ class DatePickerField(initial: LocalDate = TradeTimeUtil.today()) : JPanel(Borde
         fun flatBtn(text: String, w: Int, onClick: () -> Unit) = JButton(text).apply {
             isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
             font = font.deriveFont(11f)
-            foreground = Color(0x888aaa)
+            foreground = UiTheme.DIM_FG
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
             preferredSize = Dimension(w, 24)
             addActionListener { onClick() }
@@ -93,7 +93,7 @@ class DatePickerField(initial: LocalDate = TradeTimeUtil.today()) : JPanel(Borde
                     preferredSize = Dimension(34, 24)
                     isContentAreaFilled = isSel
                     isBorderPainted = isToday && !isSel
-                    if (isToday && !isSel) border = BorderFactory.createLineBorder(Color(0x888aaa))
+                    if (isToday && !isSel) border = BorderFactory.createLineBorder(UiTheme.DIM_FG)
                     if (isSel) {
                         background = JBColor(0x3574F0, 0x4A7DF0)
                         foreground = Color.WHITE
@@ -127,7 +127,7 @@ class DatePickerField(initial: LocalDate = TradeTimeUtil.today()) : JPanel(Borde
             DayOfWeek.values().forEach { dow ->
                 add(JLabel(dow.getDisplayName(TextStyle.NARROW, locale), SwingConstants.CENTER).apply {
                     font = font.deriveFont(10f)
-                    foreground = Color(0x888aaa)
+                    foreground = UiTheme.DIM_FG
                 })
             }
         }

@@ -12,6 +12,7 @@ import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.TimePickerField
 import com.stocklite.plugin.ui.common.TradeCurrencyBinding
 import com.stocklite.plugin.ui.common.TradeCurrencyUi
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
@@ -45,7 +46,7 @@ class AddTradeRecordDialog(
     private val nowBtn     = JButton(L10n.btnNowTrade).apply {
         isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
         font = font.deriveFont(11f)
-        foreground = Color(0x888aaa)
+        foreground = UiTheme.DIM_FG
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         addActionListener {
             val now = TradeTimeUtil.now()
@@ -56,7 +57,7 @@ class AddTradeRecordDialog(
     private val noteField  = JTextField("", 12)
     private val hintLabel  = JLabel().apply {
         font = font.deriveFont(10.5f)
-        foreground = Color(0x888aaa)
+        foreground = UiTheme.DIM_FG
     }
 
     private val currencyCombo: JComboBox<TradeCurrencyUi.Option>? =
@@ -115,19 +116,22 @@ class AddTradeRecordDialog(
     }
 
     private fun updateHint() {
+        val accent = if (UiTheme.isBright()) "#4A5B8C" else "#aaaacc"
+        val info = if (UiTheme.isBright()) "#3D5F8C" else "#6f86b3"
+        val dim = UiTheme.dimHex()
         val base = if (typeCombo.selectedIndex == 0) {
             // 买入
-            """<b style='color:#aaaacc'>买入</b>：增加持仓数量，自动重算加权平均成本价。<br>
+            """<b style='color:$accent'>买入</b>：增加持仓数量，自动重算加权平均成本价。<br>
             例：持有 100 股成本 50，再买 50 股 @ 60，<br>
-            新均价 = (100×50 + 50×60) / 150 = <b style='color:#aaaacc'>53.33</b>"""
+            新均价 = (100×50 + 50×60) / 150 = <b style='color:$accent'>53.33</b>"""
         } else if (StockliteState.getInstance().costBasisMode == StockliteState.COST_BASIS_DILUTED) {
             // 卖出（摊薄口径）
-            """<b style='color:#aaaacc'>卖出</b>：减少持仓数量，摊薄成本按累计净投入重算。<br>
+            """<b style='color:$accent'>卖出</b>：减少持仓数量，摊薄成本按累计净投入重算。<br>
             卖出盈利超过剩余成本时，摊薄成本可能为负；<br>
             可在设置 → 持仓成本口径中切换显示方式。"""
         } else {
             // 卖出（加权平均口径）
-            """<b style='color:#aaaacc'>卖出</b>：减少持仓数量，成本价保持不变。<br>
+            """<b style='color:$accent'>卖出</b>：减少持仓数量，成本价保持不变。<br>
             今日盈亏 = (现价 - 成本价) × 持仓数量，<br>
             卖出本身不影响成本，仅减少持有份额。"""
         }
@@ -135,17 +139,18 @@ class AddTradeRecordDialog(
             val name = L10n.currencyName(nativeCurrency)
             val rate = TradeCurrencyUi.nativeRate(nativeCurrency)
             if (rate != null)
-                "<div style='margin-top:6px;color:#6f86b3'>${L10n.tradeFxConvertInfo(name, TradeCurrencyUi.rateText(rate))}</div>"
+                "<div style='margin-top:6px;color:$info'>${L10n.tradeFxConvertInfo(name, TradeCurrencyUi.rateText(rate))}</div>"
             else
                 "<div style='margin-top:6px;color:#c08a3e'>${L10n.tradeFxMissing(name)}</div>"
         }
         val feeTip = feeEstimateHtml()
-        val timeTip = "<div style='margin-top:6px;color:#6f86b3'>${L10n.tradeTimeTip}</div>"
-        hintLabel.text = "<html><div style='width:300px;color:#888aaa'>$base$fx$feeTip$timeTip</div></html>"
+        val timeTip = "<div style='margin-top:6px;color:$info'>${L10n.tradeTimeTip}</div>"
+        hintLabel.text = "<html><div style='width:300px;color:$dim'>$base$fx$feeTip$timeTip</div></html>"
     }
 
     /** 当前输入下的预计交易费用（按设置中的市场方案，原币计）；不满足条件时为空 */
     private fun feeEstimateHtml(): String {
+        val info = if (UiTheme.isBright()) "#3D5F8C" else "#6f86b3"
         val inputPrice = priceField.text.trim().toDoubleOrNull() ?: return ""
         val qty = qtyField.text.trim().toDoubleOrNull() ?: return ""
         if (inputPrice <= 0 || qty <= 0) return ""
@@ -162,7 +167,7 @@ class AddTradeRecordDialog(
             if (fee.transferFee > 0) add("${L10n.feeTransferShort} ${Fmt.value(fee.transferFee)}")
             if (fee.regulatoryFee > 0) add("${L10n.feeRegulatoryShort} ${Fmt.value(fee.regulatoryFee)}")
         }
-        return "<div style='margin-top:6px;color:#6f86b3'>" +
+        return "<div style='margin-top:6px;color:$info'>" +
             "${L10n.tradeFeeEstimate(Fmt.value(fee.total), parts.joinToString(" + "))}</div>"
     }
 
@@ -179,7 +184,7 @@ class AddTradeRecordDialog(
         }
         // 标题行：股票名+代码
         gbc.gridx = 0; gbc.gridy = 0; gbc.gridwidth = 2; gbc.fill = GridBagConstraints.HORIZONTAL
-        form.add(JLabel("<html><b>${StealthName.display(stock.alias.ifBlank { stock.name })}</b>  <span style='color:#888aaa'>${stock.symbol}</span></html>"), gbc)
+        form.add(JLabel("<html><b>${StealthName.display(stock.alias.ifBlank { stock.name })}</b>  <span style='color:${UiTheme.dimHex()}'>${stock.symbol}</span></html>"), gbc)
         gbc.gridwidth = 1
 
         var r = 1
@@ -201,7 +206,7 @@ class AddTradeRecordDialog(
         // 说明区域
         val hintPanel = JPanel(BorderLayout()).apply {
             border = BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(1, 0, 0, 0, Color(0x3a3a5a)),
+                BorderFactory.createMatteBorder(1, 0, 0, 0, UiTheme.BORDER),
                 BorderFactory.createEmptyBorder(8, 6, 4, 6)
             )
             add(hintLabel, BorderLayout.CENTER)

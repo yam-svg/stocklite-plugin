@@ -2,6 +2,7 @@ package com.stocklite.plugin.ui.dialogs
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import com.stocklite.plugin.service.ChartDataService
@@ -16,6 +17,7 @@ import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.ui.common.TradeCurrencyBinding
 import com.stocklite.plugin.ui.common.TradeCurrencyUi
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
@@ -38,7 +40,7 @@ class AddStockDialog(
     private val resultModel  = DefaultListModel<StockSearchResult>()
     private val resultList   = JBList(resultModel)
     private val existsHint   = JLabel(" ").apply {
-        foreground = Color(0xd6a03a)
+        foreground = JBColor(Color(0xB26A00), Color(0xd6a03a))
         font = font.deriveFont(11f)
         isVisible = false
     }
@@ -110,7 +112,7 @@ class AddStockDialog(
                 JLabel("${value?.name}  (${value?.symbol})" + if (dup) "  ·  ${L10n.biStExists}" else "").apply {
                     isOpaque = true
                     if (isSelected) { background = UIManager.getColor("List.selectionBackground") }
-                    if (dup) foreground = Color(0xd6a03a)
+                    if (dup) foreground = JBColor(Color(0xB26A00), Color(0xd6a03a))
                 }
             }
 
@@ -238,7 +240,7 @@ class AddStockDialog(
             }
             qtyComp = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0)).apply {
                 add(qtyValueLbl)
-                add(JLabel("<html><span style='color:#888aaa'>${L10n.tradeEditHint}</span></html>").apply {
+                add(JLabel("<html><span style='color:${UiTheme.dimHex()}'>${L10n.tradeEditHint}</span></html>").apply {
                     font = font.deriveFont(10.5f)
                 })
             }
@@ -273,13 +275,13 @@ class AddStockDialog(
         init {
             isVisible = false
             border = BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(0, 0, 1, 0, Color(0x3A3A5A)),
+                BorderFactory.createMatteBorder(0, 0, 1, 0, UiTheme.BORDER),
                 BorderFactory.createEmptyBorder(6, 8, 6, 8)
             )
             priceLabel.font  = priceLabel.font.deriveFont(Font.BOLD, 18f)
             changeLbl.font   = changeLbl.font.deriveFont(Font.BOLD, 13f)
             metaLabel.font   = metaLabel.font.deriveFont(11f)
-            metaLabel.foreground = Color(0x888aaa)
+            metaLabel.foreground = UiTheme.DIM_FG
 
             val top = JPanel(FlowLayout(FlowLayout.LEFT, 10, 0))
             top.add(priceLabel)
@@ -291,7 +293,7 @@ class AddStockDialog(
         fun showLoading() {
             isVisible = true
             priceLabel.text  = L10n.dlgQuoteLoading
-            priceLabel.foreground = Color(0x888aaa)
+            priceLabel.foreground = UiTheme.DIM_FG
             changeLbl.text   = ""
             metaLabel.text   = ""
             revalidate(); repaint()
@@ -301,7 +303,7 @@ class AddStockDialog(
             isVisible = true
             val scheme = try { StockliteState.getInstance().colorScheme } catch (_: Exception) { "RED_UP" }
             val pct = q.changePercent
-            val neutral = Color(0x888aaa)
+            val neutral = UiTheme.DIM_FG
             val color = if (pct >= 0) QuoteRenderer.positiveColor(scheme) ?: neutral
                         else QuoteRenderer.negativeColor(scheme) ?: neutral
             priceLabel.text      = Fmt.price(q.price)
@@ -393,7 +395,7 @@ class AddStockDialog(
         groupListPanel.removeAll()
         groupChecks.clear()
         if (groups.isEmpty()) {
-            groupListPanel.add(JLabel("<html><span style='color:#888aaa'>${L10n.dlgNoGroupsHint}</span></html>").apply {
+            groupListPanel.add(JLabel("<html><span style='color:${UiTheme.dimHex()}'>${L10n.dlgNoGroupsHint}</span></html>").apply {
                 font = font.deriveFont(11f)
             })
         } else {

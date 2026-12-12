@@ -1,5 +1,7 @@
 package com.stocklite.plugin.ui
 
+import com.intellij.ide.ui.LafManager
+import com.intellij.ide.ui.LafManagerListener
 import com.intellij.openapi.application.ApplicationManager
 import com.stocklite.plugin.service.ChartDataService
 import com.stocklite.plugin.service.MarketDataService
@@ -8,6 +10,7 @@ import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.CefChartBrowser
 import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.MarketTimeUtil
 import com.stocklite.plugin.util.StealthName
@@ -54,6 +57,9 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     private var currentPrevClose = 0.0
     private var currentFetchIntraday: (() -> List<ChartDataService.ChartPoint>)? = null
     private var currentPeriod    = PERIOD_INTRADAY
+    /** 盈亏折线图缓存：主题切换后按新配色重绘，不重新请求 */
+    private var currentPnlPoints: List<ChartDataService.ChartPoint> = emptyList()
+    private var currentPnlTotal = 0.0
 
     private var stockChart   = false
     private var syncingPeriod = false
@@ -112,14 +118,14 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     )
 
     private val minuteCombo: JComboBox<MinuteItem> = JComboBox(minuteItems.toTypedArray()).apply {
-        background = Color(0x1e1e2e)
-        foreground = Color(0xcdd6f4)
+        background = UiTheme.BG
+        foreground = UiTheme.TEXT_FG
         font = font.deriveFont(11f)
         preferredSize = Dimension(74, 22)
         maximumRowCount = 3
         isFocusable = false
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-        border = BorderFactory.createLineBorder(Color(0x3a3a5a))
+        border = BorderFactory.createLineBorder(UiTheme.BORDER)
         renderer = object : DefaultListCellRenderer() {
             override fun getListCellRendererComponent(
                 list: JList<*>?, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean
@@ -128,11 +134,11 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                 val placeholder = (value as? MinuteItem)?.period == null
                 lbl.font = lbl.font.deriveFont(11f)
                 lbl.isOpaque = true
-                lbl.background = if (isSelected) Color(0x3a3a5a) else Color(0x1e1e2e)
+                lbl.background = if (isSelected) UiTheme.BG_SEL else UiTheme.BG
                 lbl.foreground = when {
-                    !minuteComboEnabled -> Color(0x555568)
-                    placeholder -> Color(0x888aaa)
-                    else -> Color(0xcdd6f4)
+                    !minuteComboEnabled -> UiTheme.FG_OFF
+                    placeholder -> UiTheme.DIM_FG
+                    else -> UiTheme.TEXT_FG
                 }
                 lbl.border = BorderFactory.createEmptyBorder(0, 4, 0, 2)
                 return lbl
@@ -140,16 +146,23 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         }
     }
 
+    /** 主题切换监听：用户可随时在 IDE 里换明/暗主题 */
+    private val themeBus = ApplicationManager.getApplication().messageBus.connect()
+
     init {
         isVisible = false
         // 隐藏时高度归零——BorderLayout 在计算首选尺寸时不会区分可见性，
         // 固定高度会导致父容器即使图表未打开也一直预留这块空间（出现空白区域）。
         preferredSize = Dimension(0, 0)
-        border = BorderFactory.createMatteBorder(1, 0, 0, 0, Color(0x3A3A5A))
+        border = BorderFactory.createMatteBorder(1, 0, 0, 0, UiTheme.BORDER)
+
+        themeBus.subscribe(LafManagerListener.TOPIC, object : LafManagerListener {
+            override fun lookAndFeelChanged(source: LafManager) = onThemeChanged()
+        })
 
         // ── 标题栏 ──
         val header = JPanel(BorderLayout()).apply {
-            background = Color(0x252538)
+            background = UiTheme.BG_ALT
             border = BorderFactory.createEmptyBorder(4, 10, 4, 4)
         }
         infoLabel.font = infoLabel.font.deriveFont(12f)
@@ -163,14 +176,14 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         }
 
         // ── 周期切换栏 ──
-        periodBar.background = Color(0x1e1e2e)
+        periodBar.background = UiTheme.BG
         periodBar.border = BorderFactory.createEmptyBorder(0, 6, 0, 6)
         periodBtns.forEach { (key, btn) ->
             btn.apply {
                 isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
                 font = font.deriveFont(11f)
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-                foreground = Color(0x888aaa)
+                foreground = UiTheme.DIM_FG
                 preferredSize = Dimension(38, 22)
                 addActionListener { selectPeriod(key) }
             }
@@ -227,19 +240,13 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         currentChangePct     = changePercent
         currentPrevClose     = prevClose
         currentFetchIntraday = fetchData
-
-        val scheme = StockliteState.getInstance().colorScheme
-        val color  = pctHexColor(changePercent, scheme)
-        val sign   = if (changePercent >= 0) "+" else ""
-        val pct    = "%.2f".format(changePercent)
-        infoLabel.text = "<html><b>${headerName()}</b>&nbsp;&nbsp;" +
-            "<span style='color:#888aaa;font-size:11px'>$displaySymbol</span>&nbsp;&nbsp;" +
-            "<b style='color:$color'>$sign${pct}%</b></html>"
+        currentPnlPoints     = emptyList()
+        refreshHeader()
 
         // 无日内数据时默认显示日K，并禁用日内按钮
         val hasIntraday = fetchData != null
         periodBtns[PERIOD_INTRADAY]?.isEnabled = hasIntraday
-        periodBtns[PERIOD_INTRADAY]?.foreground = if (hasIntraday) Color(0x888aaa) else Color(0x555568)
+        periodBtns[PERIOD_INTRADAY]?.foreground = if (hasIntraday) UiTheme.DIM_FG else UiTheme.FG_OFF
 
         // 新增周期仅对股票开放；港股无分钟K，美股本期三项均不开放
         val fiveDayOk = stockChart && ChartDataService.stockSupportsFiveDay(displaySymbol)
@@ -281,17 +288,14 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         currentChangePct = 0.0
         currentPrevClose = 0.0
         currentFetchIntraday = null
-
-        val scheme = StockliteState.getInstance().colorScheme
-        val color  = pctHexColor(totalPnl, scheme)
-        val sign   = if (totalPnl >= 0) "+" else ""
-        infoLabel.text = "<html><b>${headerName()}</b>&nbsp;&nbsp;" +
-            "<b style='color:$color'>$sign${Fmt.value(totalPnl)}</b></html>"
+        currentPnlPoints = points
+        currentPnlTotal  = totalPnl
+        refreshHeader()
 
         // 隐藏周期切换栏
         stockChart = false
         updatePeriodControlsVisibility()
-        periodBtns.values.forEach { it.isEnabled = false; it.foreground = Color(0x555568) }
+        periodBtns.values.forEach { it.isEnabled = false; it.foreground = UiTheme.FG_OFF }
         minuteCombo.isEnabled = false
         minuteComboEnabled = false
         syncingPeriod = true
@@ -325,7 +329,48 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
     fun disposeResources() {
         stopLiveRefresh()
+        themeBus.disconnect()
         chartBrowser?.dispose(); chartBrowser = null
+    }
+
+    /** 头部涨跌信息随主题/颜色方案重建（HTML 颜色需按当前主题解析） */
+    private fun refreshHeader() {
+        val scheme = StockliteState.getInstance().colorScheme
+        if (currentSymbol == "__pnl__") {
+            val color = pctHexColor(currentPnlTotal, scheme)
+            val sign  = if (currentPnlTotal >= 0) "+" else ""
+            infoLabel.text = "<html><b>${headerName()}</b>&nbsp;&nbsp;" +
+                "<b style='color:$color'>$sign${Fmt.value(currentPnlTotal)}</b></html>"
+            return
+        }
+        val color  = pctHexColor(currentChangePct, scheme)
+        val sign   = if (currentChangePct >= 0) "+" else ""
+        val pct    = "%.2f".format(currentChangePct)
+        infoLabel.text = "<html><b>${headerName()}</b>&nbsp;&nbsp;" +
+            "<span style='color:${UiTheme.dimHex()};font-size:11px'>$currentSymbol</span>&nbsp;&nbsp;" +
+            "<b style='color:$color'>$sign${pct}%</b></html>"
+    }
+
+    /**
+     * IDE 明/暗主题切换：Swing 侧 JBColor 自动生效，JCEF 图表 HTML 是构建时定色的，
+     * 可见时按当前周期重建页面（PnL 图用缓存数据重绘，不重新请求）。
+     */
+    private fun onThemeChanged() {
+        SwingUtilities.invokeLater {
+            if (currentSymbol.isNotEmpty()) refreshHeader()
+            if (!isVisible || currentSymbol.isEmpty()) return@invokeLater
+            if (currentSymbol == "__pnl__") {
+                val b = ensureChartBrowser() ?: return@invokeLater
+                val points = currentPnlPoints
+                b.loadHtml(
+                    if (points.isEmpty()) errorHtml()
+                    else buildChartHtml(points, 0.0, 0.0, isIntraday = false, period = PERIOD_DAILY),
+                    "http://stocklite.local/"
+                )
+            } else {
+                loadCurrentPeriod()
+            }
+        }
     }
 
     /** A 股分时：每 3 秒用分笔刷新正在形成的那根分钟线（整日仍是 1 分钟 K）；美股/港股无分笔源，30 秒拉一次分钟基准 */
@@ -541,11 +586,12 @@ class InlineChartPanel : JPanel(BorderLayout()) {
      */
     private fun buildAuctionChartHtml(prevClose: Double, status: String): String {
         val scheme = StockliteState.getInstance().colorScheme
+        val palette = UiTheme.chartPalette()
         val up: String
         val dn: String
         when (scheme) {
             "RED_DOWN" -> { up = "#26a69a"; dn = "#ef5350" }
-            "BLACK_UP" -> { up = "#e6e6e6"; dn = "#9c9c9c" }
+            "BLACK_UP" -> { up = palette.monoUp; dn = palette.monoDown }
             "NONE"     -> { up = "#4e9af1"; dn = "#4e9af1" }
             "CUSTOM"   -> { up = QuoteRenderer.customUpHex(); dn = QuoteRenderer.customDownHex() }
             else       -> { up = "#ef5350"; dn = "#26a69a" }
@@ -566,13 +612,13 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 <style>
 *{margin:0;padding:0;box-sizing:border-box;}
 html,body{height:100%;}
-body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
+body{background:${palette.bg};overflow:hidden;display:flex;flex-direction:column;}
 #infobar{height:22px;flex-shrink:0;padding:0 8px;
   font:11px/22px system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-  color:#888aaa;border-bottom:1px solid #252538;}
+  color:${palette.dim};border-bottom:1px solid ${palette.grid};}
 #chart{width:100%;flex:1;min-height:0;position:relative;}
 #span{position:absolute;left:50%;transform:translateX(-50%);bottom:2px;
-  font:11px/16px system-ui,sans-serif;color:#1e1e2e;background:#cdd6f4;
+  font:11px/16px system-ui,sans-serif;color:${palette.bg};background:${palette.dim};
   padding:0 8px;border-radius:9px;pointer-events:none;z-index:5;}
 </style>
 </head><body>
@@ -589,12 +635,12 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   function pad(n){return String(n).padStart(2,'0');}
   var chart=LightweightCharts.createChart(el,{
     width:el.clientWidth,height:el.clientHeight,
-    layout:{background:{color:'#1e1e2e'},textColor:'#cdd6f4'},
-    grid:{vertLines:{color:'#252538'},horzLines:{color:'#252538'}},
+    layout:{background:{color:'${palette.bg}'},textColor:'${palette.fg}'},
+    grid:{vertLines:{color:'${palette.grid}'},horzLines:{color:'${palette.grid}'}},
     crosshair:{mode:LightweightCharts.CrosshairMode.Normal},
     rightPriceScale:{visible:false},
-    leftPriceScale:{visible:true,borderColor:'#3a3a5a'},
-    timeScale:{timeVisible:true,secondsVisible:false,borderColor:'#3a3a5a',
+    leftPriceScale:{visible:true,borderColor:'${palette.border}'},
+    timeScale:{timeVisible:true,secondsVisible:false,borderColor:'${palette.border}',
       tickMarkFormatter:function(){return '';}},
     localization:{priceFormatter:function(p){return p.toFixed(2);},
       timeFormatter:function(t){var d=new Date(t*1000);
@@ -602,7 +648,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   });
   var line=chart.addLineSeries({color:'#4e9af1',lineWidth:2,priceScaleId:'left',
     priceLineVisible:false,lastValueVisible:true});
-  if(PREV>0) line.createPriceLine({price:PREV,color:'#666688',lineWidth:1,
+  if(PREV>0) line.createPriceLine({price:PREV,color:'${palette.priceLine}',lineWidth:1,
     lineStyle:LightweightCharts.LineStyle.Dashed,axisLabelVisible:true,title:'$prevLabel'});
   var vols=chart.addHistogramSeries({priceFormat:{type:'volume'},priceScaleId:'',
     priceLineVisible:false,lastValueVisible:false});
@@ -859,7 +905,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     private fun setPeriodBtnEnabled(period: String, enabled: Boolean, disabledTip: String) {
         val btn = periodBtns[period] ?: return
         btn.isEnabled = enabled
-        btn.foreground = if (enabled) Color(0x888aaa) else Color(0x555568)
+        btn.foreground = if (enabled) UiTheme.DIM_FG else UiTheme.FG_OFF
         btn.toolTipText = if (enabled) null else disabledTip
     }
 
@@ -876,11 +922,11 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
     private fun highlightPeriodBtn(selected: String) {
         periodBtns.forEach { (key, btn) ->
             if (key == selected) {
-                btn.foreground = Color(0xcdd6f4)
+                btn.foreground = UiTheme.TEXT_FG
                 btn.font = btn.font.deriveFont(Font.BOLD, 11f)
             } else {
                 // 禁用的按钮保持灰暗色，不恢复为普通灰色
-                if (btn.isEnabled) btn.foreground = Color(0x888aaa)
+                if (btn.isEnabled) btn.foreground = UiTheme.DIM_FG
                 btn.font = btn.font.deriveFont(Font.PLAIN, 11f)
             }
         }
@@ -929,25 +975,32 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         scheme == "NONE" || StealthName.active() -> "#888888"   // 隐秘模式抹平头部涨跌色
         pct >= 0 -> when (scheme) {
             "RED_DOWN" -> "#26a69a"
-            "BLACK_UP" -> "#e6e6e6"
+            "BLACK_UP" -> UiTheme.hex(QuoteRenderer.MONO_UP)
             "CUSTOM"   -> QuoteRenderer.customUpHex()
             else       -> "#ef5350"
         }
         else -> when (scheme) {
             "RED_DOWN" -> "#ef5350"
-            "BLACK_UP" -> "#9c9c9c"
+            "BLACK_UP" -> UiTheme.hex(QuoteRenderer.MONO_DOWN)
             "CUSTOM"   -> QuoteRenderer.customDownHex()
             else       -> "#26a69a"
         }
     }
 
-    private fun loadingHtml() = minPage("<div>${L10n.chartLoading}</div>", "#cdd6f4")
-    private fun errorHtml()   = minPage("<div>${L10n.chartNoData}</div>",  "#f38ba8")
+    private fun loadingHtml(): String {
+        val palette = UiTheme.chartPalette()
+        return minPage("<div>${L10n.chartLoading}</div>", palette.fg, palette.bg)
+    }
 
-    private fun minPage(body: String, color: String) = """
+    private fun errorHtml(): String {
+        val palette = UiTheme.chartPalette()
+        return minPage("<div>${L10n.chartNoData}</div>", UiTheme.hex(UiTheme.ERROR_FG), palette.bg)
+    }
+
+    private fun minPage(body: String, color: String, bg: String) = """
         <!DOCTYPE html><html><head><meta charset="UTF-8">
         <style>body{margin:0;display:flex;align-items:center;justify-content:center;
-        height:100vh;background:#1e1e2e;color:$color;font:13px sans-serif;}</style>
+        height:100vh;background:$bg;color:$color;font:13px sans-serif;}</style>
         </head><body>$body</body></html>""".trimIndent()
 
     private fun buildChartHtml(
@@ -961,6 +1014,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         tradeMarkers: List<TradeMarkerUtil.Marker> = emptyList()
     ): String {
         val scheme = StockliteState.getInstance().colorScheme
+        val tpal = UiTheme.chartPalette()
 
         data class Pal(
             val upL: String, val upF1: String, val upF2: String,
@@ -969,8 +1023,8 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         val pal = when (scheme) {
             "RED_DOWN" -> Pal("#26a69a","rgba(38,166,154,.30)","rgba(38,166,154,.05)",
                               "#ef5350","rgba(239,83,80,.05)","rgba(239,83,80,.30)")
-            "BLACK_UP" -> Pal("#e6e6e6","rgba(230,230,230,.30)","rgba(230,230,230,.05)",
-                              "#9c9c9c","rgba(156,156,156,.05)","rgba(156,156,156,.30)")
+            "BLACK_UP" -> Pal(tpal.monoUp, QuoteRenderer.rgba(tpal.monoUp, 0.30), QuoteRenderer.rgba(tpal.monoUp, 0.05),
+                              tpal.monoDown, QuoteRenderer.rgba(tpal.monoDown, 0.05), QuoteRenderer.rgba(tpal.monoDown, 0.30))
             "NONE"     -> Pal("#4e9af1","rgba(78,154,241,.30)","rgba(78,154,241,.05)",
                               "#4e9af1","rgba(78,154,241,.05)","rgba(78,154,241,.30)")
             "CUSTOM"   -> {
@@ -1033,7 +1087,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         val lblAvg   = L10n.chartAvg.replace("'", "\\'")
         // 日内百分比图的零轴线（0% 基准），可在设置中关闭；只画线，右侧刻度已能读出数值
         val zeroLineJs = if (StockliteState.getInstance().enableChartZeroLine)
-            "series.createPriceLine({price:0,color:'#666688',lineWidth:1,lineStyle:LightweightCharts.LineStyle.Solid});"
+            "series.createPriceLine({price:0,color:'${tpal.priceLine}',lineWidth:1,lineStyle:LightweightCharts.LineStyle.Solid});"
         else ""
         val timeVisible = if (isIntraday || isFiveDay || isMinute) "true" else "false"
         // 日内/五日：库默认柱间距下限 0.5px，24h 的 1441 个分钟点需 ≥720px 才能画满，
@@ -1078,19 +1132,19 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
 <style>
 *{margin:0;padding:0;box-sizing:border-box;}
 html,body{height:100%;}
-body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
+body{background:${tpal.bg};overflow:hidden;display:flex;flex-direction:column;}
 #infobar{height:22px;flex-shrink:0;padding:0 8px;
   font:11px/22px system-ui,sans-serif;white-space:nowrap;overflow:hidden;
-  color:#888aaa;border-bottom:1px solid #252538;}
+  color:${tpal.dim};border-bottom:1px solid ${tpal.grid};}
 #chart{width:100%;flex:1;min-height:0;position:relative;}
 .hl-lbl{position:absolute;font:10px/1.4 system-ui,sans-serif;white-space:nowrap;
   padding:1px 4px;border-radius:2px;pointer-events:none;z-index:5;display:none;}
 .tm-lbl{position:absolute;font:bold 10px/14px system-ui,sans-serif;white-space:nowrap;
   padding:0 3px;border-radius:2px;pointer-events:none;z-index:6;display:none;color:#fff;}
 .tm-line{position:absolute;width:1px;pointer-events:none;z-index:6;display:none;}
-.day-line{position:absolute;top:0;bottom:0;width:1px;background:#3a3a5a;pointer-events:none;z-index:4;display:none;}
-.day-lbl{position:absolute;top:2px;font:10px/1.2 system-ui,sans-serif;color:#888aaa;
-  background:rgba(30,30,46,.78);padding:0 3px;border-radius:2px;pointer-events:none;z-index:4;display:none;}
+.day-line{position:absolute;top:0;bottom:0;width:1px;background:${tpal.dayLine};pointer-events:none;z-index:4;display:none;}
+.day-lbl{position:absolute;top:2px;font:10px/1.2 system-ui,sans-serif;color:${tpal.dim};
+  background:${tpal.dayLblBg};padding:0 3px;border-radius:2px;pointer-events:none;z-index:4;display:none;}
 </style>
 </head><body>
 <div id="infobar"></div><div id="chart"><div id="hi" class="hl-lbl"></div><div id="lo" class="hl-lbl"></div></div>
@@ -1104,6 +1158,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   var IS5D=${if (isFiveDay) "true" else "false"};
   var ISMINUTE=${if (isMinute) "true" else "false"};
   var UP='${pal.upL}', DN='${pal.dnL}';
+  var C_FG='${tpal.fg}', C_DIM='${tpal.dim}', C_HLBG='${tpal.hlLblBg}';
   var raw=[$rawJs];
   var MARKERS=[$markersJs];
   var TM_BUY='$BUY_COL', TM_SELL='$SELL_COL';
@@ -1139,7 +1194,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   function shDateStr(t){var o=tzParts(SHDF,t);return o.year+'/'+o.month+'/'+o.day;}
   function shDateShort(t){var o=tzParts(SHDF,t);return o.month+'-'+o.day;}
   function tzTick(t){return DUAL?(shTime(t)+'/'+mktTime(t)):shTime(t);}
-  var TZ_LEGEND=DUAL?'<span style="color:#888aaa">时间对照：北京 / '+MKT_LBL+'</span>':'';
+  var TZ_LEGEND=DUAL?'<span style="color:'+C_DIM+'">时间对照：北京 / '+MKT_LBL+'</span>':'';
   var S0=$sessionStart, SB=$sessionBase, MORN_END=$axisMornEnd, LUNCH=$axisLunch,
       PM_START=$axisPmStart, RAW_END=$axisRawEnd,
       SESSION_END=${axisRawEnd - axisLunch + 1}, LUNCH_LBL='$axisLunchLbl';
@@ -1250,10 +1305,10 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   tip.innerHTML=TZ_LEGEND;
   var chart=LightweightCharts.createChart(el,{
     width:el.clientWidth, height:el.clientHeight,
-    layout:{background:{color:'#1e1e2e'},textColor:'#cdd6f4'},
-    grid:{vertLines:{color:'#252538'},horzLines:{color:'#252538'}},
+    layout:{background:{color:'${tpal.bg}'},textColor:'${tpal.fg}'},
+    grid:{vertLines:{color:'${tpal.grid}'},horzLines:{color:'${tpal.grid}'}},
     crosshair:{mode:LightweightCharts.CrosshairMode.Normal},
-    timeScale:{timeVisible:$timeVisible,secondsVisible:false,borderColor:'#3a3a5a'${if (fitAllEdges) ",fixLeftEdge:true,fixRightEdge:true" else ""},
+    timeScale:{timeVisible:$timeVisible,secondsVisible:false,borderColor:'${tpal.border}'${if (fitAllEdges) ",fixLeftEdge:true,fixRightEdge:true" else ""},
       tickMarkFormatter:function(t,type){
         if(COMPRESS) return sessionLabel(t);
         var TM=LightweightCharts.TickMarkType;
@@ -1274,7 +1329,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         if(type===TM.DayOfMonth) return (d.getMonth()+1)+'月'+d.getDate()+'日';
         return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
       }},
-    rightPriceScale:{borderColor:'#3a3a5a',
+    rightPriceScale:{borderColor:'${tpal.border}',
       scaleMargins:HAS_VOL?{top:0.08,bottom:0.28}:{top:0.08,bottom:0.08}},
     localization:{
       priceFormatter:(HAS&&!HAS_OHLC)
@@ -1313,11 +1368,11 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
              color:bc,borderColor:bc,wickColor:bc};
     }));
     if(HAS){
-      series.createPriceLine({price:PREV,color:'#666688',lineWidth:1,
+      series.createPriceLine({price:PREV,color:'${tpal.priceLine}',lineWidth:1,
         lineStyle:LightweightCharts.LineStyle.Dashed,axisLabelVisible:true,title:'$prevCloseLabel'});
     }
     // 均线 MA5 / MA10 / MA20（由设置控制）
-    var MA_DEFS=${if (StockliteState.getInstance().enableChartMA) "[{n:5,color:'#f5c518'},{n:10,color:'#2196f3'},{n:20,color:'#e040fb'}]" else "[]"};
+    var MA_DEFS=${if (StockliteState.getInstance().enableChartMA) "[{n:5,color:'${tpal.maShort}'},{n:10,color:'#2196f3'},{n:20,color:'#e040fb'}]" else "[]"};
     var maSeries=MA_DEFS.map(function(def){
       var s=chart.addLineSeries({color:def.color,lineWidth:1,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
       var maData=[];
@@ -1352,7 +1407,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
   if(IS5D){
     DAYS.forEach(function(day){
       if(day.prec!=null&&day.prec>0&&day.startTime!==day.endTime){
-        var ps=chart.addLineSeries({color:'#666688',lineWidth:1,
+        var ps=chart.addLineSeries({color:'${tpal.priceLine}',lineWidth:1,
           lineStyle:LightweightCharts.LineStyle.Dashed,priceLineVisible:false,
           lastValueVisible:false,crosshairMarkerVisible:false});
         ps.setData([{time:day.startTime,value:day.prec},{time:day.endTime,value:day.prec}]);
@@ -1362,7 +1417,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
 
   // ── 日内均价线（VWAP）：与主图共用坐标（有昨收时为相对昨收的百分比）──
   var HAS_AVG=${if (hasAvg) "true" else "false"};
-  var AVG_COL='#e8c547';
+  var AVG_COL='${tpal.avgLine}';
   var avgMap={};
   if(HAS_AVG){
     if(IS5D){
@@ -1512,14 +1567,14 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
           if(idx>=0) maTxt+='&nbsp;&nbsp;<span style="color:'+ma.color+'">MA'+ma.n+' '+ma.data[idx].value.toFixed(3)+'</span>';
         });
       }
-      tip.innerHTML='<span style="color:#888aaa">'+ts+'</span>'
+      tip.innerHTML='<span style="color:'+C_DIM+'">'+ts+'</span>'
         +'&nbsp;&nbsp;<b style="color:'+col+'">'+pctTxt.trim()+'</b>'
-        +'&nbsp;&nbsp;<span style="color:#cdd6f4">$lblOpen <b style="color:'+col+'">'+sd.open.toFixed(3)+'</b>'
+        +'&nbsp;&nbsp;<span style="color:'+C_FG+'">$lblOpen <b style="color:'+col+'">'+sd.open.toFixed(3)+'</b>'
         +'&nbsp;$lblHigh <b style="color:'+col+'">'+sd.high.toFixed(3)+'</b>'
         +'&nbsp;$lblLow <b style="color:'+col+'">'+sd.low.toFixed(3)+'</b>'
         +'&nbsp;$lblClose <b style="color:'+col+'">'+sd.close.toFixed(3)+'</b></span>'
         +maTxt
-        +(HAS_VOL&&volMap[p.time]?'&nbsp;&nbsp;<span style="color:#888aaa">$lblVol <b style="color:'+col+'">'+fmtVol(volMap[p.time])+'</b></span>':'')
+        +(HAS_VOL&&volMap[p.time]?'&nbsp;&nbsp;<span style="color:'+C_DIM+'">$lblVol <b style="color:'+col+'">'+fmtVol(volMap[p.time])+'</b></span>':'')
         +(TRADE_TIPS[p.time]?'&nbsp;&nbsp;'+TRADE_TIPS[p.time]:'');
       return;
     }
@@ -1536,15 +1591,15 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
         :((ISINTRADAY&&price!=null&&raw.length>0&&raw[0].price>0)
           ?((price-raw[0].price)/raw[0].price*100)
           :pct));
-    var col=chgPct!=null?(chgPct>=0?UP:DN):'#cdd6f4';
+    var col=chgPct!=null?(chgPct>=0?UP:DN):C_FG;
     var sign=chgPct!=null&&chgPct>=0?'+':'';
     var priceTxt=price!=null?((HAS_OHLC||HAS||IS5D)?price.toFixed(3):(ISINTRADAY?price.toFixed(2):((price>=0?'+':'')+price.toFixed(2)))):null;
     var avgTxt=avgMap[p.time]!=null?'&nbsp;&nbsp;<span style="color:'+AVG_COL+'">$lblAvg <b>'+avgMap[p.time].toFixed(3)+'</b></span>':'';
-    tip.innerHTML='<span style="color:#888aaa">'+ts+'</span>'
+    tip.innerHTML='<span style="color:'+C_DIM+'">'+ts+'</span>'
       +(chgPct!=null?'&nbsp;&nbsp;<b style="color:'+col+'">'+sign+chgPct.toFixed(2)+'%</b>':'')
       +(priceTxt!=null?'&nbsp;&nbsp;<b style="color:'+col+'">'+priceTxt+'</b>':'')
       +avgTxt
-      +(HAS_VOL&&volMap[p.time]?'&nbsp;&nbsp;<span style="color:#888aaa">$lblVol <b style="color:'+col+'">'+fmtVol(volMap[p.time])+'</b></span>':'')
+      +(HAS_VOL&&volMap[p.time]?'&nbsp;&nbsp;<span style="color:'+C_DIM+'">$lblVol <b style="color:'+col+'">'+fmtVol(volMap[p.time])+'</b></span>':'')
       +(TRADE_TIPS[p.time]?'&nbsp;&nbsp;'+TRADE_TIPS[p.time]:'');
   });
 
@@ -1573,7 +1628,7 @@ body{background:#1e1e2e;overflow:hidden;display:flex;flex-direction:column;}
       var col=isHi?'#ef5350':'#26a69a';
       labelEl.textContent=val.toFixed(3);
       labelEl.style.color=col;
-      labelEl.style.background='rgba(20,20,36,.85)';
+      labelEl.style.background=C_HLBG;
       labelEl.style.border='1px solid '+col;
       labelEl.style.display='block';
       var lw=labelEl.offsetWidth||44, lh=labelEl.offsetHeight||16;

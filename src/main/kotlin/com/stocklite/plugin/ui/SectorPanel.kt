@@ -11,6 +11,7 @@ import com.stocklite.plugin.service.MarketDataService.SectorMember
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.ui.common.TriStateRowSorter
 import com.stocklite.plugin.ui.common.viewColumn
 import com.stocklite.plugin.ui.common.centerTableHeader
@@ -78,7 +79,7 @@ class SectorPanel : JPanel(BorderLayout()),
     private var lastUpdatedAt: LocalTime? = null
 
     private val statusLabel = JLabel("--").apply {
-        font = font.deriveFont(11f); foreground = Color(0x888aaa)
+        font = font.deriveFont(11f); foreground = UiTheme.DIM_FG
     }
     private val categoryCombo = JComboBox<String>()
     private var updatingCombo = false
@@ -140,7 +141,7 @@ class SectorPanel : JPanel(BorderLayout()),
     private val memTable = JBTable(memModel)
 
     private val memTitle = JLabel("").apply { font = font.deriveFont(Font.BOLD, 12f) }
-    private val memStats = JLabel("").apply { font = font.deriveFont(11f); foreground = Color(0x888aaa) }
+    private val memStats = JLabel("").apply { font = font.deriveFont(11f); foreground = UiTheme.DIM_FG }
     private val memPanel = JPanel(BorderLayout()).apply {
         isVisible = false
         preferredSize = Dimension(0, 200)
@@ -609,11 +610,11 @@ class SectorPanel : JPanel(BorderLayout()),
             }
             refreshing -> {
                 statusLabel.text = lastSummary?.let { "$it · ${L10n.sectorRefreshing}" } ?: L10n.sectorLoading
-                statusLabel.foreground = Color(0x888aaa)
+                statusLabel.foreground = UiTheme.DIM_FG
             }
             else -> {
                 statusLabel.text = lastSummary ?: "--"
-                statusLabel.foreground = Color(0x888aaa)
+                statusLabel.foreground = UiTheme.DIM_FG
             }
         }
     }

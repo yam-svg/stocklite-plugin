@@ -13,6 +13,7 @@ import com.stocklite.plugin.service.ShortTermService.ThemeKind
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.ui.common.TriStateRowSorter
 import com.stocklite.plugin.ui.common.centerTableHeader
 import com.stocklite.plugin.ui.common.viewColumn
@@ -81,9 +82,9 @@ class ShortTermPanel : JPanel(BorderLayout()),
     private var updatingSelection = false
 
     private val statusLabel = JLabel("--").apply {
-        font = font.deriveFont(11f); foreground = Color(0x888aaa)
+        font = font.deriveFont(11f); foreground = UiTheme.DIM_FG
     }
-    private val hintLabel = JLabel().apply { font = font.deriveFont(11f); foreground = Color(0x888aaa) }
+    private val hintLabel = JLabel().apply { font = font.deriveFont(11f); foreground = UiTheme.DIM_FG }
     private val searchField = JTextField(12)
     private lateinit var refreshBtn: JButton
 
@@ -443,7 +444,7 @@ class ShortTermPanel : JPanel(BorderLayout()),
         if (!panelActive || themeFetching) return
         themeFetching = true
         refreshEmptyText()
-        statusLabel.foreground = Color(0x888aaa)
+        statusLabel.foreground = UiTheme.DIM_FG
         statusLabel.text = L10n.shortTermLoading
         ApplicationManager.getApplication().executeOnPooledThread {
             val snap = ShortTermService.getSnapshot(force) { msg ->
@@ -552,7 +553,7 @@ class ShortTermPanel : JPanel(BorderLayout()),
             snap.themes.size, snap.ztCount, snap.maxLianban) + suffix + dateNote +
             " · " + L10n.lblLastUpdate + " " + LocalTime.now(shZone).format(
                 java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
-        statusLabel.foreground = Color(0x888aaa)
+        statusLabel.foreground = UiTheme.DIM_FG
         statusLabel.toolTipText = "<html>" + listOfNotNull(snap.note, L10n.shortTermDataTip)
             .joinToString("<br>") + "</html>"
     }

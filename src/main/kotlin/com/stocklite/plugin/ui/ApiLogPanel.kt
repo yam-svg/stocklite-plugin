@@ -1,7 +1,9 @@
 package com.stocklite.plugin.ui
 
+import com.intellij.ui.JBColor
 import com.stocklite.plugin.service.ApiLogEntry
 import com.stocklite.plugin.service.ApiLogger
+import com.stocklite.plugin.ui.common.UiTheme
 import org.json.JSONArray
 import org.json.JSONObject
 import java.awt.*
@@ -28,7 +30,7 @@ class ApiLogPanel : JPanel(BorderLayout()) {
     private val rowCache = object : LinkedHashMap<Long, LogItemPanel>(64, 0.75f, true) {}
 
     // ── toolbar ──────────────────────────────────────────────────────────
-    private val countLabel  = JLabel("共 0 条").apply { font = font.deriveFont(11f); foreground = Color(0x888aaa) }
+    private val countLabel  = JLabel("共 0 条").apply { font = font.deriveFont(11f); foreground = UiTheme.DIM_FG }
     private val clearBtn    = JButton("清除").apply   { font = font.deriveFont(11f) }
     private val failOnlyBtn = JButton("仅失败").apply {
         font           = font.deriveFont(11f)
@@ -47,7 +49,7 @@ class ApiLogPanel : JPanel(BorderLayout()) {
     // ── pager ─────────────────────────────────────────────────────────────
     private val prevBtn = JButton("‹ 上一页").apply { font = font.deriveFont(11f) }
     private val nextBtn = JButton("下一页 ›").apply { font = font.deriveFont(11f) }
-    private val pageLbl = JLabel("").apply         { font = font.deriveFont(11f); foreground = Color(0x888aaa) }
+    private val pageLbl = JLabel("").apply         { font = font.deriveFont(11f); foreground = UiTheme.DIM_FG }
 
     private val userEngaged get() = expandedIds.isNotEmpty() || currentPage > 0
 
@@ -129,7 +131,7 @@ class ApiLogPanel : JPanel(BorderLayout()) {
 
     private fun updateFailOnlyStyle() {
         if (showFailOnly) {
-            failOnlyBtn.foreground = Color(0xf38ba8)
+            failOnlyBtn.foreground = UiTheme.ERROR_FG
             failOnlyBtn.font       = failOnlyBtn.font.deriveFont(Font.BOLD, 11f)
         } else {
             failOnlyBtn.foreground = null
@@ -228,7 +230,7 @@ class ApiLogPanel : JPanel(BorderLayout()) {
 
     private fun emptyHint() = JLabel("暂无日志，等待接口请求…").apply {
         font = font.deriveFont(12f)
-        foreground = Color(0x888aaa)
+        foreground = UiTheme.DIM_FG
         horizontalAlignment = SwingConstants.CENTER
     }
 
@@ -244,7 +246,7 @@ class ApiLogPanel : JPanel(BorderLayout()) {
 
         private val arrowLbl = JLabel("▸").apply {
             font      = font.deriveFont(10f)
-            foreground = Color(0x6c7086)
+            foreground = LOG_SUB
         }
 
         private fun ensureDetail(): JComponent =
@@ -253,10 +255,10 @@ class ApiLogPanel : JPanel(BorderLayout()) {
         init {
             // 行间距并进边框（原先用 VerticalStrut 占位，行组件无法按下标一一对应）
             border     = BorderFactory.createCompoundBorder(
-                MatteBorder(0, 0, 1, 0, Color(0x313244)),
+                MatteBorder(0, 0, 1, 0, LOG_SEP),
                 EmptyBorder(0, 0, 2, 0)
             )
-            background = Color(0x181825)
+            background = LOG_BG
             isOpaque   = true
 
             val header = buildHeader()
@@ -282,52 +284,52 @@ class ApiLogPanel : JPanel(BorderLayout()) {
 
         private fun buildHeader(): JPanel {
             val p = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4)).apply {
-                background = Color(0x181825); isOpaque = true
+                background = LOG_BG; isOpaque = true
             }
             p.add(JLabel(if (entry.success) "✓" else "✗").apply {
                 font      = font.deriveFont(Font.BOLD, 12f)
-                foreground = if (entry.success) Color(0xa6e3a1) else Color(0xf38ba8)
+                foreground = if (entry.success) LOG_OK else LOG_ERR
             })
             p.add(JLabel(entry.time).apply {
                 font      = font.deriveFont(11f)
-                foreground = Color(0x6c7086)
+                foreground = LOG_SUB
             })
             p.add(JLabel(" ${entry.method} ").apply {
                 font       = font.deriveFont(Font.BOLD, 10f)
-                foreground = Color(0x89b4fa)
-                background = Color(0x1e1e2e)
+                foreground = LOG_METHOD_FG
+                background = LOG_METHOD_BG
                 isOpaque   = true
                 border     = EmptyBorder(1, 3, 1, 3)
             })
             p.add(JLabel(" ${entry.label} ").apply {
                 font       = font.deriveFont(Font.BOLD, 11f)
-                foreground = Color(0xcdd6f4)
-                background = Color(0x313244)
+                foreground = UiTheme.TEXT_FG
+                background = LOG_LABEL_BG
                 isOpaque   = true
                 border     = EmptyBorder(1, 4, 1, 4)
             })
             p.add(JLabel("${entry.durationMs}ms").apply {
                 font      = font.deriveFont(11f)
                 foreground = when {
-                    entry.durationMs < 500  -> Color(0xa6e3a1)
-                    entry.durationMs < 2000 -> Color(0xf9e2af)
-                    else                    -> Color(0xf38ba8)
+                    entry.durationMs < 500  -> LOG_OK
+                    entry.durationMs < 2000 -> LOG_WARN
+                    else                    -> LOG_ERR
                 }
             })
             p.add(JLabel(if (entry.statusCode == -1) "ERR" else "HTTP ${entry.statusCode}").apply {
                 font      = font.deriveFont(10f)
-                foreground = if (entry.success) Color(0x6c7086) else Color(0xeba0ac)
+                foreground = if (entry.success) LOG_SUB else LOG_ERR_SOFT
             })
             p.add(arrowLbl)
             return p
         }
 
         private fun buildDetail(): JPanel {
-            val bg = Color(0x1e1e2e)
+            val bg = LOG_DETAIL_BG
 
             fun sectionLabel(text: String) = JLabel(text).apply {
                 font       = font.deriveFont(Font.BOLD, 10f)
-                foreground = Color(0x6c7086)
+                foreground = LOG_SUB
                 border     = EmptyBorder(6, 10, 2, 10)
             }
 
@@ -336,7 +338,7 @@ class ApiLogPanel : JPanel(BorderLayout()) {
                 lineWrap      = true
                 wrapStyleWord = true
                 font          = Font(Font.MONOSPACED, Font.PLAIN, 11)
-                foreground    = Color(0xcdd6f4)
+                foreground    = UiTheme.TEXT_FG
                 background    = bg
                 border        = EmptyBorder(2, 10, 6, 10)
                 this.rows     = rows
@@ -406,6 +408,19 @@ class ApiLogPanel : JPanel(BorderLayout()) {
     }
 
     companion object {
+
+        // 日志面板配色：深色沿用原 Catppuccin 色值，浅色取对应可读色
+        val LOG_BG        = JBColor(Color(0xFFFFFF), Color(0x181825))
+        val LOG_DETAIL_BG = JBColor(Color(0xF7F8FA), Color(0x1E1E2E))
+        val LOG_SEP       = JBColor(Color(0xE4E7EC), Color(0x313244))
+        val LOG_SUB       = JBColor(Color(0x808690), Color(0x6C7086))
+        val LOG_OK        = JBColor(Color(0x2E7D32), Color(0xA6E3A1))
+        val LOG_WARN      = JBColor(Color(0xB26A00), Color(0xF9E2AF))
+        val LOG_ERR       = JBColor(Color(0xC62828), Color(0xF38BA8))
+        val LOG_ERR_SOFT  = JBColor(Color(0xC62828), Color(0xEBA0AC))
+        val LOG_METHOD_FG = JBColor(Color(0x1565C0), Color(0x89B4FA))
+        val LOG_METHOD_BG = JBColor(Color(0xEDF3FB), Color(0x1E1E2E))
+        val LOG_LABEL_BG  = JBColor(Color(0xE9ECF1), Color(0x313244))
 
         /** 行组件缓存上限：足够覆盖翻页回看，又不会长期占住大量 JTextArea */
         private const val ROW_CACHE_LIMIT = 80

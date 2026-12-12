@@ -14,6 +14,7 @@ import com.stocklite.plugin.ui.InlineChartPanel
 import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.ui.common.TradeCurrencyUi
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.ui.common.viewColumn
 import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
@@ -98,10 +99,10 @@ class TradeHistoryDialog(
 
     private val table       = JBTable(tableModel)
     private val addBtn      = JButton(L10n.btnAddTrade2)
-    private val summaryLbl  = JLabel("").apply { font = font.deriveFont(11f); foreground = Color(0x888aaa) }
+    private val summaryLbl  = JLabel("").apply { font = font.deriveFont(11f); foreground = UiTheme.DIM_FG }
     private val pnlChartPanel = InlineChartPanel()
     private val pnlStatusLbl  = JLabel(L10n.chartLoading, SwingConstants.CENTER).apply {
-        font = font.deriveFont(12f); foreground = Color(0x888aaa)
+        font = font.deriveFont(12f); foreground = UiTheme.DIM_FG
     }
 
     init {

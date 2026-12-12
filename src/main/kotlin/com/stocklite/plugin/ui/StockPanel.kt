@@ -12,6 +12,7 @@ import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.state.*
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.ui.dialogs.AddStockDialog
 import com.stocklite.plugin.ui.dialogs.AddTradeRecordDialog
 import com.stocklite.plugin.ui.dialogs.BatchImportStockDialog
@@ -1307,17 +1308,18 @@ class StockPanel : JPanel(BorderLayout()),
             val tip = buildString {
                 append("<html>")
                 if (next != null) {
+                    val dim = UiTheme.dimHex()
                     val color = when {
                         daysToNext != null && daysToNext <= 7  -> "#f44336"   // 红色：一周内
                         daysToNext != null && daysToNext <= 30 -> "#ff9800"   // 橙色：一个月内
-                        else -> "#888aaa"
+                        else -> dim
                     }
                     val daysStr = if (daysToNext != null) "（${daysToNext}天后）" else ""
                     append("<b style='color:$color'>${L10n.lblEarningsNext}：$next$daysStr</b>")
                 }
                 if (last != null) {
                     if (next != null) append("<br/>")
-                    append("<span style='color:#888aaa'>${L10n.lblEarningsLast}：$last</span>")
+                    append("<span style='color:${UiTheme.dimHex()}'>${L10n.lblEarningsLast}：$last</span>")
                 }
                 append("</html>")
             }

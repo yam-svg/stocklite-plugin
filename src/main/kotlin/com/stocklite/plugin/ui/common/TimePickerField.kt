@@ -115,7 +115,7 @@ class TimePickerField : JPanel(BorderLayout(2, 0)) {
                            else candidateHint ?: L10n.timeCandidatesNone
                 candPanel.add(JLabel(text).apply {
                     font = font.deriveFont(10.5f)
-                    foreground = Color(0x888aaa)
+                    foreground = UiTheme.DIM_FG
                     preferredSize = Dimension(296, 20)
                 })
             } else {
@@ -140,7 +140,7 @@ class TimePickerField : JPanel(BorderLayout(2, 0)) {
         fun flatBtn(text: String, w: Int, onClick: () -> Unit) = JButton(text).apply {
             isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
             font = font.deriveFont(11f)
-            foreground = Color(0x888aaa)
+            foreground = UiTheme.DIM_FG
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
             preferredSize = Dimension(w, 24)
             addActionListener { onClick() }
@@ -149,7 +149,7 @@ class TimePickerField : JPanel(BorderLayout(2, 0)) {
         fun section(title: String, grid: JPanel) = JPanel(BorderLayout(0, 2)).apply {
             add(JLabel(title).apply {
                 font = font.deriveFont(10f)
-                foreground = Color(0x888aaa)
+                foreground = UiTheme.DIM_FG
             }, BorderLayout.NORTH)
             add(grid, BorderLayout.CENTER)
         }

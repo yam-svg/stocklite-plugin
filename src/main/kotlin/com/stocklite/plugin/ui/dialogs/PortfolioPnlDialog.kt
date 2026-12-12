@@ -9,6 +9,7 @@ import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.DayStockRow
 import com.stocklite.plugin.ui.InlineChartPanel
 import com.stocklite.plugin.ui.PnlCalendarPanel
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
@@ -24,7 +25,7 @@ class PortfolioPnlDialog : DialogWrapper(true) {
     private val calendarPanel = PnlCalendarPanel()
     private val statusLbl     = JLabel(L10n.chartLoading, SwingConstants.CENTER).apply {
         font = font.deriveFont(12f)
-        foreground = java.awt.Color(0x888aaa)
+        foreground = UiTheme.DIM_FG
     }
 
     init {
@@ -127,6 +128,7 @@ class PortfolioPnlDialog : DialogWrapper(true) {
 
     override fun dispose() {
         chartPanel.disposeResources()
+        calendarPanel.disposeResources()
         super.dispose()
     }
 }

@@ -1,10 +1,15 @@
 package com.stocklite.plugin.ui
 
+import com.intellij.ide.ui.LafManager
+import com.intellij.ide.ui.LafManagerListener
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.ui.JBColor
 import com.intellij.ui.table.JBTable
 import com.intellij.ui.components.JBScrollPane
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.util.L10n
 import java.awt.*
 import java.awt.event.MouseAdapter
@@ -30,6 +35,8 @@ data class DayStockRow(val name: String, val pnl: Double, val pct: Double)
 class PnlCalendarPanel : JPanel(BorderLayout()) {
 
     private val shZone = ZoneId.of("Asia/Shanghai")
+    private val todayAccent = JBColor(Color(0xB8860B), Color(0xf5c518))
+    private val themeBus = ApplicationManager.getApplication().messageBus.connect()
 
     private var daily: Map<LocalDate, Double> = emptyMap()
     private var detailsByDate: Map<LocalDate, List<DayStockRow>> = emptyMap()
@@ -136,7 +143,16 @@ class PnlCalendarPanel : JPanel(BorderLayout()) {
         add(top, BorderLayout.NORTH)
         add(gridPanel, BorderLayout.CENTER)
         add(detailPanel, BorderLayout.SOUTH)
+        themeBus.subscribe(LafManagerListener.TOPIC, object : LafManagerListener {
+            override fun lookAndFeelChanged(source: LafManager) {
+                SwingUtilities.invokeLater { render() }
+            }
+        })
         render()
+    }
+
+    fun disposeResources() {
+        themeBus.disconnect()
     }
 
     fun setData(
@@ -290,7 +306,7 @@ class PnlCalendarPanel : JPanel(BorderLayout()) {
         }
         val dayLbl = JLabel(dayNum.toString()).apply {
             font = font.deriveFont(10f)
-            foreground = if (date == today) Color(0xf5c518) else QuoteRenderer.FLAT
+            foreground = if (date == today) todayAccent else QuoteRenderer.FLAT
             border = BorderFactory.createEmptyBorder(2, 4, 0, 0)
         }
         val text = when {
@@ -313,7 +329,7 @@ class PnlCalendarPanel : JPanel(BorderLayout()) {
             background = bg
             border = when {
                 selected -> BorderFactory.createLineBorder(Color(0x4e9af1), 2)
-                date == today -> BorderFactory.createLineBorder(Color(0xf5c518), 1)
+                date == today -> BorderFactory.createLineBorder(todayAccent, 1)
                 else -> BorderFactory.createLineBorder(blend(resolve(QuoteRenderer.FLAT), base, 0.15), 1)
             }
             add(dayLbl, BorderLayout.NORTH)
@@ -355,13 +371,13 @@ class PnlCalendarPanel : JPanel(BorderLayout()) {
     private fun flatBtn(text: String) = JButton(text).apply {
         isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
         font = font.deriveFont(11f)
-        foreground = Color(0x888aaa)
+        foreground = UiTheme.DIM_FG
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         preferredSize = Dimension(if (text.length > 1) 48 else 26, 24)
     }
 
     private fun parentOrOwnBackground(): Color =
-        (if (isShowing && parent != null) parent.background else background) ?: Color(0x2b2b2b)
+        (if (isShowing && parent != null) parent.background else background) ?: UiTheme.BG
 
     /** JBColor/动态色按当前主题解析成固定 RGB */
     private fun resolve(c: Color): Color = Color(c.red, c.green, c.blue)

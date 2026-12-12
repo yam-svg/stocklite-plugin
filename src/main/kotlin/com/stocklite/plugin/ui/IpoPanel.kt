@@ -12,6 +12,7 @@ import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.ui.common.TriStateRowSorter
 import com.stocklite.plugin.ui.common.centerTableHeader
 import com.stocklite.plugin.ui.common.viewColumn
@@ -70,7 +71,7 @@ class IpoPanel : JPanel(BorderLayout()),
     private val chartPanel = InlineChartPanel()
 
     private val statusLabel = JLabel("--").apply {
-        font = font.deriveFont(11f); foreground = Color(0x888aaa)
+        font = font.deriveFont(11f); foreground = UiTheme.DIM_FG
     }
     private val filterCombo = JComboBox<String>()
     private var updatingCombo = false
@@ -339,7 +340,7 @@ class IpoPanel : JPanel(BorderLayout()),
                     rebuildRows()
                     statusLabel.text = if (list.isEmpty()) L10n.lblNoIpo
                         else "${L10n.lblLastUpdate} %02d:%02d".format(now.hour, now.minute)
-                    statusLabel.foreground = Color(0x888aaa)
+                    statusLabel.foreground = UiTheme.DIM_FG
                     checkTodayAlerts(list)
                 }
             }

@@ -9,6 +9,7 @@ import com.stocklite.plugin.ui.common.Fmt
 import com.stocklite.plugin.ui.common.TimePickerField
 import com.stocklite.plugin.ui.common.TradeCurrencyBinding
 import com.stocklite.plugin.ui.common.TradeCurrencyUi
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.util.CurrencyUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.PortfolioCalc
@@ -41,7 +42,7 @@ class ClosePositionDialog(
     private val nowBtn = JButton(L10n.btnNowTrade).apply {
         isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
         font = font.deriveFont(11f)
-        foreground = Color(0x888aaa)
+        foreground = UiTheme.DIM_FG
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         addActionListener {
             val now = TradeTimeUtil.now()
@@ -91,7 +92,7 @@ class ClosePositionDialog(
         gbc.gridx = 0; gbc.gridy = 0; gbc.gridwidth = 2; gbc.fill = GridBagConstraints.HORIZONTAL
         panel.add(JLabel(
             "<html><b>${StealthName.display(stock.alias.ifBlank { stock.name })}</b>  " +
-            "<span style='color:#888aaa'>${stock.symbol}</span></html>"
+            "<span style='color:${UiTheme.dimHex()}'>${stock.symbol}</span></html>"
         ), gbc)
         gbc.gridwidth = 1
 
@@ -107,7 +108,7 @@ class ClosePositionDialog(
         gbc.gridx = 1; gbc.fill = GridBagConstraints.HORIZONTAL; gbc.weightx = 1.0
         panel.add(JLabel(
             "<html><b>${Fmt.qty(stock.quantity)}</b>  " +
-            "<span style='color:#888aaa'>（全部持仓）</span></html>"
+            "<span style='color:${UiTheme.dimHex()}'>（全部持仓）</span></html>"
         ), gbc); gbc.weightx = 0.0
 
         var r = 3
@@ -161,8 +162,8 @@ class ClosePositionDialog(
         val sign   = if (pnl >= 0) "+" else ""
         val color  = if (pnl >= 0) "#4caf50" else "#e05555"
         val feeNote = if (fee > 0)
-            "<span style='color:#888aaa'>（已扣费用 ${Fmt.value(fee)}）</span>" else ""
-        previewLbl.text = "<html><span style='color:#888aaa'>预计实现盈亏：</span>" +
+            "<span style='color:${UiTheme.dimHex()}'>（已扣费用 ${Fmt.value(fee)}）</span>" else ""
+        previewLbl.text = "<html><span style='color:${UiTheme.dimHex()}'>预计实现盈亏：</span>" +
             "<b style='color:$color'>$sign${Fmt.value(pnl)}（$sign${"%.2f".format(pnlPct)}%）</b>$feeNote</html>"
     }
 

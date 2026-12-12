@@ -8,6 +8,7 @@ import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.state.ImportCandidate
 import com.stocklite.plugin.state.ImportStatus
 import com.stocklite.plugin.state.StockGroupData
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StockTextParser
 import java.awt.*
@@ -183,7 +184,7 @@ class BatchImportStockDialog(
                 if (r != null && !isSelected) {
                     c.foreground = when (r.cand.status) {
                         ImportStatus.OK        -> if (r.cand.nameCorrected) Color(0xd6b355) else Color(0x66bb6a)
-                        ImportStatus.NOT_FOUND -> Color(0x888aaa)
+                        ImportStatus.NOT_FOUND -> UiTheme.DIM_FG
                         ImportStatus.EXISTS    -> Color(0xe0a040)
                         ImportStatus.AMBIGUOUS -> Color(0xe0a040)
                     }

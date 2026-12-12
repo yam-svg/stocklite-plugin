@@ -16,6 +16,7 @@ import com.stocklite.plugin.state.SentimentSnapshot
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.ui.common.centerTableHeader
 import com.stocklite.plugin.ui.common.viewColumn
 import com.stocklite.plugin.util.L10n
@@ -88,7 +89,7 @@ class GlobalPanel : JPanel(BorderLayout()),
     private val statusLabel  = JLabel("${L10n.lblLastUpdate} --")
     private val delayNoticeLabel = JLabel(L10n.globalDelayNotice).apply {
         font = font.deriveFont(11f)
-        foreground = Color(0x888aaa)
+        foreground = UiTheme.DIM_FG
         border = BorderFactory.createEmptyBorder(2, 8, 4, 8)
     }
 
@@ -111,7 +112,7 @@ class GlobalPanel : JPanel(BorderLayout()),
 
     private val breadthTitleLbl = JLabel(L10n.lblMarketBreadthTitle).apply {
         font = font.deriveFont(Font.BOLD, 11f)
-        foreground = Color(0xcdd6f4)
+        foreground = UiTheme.TEXT_FG
     }
     /** 大盘数据时间戳标注：正常灰色；数据陈旧（非今日）显示警告橙色 */
     // breadthDataTimeLbl 已移除，各子项独立在 tooltip 中显示时间
@@ -129,8 +130,8 @@ class GlobalPanel : JPanel(BorderLayout()),
     // 领涨/领跌板块各展示 TOP6，固定 3行×2列 网格——不依赖自动换行，格子尺寸恒定，避免内容被截断
     private val topSectorCells    = List(6) { JLabel("--").apply { font = font.deriveFont(10f) } }
     private val bottomSectorCells = List(6) { JLabel("--").apply { font = font.deriveFont(10f) } }
-    private val topSectorsLbl    = JLabel(L10n.lblTopSector).apply    { font = font.deriveFont(10f); foreground = Color(0x888aaa) }
-    private val bottomSectorsLbl = JLabel(L10n.lblBottomSector).apply { font = font.deriveFont(10f); foreground = Color(0x888aaa) }
+    private val topSectorsLbl    = JLabel(L10n.lblTopSector).apply    { font = font.deriveFont(10f); foreground = UiTheme.DIM_FG }
+    private val bottomSectorsLbl = JLabel(L10n.lblBottomSector).apply { font = font.deriveFont(10f); foreground = UiTheme.DIM_FG }
 
     // 固定行数/固定网格——不依赖 FlowLayout 自动换行（换行后高度不会正确撑开，会把后面内容截掉）；
     // SingleRowChipLayout：宽度不足时放不下的 chip 挨个隐藏，宽度恢复后再挨个显示
@@ -464,10 +465,10 @@ class GlobalPanel : JPanel(BorderLayout()),
     private fun highlightMarketTab(selected: String) {
         marketTabBtns.forEach { (m, btn) ->
             if (m == selected) {
-                btn.foreground = Color(0xcdd6f4)
+                btn.foreground = UiTheme.TEXT_FG
                 btn.font = btn.font.deriveFont(Font.BOLD, 11f)
             } else {
-                btn.foreground = Color(0x888aaa)
+                btn.foreground = UiTheme.DIM_FG
                 btn.font = btn.font.deriveFont(Font.PLAIN, 11f)
             }
         }
@@ -659,6 +660,7 @@ class GlobalPanel : JPanel(BorderLayout()),
         val scheme = StockliteState.getInstance().colorScheme
         val up = colorHex(QuoteRenderer.positiveColor(scheme) ?: table.foreground)
         val dn = colorHex(QuoteRenderer.negativeColor(scheme) ?: table.foreground)
+        val dim = UiTheme.dimHex()
         if (f == null) {
             chipForecast.text = "${L10n.lblForecast} ${L10n.forecastAwaiting}"
             chipForecast.toolTipText = "<html>${L10n.preOpenPendingTip}</html>"
@@ -667,19 +669,19 @@ class GlobalPanel : JPanel(BorderLayout()),
         // 主输出是跳空三态（有实证），全天方向分退居次要位置
         val gapState = ForecastService.gapState(f.gapPct)
         val gapTxt = if (gapState == "NAN") "" else {
-            val gc = if (gapState == "HIGH") up else if (gapState == "LOW") dn else "#888aaa"
+            val gc = if (gapState == "HIGH") up else if (gapState == "LOW") dn else dim
             " <b style='color:$gc'>${L10n.gapStateLabel(gapState)}${"%+.2f%%".format(f.gapPct)}</b>"
         }
         val (label, color) = when (ForecastService.directionOf(f.score)) {
             "BULL"  -> L10n.forecastBullish to up
             "BEAR"  -> L10n.forecastBearish to dn
-            else    -> L10n.forecastNeutral to "#888aaa"
+            else    -> L10n.forecastNeutral to dim
         }
-        val aiTag = if (lastAiAnalysis != null) " <span style='color:#888aaa'>·AI</span>" else ""
+        val aiTag = if (lastAiAnalysis != null) " <span style='color:$dim'>·AI</span>" else ""
         val stats = ForecastService.getStats()
         val accTag = if (stats.gapSample >= 5 && !stats.gapHitRate.isNaN())
-            " <span style='color:#888aaa'>· ${L10n.lblGapAccuracy} ${stats.gapHitRate.toInt()}%</span>" else ""
-        val verTag = " <span style='color:#888aaa'>·${if (f.finalized) L10n.forecastVerFinal else L10n.forecastVerFirst}</span>"
+            " <span style='color:$dim'>· ${L10n.lblGapAccuracy} ${stats.gapHitRate.toInt()}%</span>" else ""
+        val verTag = " <span style='color:$dim'>·${if (f.finalized) L10n.forecastVerFinal else L10n.forecastVerFirst}</span>"
         chipForecast.text = "<html>${L10n.lblForecast}(${f.date.substring(5)} ${f.generatedAt})$verTag$gapTxt " +
             "<b style='color:$color'>$label</b>$aiTag$accTag</html>"
         val gapSection = run {
@@ -720,7 +722,7 @@ class GlobalPanel : JPanel(BorderLayout()),
             gapSection +
             dirSection +
             aiSection +
-            "<br/><span style='color:#888aaa'>${L10n.forecastDisclaimer}</span></html>"
+            "<br/><span style='color:$dim'>${L10n.forecastDisclaimer}</span></html>"
     }
 
     private fun updateSentimentUI(snap: SentimentSnapshot?) {
@@ -730,23 +732,27 @@ class GlobalPanel : JPanel(BorderLayout()),
             return
         }
         val tier = ForecastService.sentimentTier(snap.score)
+        val dim = UiTheme.dimHex()
+        val bright = UiTheme.isBright()
+        val warm = if (bright) "#C05621" else "#ffa657"
+        val cool = if (bright) "#2F6FDD" else "#69c0ff"
         val color = when (tier) {
-            "overheated" -> "#ff6b6b"
-            "hot"        -> "#ffa657"
-            "cold"       -> "#69c0ff"
-            "freezing"   -> "#4d8dff"
-            else         -> "#888aaa"
+            "overheated" -> if (bright) "#D32F2F" else "#ff6b6b"
+            "hot"        -> warm
+            "cold"       -> cool
+            "freezing"   -> if (bright) "#1D4ED8" else "#4d8dff"
+            else         -> dim
         }
         chipSentiment.text = "<html>${L10n.lblSentiment} <b style='color:$color'>${L10n.sentimentTierName(tier)} ${"%+.0f".format(snap.score)}</b></html>"
         chipSentiment.toolTipText = "<html><b>${L10n.lblSentiment}</b> ${snap.date}（得分 ${"%+.0f".format(snap.score)}，-100~+100）<br/>" +
             snap.factors.joinToString("<br/>") { factor ->
                 if (factor.score.isNaN()) "· ${factor.name}：${factor.detail.ifEmpty { "数据缺失" }}"
                 else {
-                    val c = if (factor.score >= 0) "#ffa657" else "#69c0ff"
+                    val c = if (factor.score >= 0) warm else cool
                     "· ${factor.name}：${factor.detail}　<b style='color:$c'>${"%+.1f".format(factor.score)}</b>"
                 }
             } +
-            "<br/><span style='color:#888aaa'>${L10n.sentimentTipHint}</span></html>"
+            "<br/><span style='color:$dim'>${L10n.sentimentTipHint}</span></html>"
     }
 
     private fun updateBreadthUI(d: MarketBreadthData,
@@ -755,6 +761,7 @@ class GlobalPanel : JPanel(BorderLayout()),
         lastBreadth = d
         val up = colorHex(QuoteRenderer.positiveColor(StockliteState.getInstance().colorScheme) ?: table.foreground)
         val dn = colorHex(QuoteRenderer.negativeColor(StockliteState.getInstance().colorScheme) ?: table.foreground)
+        val dim = UiTheme.dimHex()
 
         chipBreadth.text =
             if (d.upCount != null && d.downCount != null && d.flatCount != null)
@@ -808,7 +815,7 @@ class GlobalPanel : JPanel(BorderLayout()),
                     (if (prev != null)
                         "<br/>${L10n.ttPrevSameTime.replace("{0}", d.prevTurnoverDate ?: "")} ${fmtYuanBig(prev)}<br/>$deltaHtml"
                      else "") +
-                    "<br/><span style='color:#888aaa'>${dataTimeTooltip(times.turnover)}</span></html>"
+                    "<br/><span style='color:$dim'>${dataTimeTooltip(times.turnover)}</span></html>"
         } else {
             chipTurnover.text        = "${L10n.lblTotalTurnover} --"
             chipTurnover.toolTipText = null
@@ -837,7 +844,7 @@ class GlobalPanel : JPanel(BorderLayout()),
                             "${v.code} ${StealthName.display(v.name)}：$label${"%.0f".format(kotlin.math.abs(v.netAddShort))}手"
                         }
                  else "") +
-                "<br/><span style='color:#888aaa'>${dataTimeTooltip(times.futures)}</span></html>"
+                "<br/><span style='color:$dim'>${dataTimeTooltip(times.futures)}</span></html>"
         } ?: dataTimeTooltip(times.futures)
 
         val sectorTimeTooltip = dataTimeTooltip(times.sector)
