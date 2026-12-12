@@ -42,7 +42,6 @@ object UiTheme {
     }
 
     fun dimHex(): String  = hex(DIM_FG)
-    fun textHex(): String = hex(TEXT_FG)
 
     /**
      * 图表 HTML 调色板：背景/前景/网格/边框/虚线等全部由当前主题实际颜色推导，
@@ -81,8 +80,8 @@ object UiTheme {
             hlLblBg = rgba(blend(bg, fg, 0.10), 0.90),
             monoUp = hex(QuoteRenderer.MONO_UP),
             monoDown = hex(QuoteRenderer.MONO_DOWN),
-            maShort = if (bright) "#B8860B" else "#F5C518",
-            avgLine = if (bright) "#B8860B" else "#E8C547"
+            maShort = if (bright) "#b8860b" else "#f5c518",
+            avgLine = if (bright) "#b8860b" else "#e8c547"
         )
     }
 
