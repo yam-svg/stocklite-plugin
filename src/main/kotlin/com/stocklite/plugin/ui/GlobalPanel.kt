@@ -8,11 +8,13 @@ import com.stocklite.plugin.service.AiAnalysisService
 import com.stocklite.plugin.service.ChartDataService
 import com.stocklite.plugin.service.ForecastService
 import com.stocklite.plugin.service.MarketDataService
+import com.stocklite.plugin.service.PortfolioWatcherService
 import com.stocklite.plugin.state.GlobalIndexQuote
 import com.stocklite.plugin.state.MarketBreadthData
 import com.stocklite.plugin.state.PreOpenForecast
 import com.stocklite.plugin.state.SectorPct
 import com.stocklite.plugin.state.SentimentSnapshot
+import com.stocklite.plugin.state.StatusBarCarouselData
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
@@ -345,9 +347,21 @@ class GlobalPanel : JPanel(BorderLayout()),
                     if (alias != null) state.globalIndexAliases[q.symbol] = alias
                     else state.globalIndexAliases.remove(q.symbol)
                 }
+                state.notifyCarouselChanged()
                 tableModel.fireTableDataChanged()
             }
         }})
+        popup.add(JCheckBoxMenuItem(
+            L10n.menuStatusBarCarousel,
+            StockliteState.getInstance().isInStatusBarCarousel(StatusBarCarouselData.KIND_GLOBAL, q.symbol)
+        ).apply {
+            toolTipText = L10n.tipStatusBarCarousel
+            addActionListener {
+                StockliteState.getInstance().setStatusBarCarousel(
+                    StatusBarCarouselData.KIND_GLOBAL, q.symbol, isSelected
+                )
+            }
+        })
         popup.add(JMenuItem(L10n.btnCopyName).also { it.addActionListener {
             Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(q.name), null)
         }})
@@ -529,6 +543,7 @@ class GlobalPanel : JPanel(BorderLayout()),
                             val newOnes = result.quotes.filter { it.symbol !in order }
                             known + newOnes
                         }
+                        PortfolioWatcherService.getInstance().onGlobalQuotes(quotes)
                         tableModel.fireTableDataChanged()
                         val now = java.time.LocalTime.now()
                         lastQuoteClock = String.format("%02d:%02d:%02d", now.hour, now.minute, now.second)

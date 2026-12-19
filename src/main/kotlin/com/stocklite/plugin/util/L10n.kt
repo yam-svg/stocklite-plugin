@@ -1,5 +1,6 @@
 package com.stocklite.plugin.util
 import com.stocklite.plugin.state.StockliteState
+import com.stocklite.plugin.state.StatusBarCarouselData
 
 object L10n {
     fun isEn(): Boolean = try {
@@ -368,6 +369,29 @@ object L10n {
     }
     val settingsFundNavAlert    get() = s("基金净值更新时通知", "Notify when fund NAV is published")
     val settingsPortfolioBar   get() = s("在 IDE 状态栏显示持仓盈亏（需有持仓股票）", "Show portfolio P&L in IDE status bar (requires stock holdings)")
+    // 状态栏轮播
+    val menuStatusBarCarousel  get() = s("在状态栏轮播", "Show in Status Bar Carousel")
+    val tipStatusBarCarousel   get() = s("在 IDE 状态栏循环显示该行情；原持仓盈亏始终常驻", "Cycle this quote in the IDE status bar; holdings P&L stays pinned")
+    val widgetCarouselTitle    get() = s("状态栏轮播", "Status Bar Carousel")
+    val settingsCarousel       get() = s("状态栏轮播", "Status Bar Carousel")
+    val settingsCarouselHint   get() = s(
+        "在股票、期货、全球指数列表中右键勾选「在状态栏轮播」即可加入；原持仓盈亏仍独立常驻显示。可在此启用/停用、调整顺序或移除轮播项。",
+        "Right-click a stock, future or global index and choose \"Show in Status Bar Carousel\" to add it. Holdings P&L stays pinned separately. Enable, reorder or remove items here."
+    )
+    val carouselColEnabled     get() = s("轮播", "On")
+    val carouselColType        get() = s("类型", "Type")
+    val carouselColName        get() = s("名称", "Name")
+    val carouselColSymbol      get() = s("代码", "Symbol")
+    val carouselEmptyHint      get() = s("暂无轮播项，请到行情面板右键添加", "No carousel items — right-click items in the panels to add")
+    val carouselBtnUp          get() = s("上移", "Up")
+    val carouselBtnDown        get() = s("下移", "Down")
+    val carouselBtnRemove      get() = s("移除选中", "Remove")
+    fun carouselTypeLabel(kind: String) = when (kind) {
+        StatusBarCarouselData.KIND_STOCK  -> s("股票", "Stock")
+        StatusBarCarouselData.KIND_FUTURE -> s("期货", "Future")
+        StatusBarCarouselData.KIND_GLOBAL -> s("指数", "Index")
+        else -> kind
+    }
     // 导入导出
     val dlgExportTitle    get() = s("导出数据",    "Export Data")
     val dlgImportSuccess  get() = s("导入成功",    "Import Successful")
@@ -1141,4 +1165,87 @@ object L10n {
         6. A device ID and hashed IP are recorded for moderation; messages are kept for 180 days;
         7. There is a minimum 5-second interval between messages — no flooding.
         """.trimIndent())
+
+    // ── 云端备份 / 恢复 ──
+    val btnCloudBackup get() = s("云端备份 / 恢复", "Cloud Backup / Restore")
+    val cloudBackupTitle get() = s("云端备份与恢复", "Cloud Backup & Restore")
+    val cloudPrivacyNotice get() = s(
+        "隐私说明：备份数据仅用于凭备份码为你本人恢复设置，服务器不会读取、分析或提供给第三方；DeepSeek / Tavily 密钥、设备标识与聊天信息永不上传；可随时删除云端备份。",
+        "Privacy: backup data is used only to restore your settings with your backup code. The server does not read, analyze or share it; DeepSeek / Tavily keys, device IDs and chat data are never uploaded. You can delete the cloud backup anytime."
+    )
+    val cloudSectionsTitle get() = s("选择要备份的大项", "Sections to back up")
+    val cloudSecHoldings get() = s("持仓与交易", "Holdings & Trades")
+    val cloudSecHoldingsTip get() = s("股票/基金/期货/加密自选、分组、持仓、交易记录与费用方案",
+                                      "Stocks/funds/futures/crypto watchlists, groups, positions, trade records and fee profiles")
+    val cloudSecAlerts get() = s("价格与提醒", "Price Alerts")
+    val cloudSecAlertsTip get() = s("价格提醒、基金净值提醒与封单提醒开关",
+                                    "Price alerts, fund NAV alerts and seal-order alert toggles")
+    val cloudSecUi get() = s("界面外观", "Appearance")
+    val cloudSecUiTip get() = s("语言、涨跌配色、隐秘模式、列显示与列宽、排序、刷新间隔",
+                                "Language, colors, stealth mode, columns and widths, ordering, refresh intervals")
+    val cloudSecFeatures get() = s("功能面板", "Feature Tabs")
+    val cloudSecFeaturesTip get() = s("各行情标签页、图表叠加项、AI 分析栏、聊天面板等开关",
+                                      "Tabs, chart overlays, AI analysis bar, chat panel and other toggles")
+    val cloudSecAi get() = s("AI 偏好", "AI Preferences")
+    val cloudSecAiTip get() = s("模型、联网搜索与深度思考开关、Token 上限等（不含 API 密钥）",
+                                "Model, web search & deep reasoning toggles, token limit (API keys excluded)")
+    val cloudSecMarket get() = s("市场与研判", "Markets & Forecast")
+    val cloudSecMarketTip get() = s("全球指数列表/别名、新股申购标记、盘前研判历史记录",
+                                    "Global index list/aliases, IPO apply marks, forecast history")
+    val cloudSecFx get() = s("汇率设置", "FX Settings")
+    val cloudSecFxTip get() = s("汇率折算开关、模式、基准与手动汇率",
+                                "FX conversion toggle, mode, rate basis and manual rates")
+    val cloudBackupSection get() = s("备份到云端", "Back Up to Cloud")
+    val cloudCodeLabel get() = s("备份码：", "Backup code:")
+    val cloudBtnCopy get() = s("复制", "Copy")
+    val cloudBtnViewCode get() = s("查看备份码", "View Code")
+    val cloudBtnBackup get() = s("备份到云端", "Back Up")
+    val cloudBtnDelete get() = s("删除云端备份", "Delete Cloud Backup")
+    val cloudRestoreSection get() = s("从备份码恢复", "Restore from Code")
+    val cloudRestoreCodeLabel get() = s("备份码：", "Backup code:")
+    val cloudBtnRestore get() = s("从备份码恢复", "Restore")
+    val cloudUndoBtn get() = s("撤销上次恢复", "Undo Last Restore")
+    val cloudUndoHint get() = s("恢复前会自动保存本机快照", "A local snapshot is saved before each restore")
+    val cloudNoBackup get() = s("当前设备还没有云端备份", "No cloud backup for this device yet")
+    val cloudLoading get() = s("正在查询云端备份…", "Checking cloud backup…")
+    val cloudUploading get() = s("正在备份到云端…", "Uploading backup…")
+    val cloudRestoring get() = s("正在恢复…", "Restoring…")
+    val cloudDeleting get() = s("正在删除云端备份…", "Deleting cloud backup…")
+    val cloudCodeCopied get() = s("备份码已复制到剪贴板", "Backup code copied to clipboard")
+    val cloudBackupSuccess get() = s("备份成功。请妥善保存备份码，在新设备输入即可恢复；本设备随时可再次查看。",
+                                     "Backup complete. Keep the code safe to restore on another device; you can view it here anytime.")
+    val cloudNetError get() = s("网络连接失败，请检查网络后重试", "Network error, please check your connection and retry")
+    val cloudRateLimited get() = s("操作过于频繁，请稍后再试", "Too frequent, please try again later")
+    val cloudPayloadTooLarge get() = s("备份数据过大，无法上传", "Backup data is too large to upload")
+    val cloudRequestFailed get() = s("请求失败", "Request failed")
+    val cloudNoSectionSelected get() = s("请至少选择一个大项", "Select at least one section")
+    val cloudRestoreCodeRequired get() = s("请输入备份码", "Please enter a backup code")
+    val cloudRestoreNotFound get() = s("备份码无效或备份不存在", "Invalid backup code or backup not found")
+    val cloudRestoreConfirmTitle get() = s("确认恢复备份", "Confirm Restore")
+    fun cloudRestoreConfirmMsg(time: String, version: String, sections: String) = s(
+        "<html>即将用云端备份（${if (time.isBlank()) "未知时间" else time}${if (version.isBlank()) "" else "，v$version"}）覆盖本机以下大项：<br><b>$sections</b><br><br>" +
+            "未包含的大项、本机设备标识与 AI 密钥不受影响；恢复前会自动保存本机快照，可用「撤销上次恢复」还原。<br>是否继续？</html>",
+        "<html>Overwrite these local sections with the cloud backup (${if (time.isBlank()) "unknown time" else time}${if (version.isBlank()) "" else ", v$version"})?<br><b>$sections</b><br><br>" +
+            "Other sections, device identity and AI keys are untouched; a local snapshot is saved first so you can Undo Last Restore.<br>Continue?</html>"
+    )
+    fun cloudRestoreSuccess(sections: String) =
+        if (sections.isBlank()) s("恢复成功，已刷新界面", "Restore complete; UI refreshed")
+        else s("恢复成功，已应用并刷新界面：$sections", "Restore complete; applied and refreshed: $sections")
+    val cloudRestoreFailed get() = s("恢复失败", "Restore failed")
+    val cloudRestoreCancelled get() = s("已取消恢复", "Restore cancelled")
+    val cloudRestoreUnsupported get() = s("备份来自更高版本的插件，请先升级插件后再恢复", "This backup is from a newer plugin version; please update the plugin first")
+    val cloudRestoreInvalid get() = s("备份内容格式无效，无法恢复", "Backup content is invalid and cannot be restored")
+    val cloudDeleteConfirmTitle get() = s("删除云端备份", "Delete Cloud Backup")
+    val cloudDeleteConfirmText get() = s("确定删除本设备的云端备份？已分享出去的备份码将立即失效。", "Delete this device's cloud backup? Any shared backup code will stop working immediately.")
+    val cloudDeleted get() = s("云端备份已删除", "Cloud backup deleted")
+    val cloudViewSuccess get() = s("已获取云端备份信息", "Cloud backup loaded")
+    val cloudUndoConfirmTitle get() = s("撤销上次恢复", "Undo Last Restore")
+    fun cloudUndoConfirmMsg(sections: String) = s(
+        "将本机以下大项还原为恢复前的快照：$sections。是否继续？",
+        "Revert these local sections to the pre-restore snapshot: $sections. Continue?"
+    )
+    val cloudUndoSucceeded get() = s("已撤销上次恢复", "Last restore undone")
+    val cloudUndoUnavailable get() = s("没有可用的恢复快照", "No restore snapshot available")
+    val cloudMetaPrefix get() = s("云端备份：", "Cloud backup: ")
+    val cloudListSep get() = s("、", ", ")
 }

@@ -2033,8 +2033,17 @@ object MarketDataService {
         }
     }
 
-    fun getGlobalIndexQuotes(): GlobalQuoteResult {
+    /**
+     * @param extraSymbols 额外取数的指数（状态栏轮播项可能已从面板隐藏），
+     *   仅参与本次请求与结果，不改变面板可见列表。
+     */
+    fun getGlobalIndexQuotes(extraSymbols: Set<String> = emptySet()): GlobalQuoteResult {
         val visibleIndexes = visibleGlobalIndexes()
+        val fetchIndexes = if (extraSymbols.isEmpty()) visibleIndexes else {
+            val present = visibleIndexes.mapTo(HashSet()) { it.symbol }
+            val extra = GLOBAL_INDEXES.filter { it.symbol in extraSymbols && it.symbol !in present }
+            if (extra.isEmpty()) visibleIndexes else visibleIndexes + extra
+        }
         val quoteMap = mutableMapOf<String, Pair<Double, Double>>()
         val delayMap = mutableMapOf<String, Boolean>()  // 本次实际取值来源是否为延迟源
         val tickMap  = mutableMapOf<String, Long>()     // Yahoo symbol -> 交易所侧最近行情时间（接口实证）
@@ -2052,7 +2061,7 @@ object MarketDataService {
         }
 
         // 1.5 同花顺情绪指数：THS 自有板块指数，无新浪/东财/Yahoo 对应代码，独立源；收盘后仍返回当日终值
-        if (visibleIndexes.any { it.symbol == THS_SENTIMENT_SYMBOL }) {
+        if (fetchIndexes.any { it.symbol == THS_SENTIMENT_SYMBOL }) {
             val ths = fetchThsSentimentQuote(now)
             recordSourceResult(SRC_THS, ths != null)
             ths?.let { quoteMap[THS_SENTIMENT_SYMBOL] = it; delayMap[THS_SENTIMENT_SYMBOL] = false }
@@ -2060,7 +2069,7 @@ object MarketDataService {
 
         // 1.6 台湾加权：台交所官方实时（约 5 秒延迟，大陆可直连）。东财批量滞后数分钟，
         //     早盘快速波动时涨跌幅符号都会反；成功后东财批量不再覆盖、也不再走新浪 b_。
-        val twseFresh = if (visibleIndexes.any { it.symbol == "^TWII" } && sourceReachable(SRC_TWSE, now)) {
+        val twseFresh = if (fetchIndexes.any { it.symbol == "^TWII" } && sourceReachable(SRC_TWSE, now)) {
             val q = fetchTwseTaiexQuote(now)
             recordSourceResult(SRC_TWSE, q != null)
             q?.let {
@@ -2075,7 +2084,7 @@ object MarketDataService {
         // 沪深（sh/sz）、港股新浪兜底（rt_hk）为实时行情；海外指数（gb_/b_）新浪标明"至少延时15分钟"
         // b_ 码与常规批量合并为同一请求，不增加接口调用次数；数值先入表，后面由东财批量覆盖，
         // 但 SINA_B_PREFERRED 中经交叉校验可信的新浪行不再被覆盖（见 2.5）。
-        val bSymbols = SINA_B_MAP.filterKeys { s -> visibleIndexes.any { it.symbol == s } }.values
+        val bSymbols = SINA_B_MAP.filterKeys { s -> fetchIndexes.any { it.symbol == s } }.values
         val sinaSymbols = (SINA_SYMBOL_MAP.values + bSymbols).joinToString(",")
         val sinaRaw = HttpUtil.getGbk("http://hq.sinajs.cn/list=$sinaSymbols", "https://finance.sina.com.cn",
             label = "全球指数-新浪")
@@ -2099,7 +2108,7 @@ object MarketDataService {
         // 2.5 东财批量（无新浪实时源指数的行情主源，覆盖第 2 步的新浪 b_ 值；大陆网络下 Yahoo 不可达，全靠这层）
         // 例外：新浪优先指数经 sinaPreferredTrusted 校验可信时不被覆盖——东财批量共用缓存可能更滞后；
         //       校验不通过（休市日新浪假行情）则退回东财的最近收盘。台交所官方值成功时台湾也不被覆盖。
-        val emSymbols = visibleIndexes.map { it.symbol }
+        val emSymbols = fetchIndexes.map { it.symbol }
             .filter { EM_INDEX_CODE.containsKey(it) && SINA_SYMBOL_MAP[it] == null }
         val emBatch = fetchEmGlobalQuotes(emSymbols.mapNotNull { EM_INDEX_CODE[it] }, now)
         for (sym in emSymbols) {
@@ -2115,12 +2124,12 @@ object MarketDataService {
         }
 
         // 2.6 ^VIX：CBOE 官方延迟源（东财无代码、腾讯 usVIX 已冻结，Yahoo 大陆被阻断）
-        if (visibleIndexes.any { it.symbol == "^VIX" }) {
+        if (fetchIndexes.any { it.symbol == "^VIX" }) {
             fetchCboeVixQuote(now)?.let { quoteMap["^VIX"] = it; delayMap["^VIX"] = true }
         }
 
         // 3. Yahoo 兜底（东财没有代码的指数 + 东财失败时的后备）——免费接口，约15分钟延迟，本身没必要跟着5秒刷新
-        for (item in visibleIndexes) {
+        for (item in fetchIndexes) {
             if (item.symbol == THS_SENTIMENT_SYMBOL) continue   // THS 自有代码，Yahoo 必然无此标的
             val sinaKey = SINA_SYMBOL_MAP[item.symbol]
             if (sinaKey != null && quoteMap.containsKey(sinaKey)) continue
@@ -2163,7 +2172,7 @@ object MarketDataService {
             .groupBy({ it.first }, { it.second })
             .mapValues { (_, v) -> v.max() }
 
-        val quotes = visibleIndexes.map { item ->
+        val quotes = fetchIndexes.map { item ->
             val sinaKey = SINA_SYMBOL_MAP[item.symbol]
             val (price, pct) = (sinaKey?.let { quoteMap[it] } ?: quoteMap[item.symbol]) ?: (0.0 to 0.0)
             val isDelayed = (sinaKey?.let { delayMap[it] } ?: delayMap[item.symbol]) ?: true

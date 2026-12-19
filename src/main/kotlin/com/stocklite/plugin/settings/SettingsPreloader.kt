@@ -39,8 +39,11 @@ object SettingsPreloader {
         "com.stocklite.plugin.service.UsageStatsService",
         "com.stocklite.plugin.service.AiAnalysisService",
         "com.stocklite.plugin.service.MarketDataService",
+        "com.stocklite.plugin.service.BackupService",
+        "com.stocklite.plugin.service.BackupPayloadCodec",
         // 设置页内会打开的对话框
         "com.stocklite.plugin.ui.dialogs.ChatAgreementDialog",
+        "com.stocklite.plugin.ui.dialogs.CloudBackupDialog",
         "com.stocklite.plugin.ui.dialogs.ImportExportDialog",
         "com.stocklite.plugin.ui.dialogs.DonateDialog",
         "com.stocklite.plugin.ui.dialogs.GlobalIndexPickerDialog",

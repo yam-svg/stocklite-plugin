@@ -187,6 +187,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     /** 上次成功发言时间（毫秒）：跨重启显示 5 秒倒计时，服务端仍会最终校验 */
     var chatLastSentAt: Long = 0L
 
+    /** 云端备份设备标识：匿名 UUID，服务端凭它识别本机备份槽；仅本机保存，不随备份迁移 */
+    var backupDeviceId: String = ""
+
     // ── AI 分析 ──
     var deepseekApiKey: String   = ""
     var deepseekModel:  String   = "deepseek-chat"
@@ -216,6 +219,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     // ── 全球指数自定义显示名称（symbol -> 别名），为空/缺失时显示默认名称 ──
     var globalIndexAliases: MutableMap<String, String> = HashMap()
+
+    // ── 状态栏轮播项（按列表顺序循环展示；原持仓盈亏常驻显示，互不影响）──
+    var statusBarCarouselItems: MutableList<StatusBarCarouselData> = ArrayList()
 
     // ── 价格提醒 ──
     var priceAlerts: MutableList<PriceAlertData> = ArrayList()
@@ -355,6 +361,16 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         dispatch { featureToggleListeners.forEach { it.onFeatureToggleChanged() } }
     }
 
+    // ── 状态栏轮播项变更通知（右键勾选/设置页调整后立即刷新状态栏） ──
+    interface CarouselListener { fun onCarouselChanged() }
+    @Transient private val carouselListeners = mutableListOf<CarouselListener>()
+    fun addCarouselListener(l: CarouselListener) { carouselListeners.add(l) }
+    fun removeCarouselListener(l: CarouselListener) { carouselListeners.remove(l) }
+    fun notifyCarouselChanged() {
+        StockliteDataStore.getInstance().markDirty()
+        dispatch { carouselListeners.forEach { it.onCarouselChanged() } }
+    }
+
     // ── 数据变更通知（股票/基金/期货增删改，用于跨 IDE 窗口同步） ──
     interface DataChangeListener { fun onDataChanged() }
     @Transient private val dataChangeListeners = mutableListOf<DataChangeListener>()
@@ -431,7 +447,31 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         notifyRefreshIntervalChanged()
         notifyFeatureToggleChanged()
         notifyStealthChanged()
+        notifyCarouselChanged()
         notifyDataChanged()
+    }
+
+    // ── 状态栏轮播项 CRUD ──
+
+    fun isInStatusBarCarousel(kind: String, symbol: String): Boolean =
+        statusBarCarouselItems.any { it.kind == kind && it.symbol == symbol }
+
+    /** 勾选/取消某个标的的状态栏轮播；已在列表中时保持原顺序不重复添加 */
+    fun setStatusBarCarousel(kind: String, symbol: String, enabled: Boolean) = mutation {
+        val exists = isInStatusBarCarousel(kind, symbol)
+        val changed = when {
+            enabled && !exists -> {
+                statusBarCarouselItems.add(StatusBarCarouselData().apply {
+                    this.kind = kind
+                    this.symbol = symbol
+                    createdAt = System.currentTimeMillis()
+                })
+                true
+            }
+            !enabled && exists -> statusBarCarouselItems.removeAll { it.kind == kind && it.symbol == symbol }
+            else -> false
+        }
+        if (changed) notifyCarouselChanged()
     }
 
     // ── 股票分组 CRUD ──
@@ -564,7 +604,12 @@ class StockliteState : PersistentStateComponent<StockliteState> {
         val idSet = ids.toHashSet()
         if (stocks.removeIf { it.id in idSet }) {
             stockGroups.forEach { g -> g.memberOrder.removeAll { it in idSet } }
+            val aliveSymbols = stocks.mapTo(HashSet()) { it.symbol }
+            val carouselPruned = statusBarCarouselItems.removeAll {
+                it.kind == StatusBarCarouselData.KIND_STOCK && it.symbol !in aliveSymbols
+            }
             notifyDataChanged()
+            if (carouselPruned) notifyCarouselChanged()
         }
     }
 
@@ -740,8 +785,14 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     }
 
     fun deleteFuture(id: String) = mutation {
+        val removed = futures.find { it.id == id } ?: return@mutation
         futures.removeIf { it.id == id }
+        val stillExists = futures.any { it.symbol == removed.symbol }
+        val carouselPruned = !stillExists && statusBarCarouselItems.removeAll {
+            it.kind == StatusBarCarouselData.KIND_FUTURE && it.symbol == removed.symbol
+        }
         notifyDataChanged()
+        if (carouselPruned) notifyCarouselChanged()
     }
 
     fun setFutureAlias(id: String, alias: String) = mutation {

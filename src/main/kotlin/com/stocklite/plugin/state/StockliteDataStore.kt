@@ -129,6 +129,9 @@ class StockliteDataStore : Disposable {
         dirty = true
     }
 
+    /** 共享数据目录：本机附属文件（如恢复前撤销快照）的落点 */
+    fun dataDirPath(): Path = dir
+
     /**
      * 在跨进程文件锁内执行一次「同步远端 → 修改 → 立即写回」。
      * @return 结果 + 是否应用了其他进程的更新（调用方据此刷新 UI）

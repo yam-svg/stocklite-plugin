@@ -9,6 +9,7 @@ import com.stocklite.plugin.service.AiAnalysisService
 import com.stocklite.plugin.service.ChartDataService
 import com.stocklite.plugin.service.FxRateService
 import com.stocklite.plugin.service.MarketDataService
+import com.stocklite.plugin.service.PortfolioWatcherService
 import com.stocklite.plugin.state.*
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
@@ -607,6 +608,16 @@ class StockPanel : JPanel(BorderLayout()),
             isEnabled = isCnSymbol(s.symbol)
             toolTipText = L10n.tipIntradayBook
             addActionListener { toggleInlineBook(s) }
+        })
+        popup.add(JCheckBoxMenuItem(
+            L10n.menuStatusBarCarousel,
+            state.isInStatusBarCarousel(StatusBarCarouselData.KIND_STOCK, s.symbol)
+        ).apply {
+            toolTipText = L10n.tipStatusBarCarousel
+            addActionListener {
+                StockliteState.getInstance()
+                    .setStatusBarCarousel(StatusBarCarouselData.KIND_STOCK, s.symbol, isSelected)
+            }
         })
         popup.addSeparator()
 
@@ -1240,6 +1251,7 @@ class StockPanel : JPanel(BorderLayout()),
                 if (quoteRefreshPaused) return@invokeLater
                 val selectedIds = selectedStockIds().toSet()
                 quotes.putAll(fetched)
+                PortfolioWatcherService.getInstance().onStockQuotes(fetched)
                 rows = rows.map { (s, _) -> s to quotes[s.symbol] }
                 tableModel.fireTableDataChanged()
                 applyRenderers()

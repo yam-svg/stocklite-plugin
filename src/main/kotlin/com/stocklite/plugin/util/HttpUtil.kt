@@ -220,7 +220,8 @@ object HttpUtil {
 
     /** DELETE 请求（Supabase 等 REST 接口用），返回 Pair(statusCode, body)，网络异常时 -1 */
     fun delete(url: String, label: String? = null,
-               headers: Map<String, String> = emptyMap()): Pair<Int, String?> {
+               headers: Map<String, String> = emptyMap(),
+               silent: Boolean = false): Pair<Int, String?> {
         val t0 = System.currentTimeMillis()
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection
@@ -234,12 +235,16 @@ object HttpUtil {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.use { String(it.readBytes(), Charsets.UTF_8) }
             conn.disconnect()
-            ApiLogger.log(label ?: urlLabel(url), "DELETE", url, null, null,
-                code in 200..299, code, System.currentTimeMillis() - t0, body)
+            if (!silent) {
+                ApiLogger.log(label ?: urlLabel(url), "DELETE", url, null, null,
+                    code in 200..299, code, System.currentTimeMillis() - t0, body)
+            }
             code to body
         } catch (e: Exception) {
-            ApiLogger.log(label ?: urlLabel(url), "DELETE", url, null, null,
-                false, -1, System.currentTimeMillis() - t0, e.message)
+            if (!silent) {
+                ApiLogger.log(label ?: urlLabel(url), "DELETE", url, null, null,
+                    false, -1, System.currentTimeMillis() - t0, e.message)
+            }
             -1 to e.message
         }
     }

@@ -12,10 +12,12 @@ import com.stocklite.plugin.service.FxRateService
 import com.stocklite.plugin.service.PortfolioWatcherService
 import com.stocklite.plugin.service.UsageStatsService
 import com.stocklite.plugin.state.StockliteState
+import com.stocklite.plugin.state.StatusBarCarouselData
 import com.stocklite.plugin.state.TradeFeeProfileData
 import com.stocklite.plugin.ui.PortfolioStatusWidget
 import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.ui.dialogs.ChatAgreementDialog
+import com.stocklite.plugin.ui.dialogs.CloudBackupDialog
 import com.stocklite.plugin.ui.dialogs.ImportExportDialog
 import com.stocklite.plugin.util.HttpUtil
 import com.stocklite.plugin.util.L10n
@@ -197,6 +199,69 @@ class StockliteConfigurable : Configurable {
     private val fundNavAlertCheckBox    = JBCheckBox(L10n.settingsFundNavAlert)
     private val updateNotifyCheckBox    = JBCheckBox(L10n.settingsUpdateNotify)
     private val portfolioBarCheckBox    = JBCheckBox(L10n.settingsPortfolioBar)
+
+    // 状态栏轮播管理（apply 前暂存：勾选启用/上移下移/移除选中）
+    private data class PendingCarouselRow(
+        val kind: String,
+        val symbol: String,
+        val createdAt: Long,
+        var enabled: Boolean = true
+    )
+    private val pendingCarouselRows = mutableListOf<PendingCarouselRow>()
+    private val carouselTableModel = object : javax.swing.table.AbstractTableModel() {
+        override fun getRowCount() = pendingCarouselRows.size
+        override fun getColumnCount() = 4
+        override fun getColumnName(c: Int) = when (c) {
+            0 -> L10n.carouselColEnabled
+            1 -> L10n.carouselColType
+            2 -> L10n.carouselColName
+            3 -> L10n.carouselColSymbol
+            else -> ""
+        }
+        override fun getColumnClass(c: Int): Class<*> =
+            if (c == 0) java.lang.Boolean::class.java else String::class.java
+        override fun isCellEditable(r: Int, c: Int) = c == 0
+        override fun getValueAt(r: Int, c: Int): Any {
+            val item = pendingCarouselRows.getOrNull(r) ?: return ""
+            return when (c) {
+                0 -> item.enabled
+                1 -> L10n.carouselTypeLabel(item.kind)
+                2 -> carouselDisplayName(item.kind, item.symbol)
+                3 -> item.symbol
+                else -> ""
+            }
+        }
+        override fun setValueAt(aValue: Any?, r: Int, c: Int) {
+            if (c == 0 && r in pendingCarouselRows.indices) {
+                pendingCarouselRows[r].enabled = aValue as? Boolean ?: false
+                fireTableCellUpdated(r, c)
+            }
+        }
+    }
+    private val carouselTable = JBTable(carouselTableModel).apply {
+        rowHeight = 24
+        tableHeader.reorderingAllowed = false
+        selectionModel.selectionMode = ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
+        setShowGrid(false)
+        columnModel.getColumn(0).preferredWidth = 44
+        columnModel.getColumn(0).maxWidth = 56
+        columnModel.getColumn(1).preferredWidth = 60
+        columnModel.getColumn(2).preferredWidth = 180
+        columnModel.getColumn(3).preferredWidth = 110
+    }
+    private val carouselUpBtn = JButton(L10n.carouselBtnUp)
+    private val carouselDownBtn = JButton(L10n.carouselBtnDown)
+    private val carouselRemoveBtn = JButton(L10n.carouselBtnRemove)
+    private val carouselEmptyLabel = JLabel(L10n.carouselEmptyHint).apply {
+        font = font.deriveFont(java.awt.Font.PLAIN, 11f)
+        foreground = Color.GRAY
+        isVisible = false
+    }
+    init {
+        carouselUpBtn.addActionListener { moveSelectedCarouselRow(-1) }
+        carouselDownBtn.addActionListener { moveSelectedCarouselRow(1) }
+        carouselRemoveBtn.addActionListener { removeSelectedCarouselRows() }
+    }
     private val stockShowCodeCheckBox   = JBCheckBox(L10n.settingsStockShowCode)
     private val chartMACheckBox         = JBCheckBox(L10n.settingsChartMA)
     private val chartVolumeCheckBox     = JBCheckBox(L10n.settingsChartVolume)
@@ -539,6 +604,33 @@ class StockliteConfigurable : Configurable {
         row = group(L10n.settingsGroupAi, row)
         listOf(aiBarCheckBox, aiDeepAnalysisCheckBox).forEach { cb -> row = cbRow(cb, row) }
 
+        // ── 状态栏轮播管理 ──
+        sep(L10n.settingsCarousel, row); row += 2
+        gbc.gridy = row++; gbc.insets = Insets(0, 8, 4, 8)
+        panel.add(JLabel("<html><font color='gray' size='2'>${L10n.settingsCarouselHint}</font></html>"), gbc)
+        gbc.gridy = row++; gbc.insets = Insets(2, 8, 2, 8)
+        val carouselScroll = JBScrollPane(carouselTable).apply {
+            preferredSize = java.awt.Dimension(440, 110)
+        }
+        val carouselBtnCol = JPanel().apply {
+            layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+            listOf(carouselUpBtn, carouselDownBtn, carouselRemoveBtn).forEach { btn ->
+                btn.alignmentX = java.awt.Component.LEFT_ALIGNMENT
+                btn.maximumSize = java.awt.Dimension(96, btn.preferredSize.height)
+                add(btn)
+                add(Box.createVerticalStrut(4))
+            }
+            add(Box.createVerticalGlue())
+        }
+        val carouselPanel = JPanel(java.awt.BorderLayout(6, 0)).apply {
+            add(carouselScroll, java.awt.BorderLayout.CENTER)
+            add(carouselBtnCol, java.awt.BorderLayout.EAST)
+        }
+        panel.add(carouselPanel, gbc)
+        gbc.gridy = row++; gbc.insets = Insets(0, 8, 4, 8)
+        panel.add(carouselEmptyLabel, gbc)
+        gbc.insets = Insets(2, 8, 2, 8)
+
         // ── AI 分析 ──
         sep(L10n.settingsAiSection, row); row += 2
         gbc.gridy = row++
@@ -610,6 +702,10 @@ class StockliteConfigurable : Configurable {
         val importExportBtn = JButton(L10n.btnExportData + " / " + L10n.btnImportData)
         importExportBtn.addActionListener { ImportExportDialog().show() }
         panel.add(importExportBtn, gbc)
+        gbc.gridy = row++
+        val cloudBackupBtn = JButton(L10n.btnCloudBackup)
+        cloudBackupBtn.addActionListener { CloudBackupDialog().show() }
+        panel.add(cloudBackupBtn, gbc)
 
         // ── 股票列 ──
         sep(L10n.settingsStockCols, row); row += 2
@@ -936,6 +1032,45 @@ class StockliteConfigurable : Configurable {
         globalIndexPickerBtn.text = "${L10n.btnChooseGlobalIndexes} (${visible}/${all.size})"
     }
 
+    // ── 状态栏轮播表格辅助 ──
+
+    private fun carouselDisplayName(kind: String, symbol: String): String {
+        val st = StockliteState.getInstance()
+        return when (kind) {
+            StatusBarCarouselData.KIND_STOCK -> st.stocks.firstOrNull { it.symbol == symbol }
+                ?.let { it.alias.ifBlank { it.name } } ?: symbol
+            StatusBarCarouselData.KIND_FUTURE -> st.futures.firstOrNull { it.symbol == symbol }
+                ?.let { it.alias.ifBlank { it.name } } ?: symbol
+            StatusBarCarouselData.KIND_GLOBAL -> st.globalIndexAliases[symbol]?.takeIf { it.isNotBlank() }
+                ?: com.stocklite.plugin.service.MarketDataService.GLOBAL_INDEXES
+                    .firstOrNull { it.symbol == symbol }
+                    ?.let { if (L10n.isEn()) it.nameEn else it.nameCn } ?: symbol
+            else -> symbol
+        }
+    }
+
+    private fun updateCarouselEmptyHint() {
+        carouselEmptyLabel.isVisible = pendingCarouselRows.isEmpty()
+    }
+
+    private fun moveSelectedCarouselRow(delta: Int) {
+        val from = carouselTable.selectedRow
+        val to = from + delta
+        if (from !in pendingCarouselRows.indices || to !in pendingCarouselRows.indices) return
+        val item = pendingCarouselRows.removeAt(from)
+        pendingCarouselRows.add(to, item)
+        carouselTableModel.fireTableDataChanged()
+        carouselTable.setRowSelectionInterval(to, to)
+    }
+
+    private fun removeSelectedCarouselRows() {
+        val rows = carouselTable.selectedRows.sortedDescending()
+        if (rows.isEmpty()) return
+        rows.forEach { if (it in pendingCarouselRows.indices) pendingCarouselRows.removeAt(it) }
+        carouselTableModel.fireTableDataChanged()
+        updateCarouselEmptyHint()
+    }
+
     override fun isModified(): Boolean {
         val state = StockliteState.getInstance()
         val sv = state.effectiveStockColumns()
@@ -987,6 +1122,8 @@ class StockliteConfigurable : Configurable {
                alertsCheckBox.isSelected       != state.enablePriceAlerts ||
                fundNavAlertCheckBox.isSelected != state.enableFundNavAlert ||
                portfolioBarCheckBox.isSelected != state.enablePortfolioStatusBar ||
+               pendingCarouselRows.filter { it.enabled }.map { it.kind to it.symbol } !=
+                   state.statusBarCarouselItems.map { it.kind to it.symbol } ||
                chartMACheckBox.isSelected      != state.enableChartMA ||
                chartVolumeCheckBox.isSelected  != state.enableChartVolume ||
                chartZeroLineCheckBox.isSelected != state.enableChartZeroLine ||
@@ -1019,6 +1156,7 @@ class StockliteConfigurable : Configurable {
         val prevStealthName = state.stealthDisplayName
         val prevFxKey = "${state.fxEnabled}|${state.fxMode}|${state.fxRateBasis}|${state.fxManualUsdCny}|${state.fxManualHkdCny}"
         val prevCostBasis = state.costBasisMode
+        val prevCarousel = state.statusBarCarouselItems.map { it.kind to it.symbol }
         val prevFeeKey = feeSettingsKey(state)
         val newFeeProfiles = buildFeeProfiles()
         // 所有设置字段在跨进程事务内一次性「读远端 → 改内存 → 立即落盘」：
@@ -1072,6 +1210,14 @@ class StockliteConfigurable : Configurable {
             state.enablePriceAlerts        = alertsCheckBox.isSelected
             state.enableFundNavAlert       = fundNavAlertCheckBox.isSelected
             state.enablePortfolioStatusBar = portfolioBarCheckBox.isSelected
+            state.statusBarCarouselItems = ArrayList(
+                pendingCarouselRows.filter { it.enabled }.map { p ->
+                    StatusBarCarouselData().apply {
+                        kind = p.kind
+                        symbol = p.symbol
+                        createdAt = p.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    }
+                })
             state.enableChartMA = chartMACheckBox.isSelected
             state.enableChartVolume = chartVolumeCheckBox.isSelected
             state.enableChartZeroLine = chartZeroLineCheckBox.isSelected
@@ -1105,6 +1251,9 @@ class StockliteConfigurable : Configurable {
         updateFxStatusLabel()
         // 关闭状态栏组件后立即清空其渲染数据，避免残留
         if (!state.enablePortfolioStatusBar) PortfolioStatusWidget.update(0.0, 0.0, 0.0, emptyList())
+        // 轮播项顺序/启用状态变更后立即刷新状态栏
+        if (prevCarousel != state.statusBarCarouselItems.map { it.kind to it.symbol })
+            state.notifyCarouselChanged()
         // 重新打开「新版本提醒」时立即补查一次，无需等待下一轮周期
         if (!prevUpdateNotify && state.enableUpdateNotify) UpdateChecker.checkNowAsync()
         // 面板开关或统计开关变化后立即刷新一次；重新开启统计时绕过节流
@@ -1190,6 +1339,16 @@ class StockliteConfigurable : Configurable {
         alertsCheckBox.isSelected       = state.enablePriceAlerts
         fundNavAlertCheckBox.isSelected = state.enableFundNavAlert
         portfolioBarCheckBox.isSelected = state.enablePortfolioStatusBar
+        pendingCarouselRows.clear()
+        state.statusBarCarouselItems.forEach { item ->
+            if (pendingCarouselRows.none { it.kind == item.kind && it.symbol == item.symbol }) {
+                pendingCarouselRows.add(
+                    PendingCarouselRow(item.kind, item.symbol, item.createdAt, enabled = true)
+                )
+            }
+        }
+        carouselTableModel.fireTableDataChanged()
+        updateCarouselEmptyHint()
         chartMACheckBox.isSelected      = state.enableChartMA
         chartVolumeCheckBox.isSelected  = state.enableChartVolume
         chartZeroLineCheckBox.isSelected = state.enableChartZeroLine

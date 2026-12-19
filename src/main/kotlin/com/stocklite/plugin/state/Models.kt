@@ -544,6 +544,22 @@ data class ImportCandidate(
     val nameCorrected: Boolean = false           // 解析出的名称与行情规范名不一致，已按行情修正
 )
 
+/**
+ * 状态栏轮播项（持久化）：用户从股票/期货/全球指数右键加入状态栏轮播的条目。
+ * 列表顺序即轮播顺序；symbol 为对应面板中的稳定标识（全球指数无自选条目）。
+ */
+class StatusBarCarouselData {
+    var kind: String = KIND_STOCK
+    var symbol: String = ""
+    var createdAt: Long = 0L
+
+    companion object {
+        const val KIND_STOCK = "STOCK"
+        const val KIND_FUTURE = "FUTURE"
+        const val KIND_GLOBAL = "GLOBAL"
+    }
+}
+
 // ── 系统分组常量 ──
 
 object SystemGroups {

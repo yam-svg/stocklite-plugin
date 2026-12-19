@@ -8,6 +8,7 @@ import com.intellij.ui.table.JBTable
 import com.stocklite.plugin.service.AiAnalysisService
 import com.stocklite.plugin.service.ChartDataService
 import com.stocklite.plugin.service.MarketDataService
+import com.stocklite.plugin.service.PortfolioWatcherService
 import com.stocklite.plugin.state.*
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
@@ -258,6 +259,16 @@ class FuturePanel : JPanel(BorderLayout()),
                 loadRows()
             }
         }})
+        popup.add(JCheckBoxMenuItem(
+            L10n.menuStatusBarCarousel,
+            state.isInStatusBarCarousel(StatusBarCarouselData.KIND_FUTURE, f.symbol)
+        ).apply {
+            toolTipText = L10n.tipStatusBarCarousel
+            addActionListener {
+                StockliteState.getInstance()
+                    .setStatusBarCarousel(StatusBarCarouselData.KIND_FUTURE, f.symbol, isSelected)
+            }
+        })
         // 分组子菜单：合约只归属一个分组，勾选即切换，取消则移出分组
         popup.add(JMenu(L10n.colGroup).also { menu ->
             groupToggleItems(listOf(f.id)).forEach { menu.add(it) }
@@ -555,6 +566,7 @@ class FuturePanel : JPanel(BorderLayout()),
         ApplicationManager.getApplication().executeOnPooledThread {
             val fetched = MarketDataService.getFutureQuotes(symbols)
             SwingUtilities.invokeLater {
+                PortfolioWatcherService.getInstance().onFutureQuotes(fetched)
                 quotes.putAll(fetched)
                 rows = rows.map { (f, _) -> f to quotes[f.symbol] }
                 tableModel.fireTableDataChanged()

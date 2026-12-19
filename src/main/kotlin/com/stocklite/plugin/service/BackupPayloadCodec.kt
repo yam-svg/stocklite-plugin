@@ -1,0 +1,682 @@
+package com.stocklite.plugin.service
+
+import com.stocklite.plugin.state.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/**
+ * 云端备份 payload 编解码（schemaVersion = 1）。
+ *
+ * 只按白名单大项序列化字段：AI 密钥（deepseekApiKey / aiTavilyApiKey）、本机身份
+ * （反馈/统计/聊天/备份设备号等）、行情缓存与本机一次性标志永不出现在备份中。
+ * 恢复时只整块替换 payload 中包含的大项，其余本机数据保持不变。
+ *
+ * [applyTo] 只直接修改状态字段（不落盘、不广播），调用方需包在 `state.mutation {}` 中，
+ * 恢复 holdings 后再调用 `state.recalcAllFromTradeRecords()`。
+ */
+object BackupPayloadCodec {
+
+    const val SCHEMA_VERSION = 1
+
+    const val SECTION_HOLDINGS = "holdings"
+    const val SECTION_ALERTS = "alerts"
+    const val SECTION_UI = "ui"
+    const val SECTION_FEATURES = "features"
+    const val SECTION_AI = "ai"
+    const val SECTION_MARKET = "market"
+    const val SECTION_FX = "fx"
+
+    /** 大项顺序即 UI 展示顺序 */
+    val SECTION_KEYS: List<String> = listOf(
+        SECTION_HOLDINGS, SECTION_ALERTS, SECTION_UI,
+        SECTION_FEATURES, SECTION_AI, SECTION_MARKET, SECTION_FX
+    )
+
+    enum class Reason { INVALID_FORMAT, UNSUPPORTED_VERSION }
+
+    class BackupFormatException(val reason: Reason, message: String = "") : Exception(message)
+
+    // ── 编码 ──
+
+    fun encode(
+        state: StockliteState,
+        sections: Collection<String>,
+        pluginVersion: String,
+        exportedAt: Long = System.currentTimeMillis()
+    ): JSONObject {
+        val selected = SECTION_KEYS.filter { it in sections }
+        val sec = JSONObject()
+        for (key in selected) sec.put(key, encodeSection(state, key))
+        return JSONObject()
+            .put("schemaVersion", SCHEMA_VERSION)
+            .put("pluginVersion", pluginVersion)
+            .put("exportedAt", exportedAt)
+            .put("sections", sec)
+    }
+
+    private fun encodeSection(s: StockliteState, key: String): JSONObject = when (key) {
+        SECTION_HOLDINGS -> encodeHoldings(s)
+        SECTION_ALERTS -> encodeAlerts(s)
+        SECTION_UI -> encodeUi(s)
+        SECTION_FEATURES -> encodeFeatures(s)
+        SECTION_AI -> encodeAi(s)
+        SECTION_MARKET -> encodeMarket(s)
+        SECTION_FX -> encodeFx(s)
+        else -> JSONObject()
+    }
+
+    private fun encodeHoldings(s: StockliteState): JSONObject = JSONObject().apply {
+        put("stockGroups", JSONArray().also { arr ->
+            s.stockGroups.forEach { g ->
+                arr.put(JSONObject().apply {
+                    put("id", g.id); put("name", g.name); put("createdAt", g.createdAt)
+                    put("memberOrder", jsonArray(g.memberOrder))
+                })
+            }
+        })
+        put("stocks", JSONArray().also { arr ->
+            s.stocks.forEach { x ->
+                arr.put(JSONObject().apply {
+                    put("id", x.id); put("symbol", x.symbol); put("name", x.name); put("alias", x.alias)
+                    put("groupId", x.groupId); put("groupIds", jsonArray(x.memberGroupIds()))
+                    put("costPrice", x.costPrice); put("quantity", x.quantity)
+                    put("sortOrder", x.sortOrder); put("createdAt", x.createdAt)
+                    put("updatedAt", x.updatedAt); put("snapshotQty", x.snapshotQty)
+                    put("snapshotCostPrice", x.snapshotCostPrice)
+                })
+            }
+        })
+        put("tradeRecords", JSONArray().also { arr ->
+            s.tradeRecords.forEach { r ->
+                arr.put(JSONObject().apply {
+                    put("id", r.id); put("stockId", r.stockId)
+                    put("symbol", r.symbol); put("stockName", r.stockName)
+                    put("tradeType", r.tradeType); put("price", r.price); put("quantity", r.quantity)
+                    put("note", r.note); put("tradeAt", r.tradeAt); put("createdAt", r.createdAt)
+                    put("currency", r.currency); put("inputPrice", r.inputPrice); put("fxRate", r.fxRate)
+                })
+            }
+        })
+        put("fundGroups", JSONArray().also { arr ->
+            s.fundGroups.forEach { g ->
+                arr.put(JSONObject().apply { put("id", g.id); put("name", g.name); put("createdAt", g.createdAt) })
+            }
+        })
+        put("funds", JSONArray().also { arr ->
+            s.funds.forEach { f ->
+                arr.put(JSONObject().apply {
+                    put("id", f.id); put("code", f.code); put("name", f.name); put("alias", f.alias)
+                    put("groupId", f.groupId); put("costNav", f.costNav); put("shares", f.shares)
+                    put("sortOrder", f.sortOrder); put("createdAt", f.createdAt)
+                })
+            }
+        })
+        put("futureGroups", JSONArray().also { arr ->
+            s.futureGroups.forEach { g ->
+                arr.put(JSONObject().apply { put("id", g.id); put("name", g.name); put("createdAt", g.createdAt) })
+            }
+        })
+        put("futures", JSONArray().also { arr ->
+            s.futures.forEach { f ->
+                arr.put(JSONObject().apply {
+                    put("id", f.id); put("symbol", f.symbol); put("name", f.name); put("alias", f.alias)
+                    put("groupId", f.groupId); put("sortOrder", f.sortOrder); put("createdAt", f.createdAt)
+                })
+            }
+        })
+        put("cryptoGroups", JSONArray().also { arr ->
+            s.cryptoGroups.forEach { g ->
+                arr.put(JSONObject().apply { put("id", g.id); put("name", g.name); put("createdAt", g.createdAt) })
+            }
+        })
+        put("cryptos", JSONArray().also { arr ->
+            s.cryptos.forEach { c ->
+                arr.put(JSONObject().apply {
+                    put("id", c.id); put("symbol", c.symbol); put("name", c.name); put("alias", c.alias)
+                    put("groupId", c.groupId); put("sortOrder", c.sortOrder); put("createdAt", c.createdAt)
+                })
+            }
+        })
+        put("tradeFeeEnabled", s.tradeFeeEnabled)
+        put("tradeFeeProfiles", JSONArray().also { arr ->
+            s.tradeFeeProfiles.forEach { p ->
+                arr.put(JSONObject().apply {
+                    put("market", p.market)
+                    put("commissionPercent", p.commissionPercent)
+                    put("minCommission", p.minCommission)
+                    put("stampDutyPercent", p.stampDutyPercent)
+                    put("transferPercent", p.transferPercent)
+                    put("regulatoryPercent", p.regulatoryPercent)
+                })
+            }
+        })
+        put("costBasisMode", s.costBasisMode)
+        put("stocksDefaultsSeeded", s.stocksDefaultsSeeded)
+        put("fundsDefaultsSeeded", s.fundsDefaultsSeeded)
+        put("futuresDefaultsSeeded", s.futuresDefaultsSeeded)
+        put("cryptoDefaultsSeeded", s.cryptoDefaultsSeeded)
+    }
+
+    private fun encodeAlerts(s: StockliteState): JSONObject = JSONObject().apply {
+        put("priceAlerts", JSONArray().also { arr ->
+            s.priceAlerts.forEach { a ->
+                arr.put(JSONObject().apply {
+                    put("id", a.id); put("symbol", a.symbol); put("name", a.name)
+                    put("targetPrice", a.targetPrice); put("alertType", a.alertType)
+                    put("enabled", a.enabled); put("triggered", a.triggered); put("createdAt", a.createdAt)
+                })
+            }
+        })
+        put("enablePriceAlerts", s.enablePriceAlerts)
+        put("enableFundNavAlert", s.enableFundNavAlert)
+        put("enableSealLots", s.enableSealLots)
+        put("enableSealShrinkAlert", s.enableSealShrinkAlert)
+        put("sealAlertHoldingOnly", s.sealAlertHoldingOnly)
+    }
+
+    private fun encodeUi(s: StockliteState): JSONObject = JSONObject().apply {
+        put("language", s.language)
+        put("colorScheme", s.colorScheme)
+        put("customUpColor", s.customUpColor)
+        put("customDownColor", s.customDownColor)
+        put("stealthMode", s.stealthMode)
+        put("stealthUiText", s.stealthUiText)
+        put("stealthRenameEnabled", s.stealthRenameEnabled)
+        put("stealthDisplayName", s.stealthDisplayName)
+        put("showStockCodeInName", s.showStockCodeInName)
+        put("stockVisibleColumns", jsonArray(s.stockVisibleColumns))
+        put("fundVisibleColumns", jsonArray(s.fundVisibleColumns))
+        put("columnSelectionV2", s.columnSelectionV2)
+        put("columnWidths", JSONArray().also { arr ->
+            s.columnWidths.forEach { c ->
+                arr.put(JSONObject().apply { put("key", c.key); put("width", c.width) })
+            }
+        })
+        put("stockColumnOrder", jsonArray(s.stockColumnOrder))
+        put("expandedBookIds", jsonArray(s.expandedBookIds))
+        put("refreshIntervalStock", s.refreshIntervalStock)
+        put("refreshIntervalFund", s.refreshIntervalFund)
+        put("refreshIntervalGlobal", s.refreshIntervalGlobal)
+        put("refreshIntervalCrypto", s.refreshIntervalCrypto)
+        put("refreshIntervalBook", s.refreshIntervalBook)
+    }
+
+    private fun encodeFeatures(s: StockliteState): JSONObject = JSONObject().apply {
+        put("enablePortfolioStatusBar", s.enablePortfolioStatusBar)
+        put("statusBarCarouselItems", JSONArray().also { arr ->
+            s.statusBarCarouselItems.forEach { c ->
+                arr.put(JSONObject().apply {
+                    put("kind", c.kind); put("symbol", c.symbol); put("createdAt", c.createdAt)
+                })
+            }
+        })
+        put("enableFundPanel", s.enableFundPanel)
+        put("enableFuturePanel", s.enableFuturePanel)
+        put("enableGlobalPanel", s.enableGlobalPanel)
+        put("enableUsMarketPanel", s.enableUsMarketPanel)
+        put("enableApiLogPanel", s.enableApiLogPanel)
+        put("enableIpoPanel", s.enableIpoPanel)
+        put("enableCryptoPanel", s.enableCryptoPanel)
+        put("enableSectorPanel", s.enableSectorPanel)
+        put("enableShortTermPanel", s.enableShortTermPanel)
+        put("enableShortTermAi", s.enableShortTermAi)
+        put("enableChartMA", s.enableChartMA)
+        put("enableChartVolume", s.enableChartVolume)
+        put("enableChartZeroLine", s.enableChartZeroLine)
+        put("enableChartIntradayAvg", s.enableChartIntradayAvg)
+        put("showTradeMarkers", s.showTradeMarkers)
+        put("enableChatPanel", s.enableChatPanel)
+        put("enableUpdateNotify", s.enableUpdateNotify)
+    }
+
+    private fun encodeAi(s: StockliteState): JSONObject = JSONObject().apply {
+        put("deepseekModel", s.deepseekModel)
+        put("aiInjectRealTimeData", s.aiInjectRealTimeData)
+        put("aiEnableWebSearch", s.aiEnableWebSearch)
+        put("aiWebSearchMaxRounds", s.aiWebSearchMaxRounds)
+        put("aiEnableDeepReasoning", s.aiEnableDeepReasoning)
+        put("aiMaxTokens", s.aiMaxTokens)
+        put("enableAiAnalysisBar", s.enableAiAnalysisBar)
+        put("enableAiDeepAnalysis", s.enableAiDeepAnalysis)
+    }
+
+    private fun encodeMarket(s: StockliteState): JSONObject = JSONObject().apply {
+        put("globalIndexOrder", jsonArray(s.globalIndexOrder))
+        put("hiddenGlobalIndexes", jsonArray(s.hiddenGlobalIndexes))
+        put("enabledOptionalIndexes", jsonArray(s.enabledOptionalIndexes))
+        put("globalIndexAliases", jsonObject(s.globalIndexAliases))
+        put("ipoAppliedCodes", jsonArray(s.ipoAppliedCodes))
+        put("ipoNotifiedDates", jsonObject(s.ipoNotifiedDates))
+        put("forecastHistory", JSONArray().also { arr ->
+            s.forecastHistory.forEach { r ->
+                arr.put(JSONObject().apply {
+                    put("date", r.date); putFinite("score", r.score); put("direction", r.direction)
+                    put("generatedAt", r.generatedAt)
+                    putFinite("actualPct", r.actualPct)
+                    put("settled", r.settled); put("correct", r.correct); put("kind", r.kind)
+                    putFinite("gapPct", r.gapPct); putFinite("openPct", r.openPct)
+                    put("openHit", r.openHit); put("factorsJson", r.factorsJson); put("finalized", r.finalized)
+                })
+            }
+        })
+    }
+
+    private fun encodeFx(s: StockliteState): JSONObject = JSONObject().apply {
+        put("fxEnabled", s.fxEnabled)
+        put("fxMode", s.fxMode)
+        put("fxRateBasis", s.fxRateBasis)
+        put("fxManualUsdCny", s.fxManualUsdCny)
+        put("fxManualHkdCny", s.fxManualHkdCny)
+    }
+
+    // ── 校验与恢复 ──
+
+    fun validate(root: JSONObject) {
+        val version = root.optInt("schemaVersion", -1)
+        if (version < 1) throw BackupFormatException(Reason.INVALID_FORMAT, "missing schemaVersion")
+        if (version > SCHEMA_VERSION) {
+            throw BackupFormatException(Reason.UNSUPPORTED_VERSION, "schemaVersion=$version")
+        }
+        if (root.optJSONObject("sections") == null) {
+            throw BackupFormatException(Reason.INVALID_FORMAT, "missing sections")
+        }
+        if (presentSections(root).isEmpty()) {
+            throw BackupFormatException(Reason.INVALID_FORMAT, "no known sections")
+        }
+    }
+
+    /** payload 中包含且本版本认识的大项 key（按固定顺序） */
+    fun presentSections(root: JSONObject): List<String> {
+        val sections = root.optJSONObject("sections") ?: return emptyList()
+        return SECTION_KEYS.filter { sections.optJSONObject(it) != null }
+    }
+
+    /**
+     * 把 payload 中包含的大项应用到 [state]（仅直接改字段，不落盘、不广播）。
+     * 先在临时状态上完整解析一遍，任何格式异常都在触碰真实状态前抛出。
+     * @return 实际应用的大项集合
+     */
+    fun applyTo(state: StockliteState, root: JSONObject): Set<String> {
+        validate(root)
+        applySections(StockliteState(), root)
+        return applySections(state, root)
+    }
+
+    private fun applySections(s: StockliteState, root: JSONObject): Set<String> {
+        val sections = root.optJSONObject("sections")
+            ?: throw BackupFormatException(Reason.INVALID_FORMAT, "missing sections")
+        val applied = LinkedHashSet<String>()
+        for (key in SECTION_KEYS) {
+            val sec = sections.optJSONObject(key) ?: continue
+            when (key) {
+                SECTION_HOLDINGS -> applyHoldings(s, sec)
+                SECTION_ALERTS -> applyAlerts(s, sec)
+                SECTION_UI -> applyUi(s, sec)
+                SECTION_FEATURES -> applyFeatures(s, sec)
+                SECTION_AI -> applyAi(s, sec)
+                SECTION_MARKET -> applyMarket(s, sec)
+                SECTION_FX -> applyFx(s, sec)
+                else -> continue
+            }
+            applied.add(key)
+        }
+        return applied
+    }
+
+    private fun applyHoldings(s: StockliteState, o: JSONObject) {
+        o.optJSONArray("stockGroups")?.let { arr ->
+            val list = ArrayList<StockGroupData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(StockGroupData().apply {
+                    id = x.optString("id", newUuid())
+                    name = x.optString("name", "")
+                    createdAt = x.optLong("createdAt", 0L)
+                    memberOrder = readStringList(x.optJSONArray("memberOrder"))
+                })
+            }
+            s.stockGroups = list
+        }
+        o.optJSONArray("stocks")?.let { arr ->
+            val list = ArrayList<StockData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(StockData().apply {
+                    id = x.optString("id", newUuid())
+                    symbol = x.optString("symbol", "")
+                    name = x.optString("name", "")
+                    alias = x.optString("alias", "")
+                    val single = x.optString("groupId", "")
+                    val gids = readStringList(x.optJSONArray("groupIds")).filter { it.isNotBlank() }
+                    groupIds = (if (gids.isNotEmpty()) gids else listOf(single).filter { it.isNotBlank() }).toMutableList()
+                    groupId = groupIds.firstOrNull() ?: single
+                    costPrice = x.optDouble("costPrice", 0.0)
+                    quantity = x.optDouble("quantity", 0.0)
+                    sortOrder = x.optInt("sortOrder", i)
+                    createdAt = x.optLong("createdAt", 0L)
+                    updatedAt = x.optLong("updatedAt", 0L)
+                    snapshotQty = x.optDouble("snapshotQty", -1.0)
+                    snapshotCostPrice = x.optDouble("snapshotCostPrice", 0.0)
+                })
+            }
+            s.stocks = list
+        }
+        o.optJSONArray("tradeRecords")?.let { arr ->
+            val list = ArrayList<TradeRecordData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(TradeRecordData().apply {
+                    id = x.optString("id", newUuid())
+                    stockId = x.optString("stockId", "")
+                    symbol = x.optString("symbol", "")
+                    stockName = x.optString("stockName", "")
+                    tradeType = x.optString("tradeType", "BUY")
+                    price = x.optDouble("price", 0.0)
+                    quantity = x.optDouble("quantity", 0.0)
+                    note = x.optString("note", "")
+                    tradeAt = x.optLong("tradeAt", 0L)
+                    createdAt = x.optLong("createdAt", 0L)
+                    currency = x.optString("currency", "")
+                    inputPrice = x.optDouble("inputPrice", 0.0)
+                    fxRate = x.optDouble("fxRate", 0.0)
+                })
+            }
+            s.tradeRecords = list
+        }
+        o.optJSONArray("fundGroups")?.let { arr ->
+            val list = ArrayList<FundGroupData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(FundGroupData().apply {
+                    id = x.optString("id", newUuid())
+                    name = x.optString("name", "")
+                    createdAt = x.optLong("createdAt", 0L)
+                })
+            }
+            s.fundGroups = list
+        }
+        o.optJSONArray("funds")?.let { arr ->
+            val list = ArrayList<FundData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(FundData().apply {
+                    id = x.optString("id", newUuid())
+                    code = x.optString("code", "")
+                    name = x.optString("name", "")
+                    alias = x.optString("alias", "")
+                    groupId = x.optString("groupId", "")
+                    costNav = x.optDouble("costNav", 0.0)
+                    shares = x.optDouble("shares", 0.0)
+                    sortOrder = x.optInt("sortOrder", i)
+                    createdAt = x.optLong("createdAt", 0L)
+                })
+            }
+            s.funds = list
+        }
+        o.optJSONArray("futureGroups")?.let { arr ->
+            val list = ArrayList<FutureGroupData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(FutureGroupData().apply {
+                    id = x.optString("id", newUuid())
+                    name = x.optString("name", "")
+                    createdAt = x.optLong("createdAt", 0L)
+                })
+            }
+            s.futureGroups = list
+        }
+        o.optJSONArray("futures")?.let { arr ->
+            val list = ArrayList<FutureData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(FutureData().apply {
+                    id = x.optString("id", newUuid())
+                    symbol = x.optString("symbol", "")
+                    name = x.optString("name", "")
+                    alias = x.optString("alias", "")
+                    groupId = x.optString("groupId", "")
+                    sortOrder = x.optInt("sortOrder", i)
+                    createdAt = x.optLong("createdAt", 0L)
+                })
+            }
+            s.futures = list
+        }
+        o.optJSONArray("cryptoGroups")?.let { arr ->
+            val list = ArrayList<CryptoGroupData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(CryptoGroupData().apply {
+                    id = x.optString("id", newUuid())
+                    name = x.optString("name", "")
+                    createdAt = x.optLong("createdAt", 0L)
+                })
+            }
+            s.cryptoGroups = list
+        }
+        o.optJSONArray("cryptos")?.let { arr ->
+            val list = ArrayList<CryptoData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(CryptoData().apply {
+                    id = x.optString("id", newUuid())
+                    symbol = x.optString("symbol", "")
+                    name = x.optString("name", "")
+                    alias = x.optString("alias", "")
+                    groupId = x.optString("groupId", "")
+                    sortOrder = x.optInt("sortOrder", i)
+                    createdAt = x.optLong("createdAt", 0L)
+                })
+            }
+            s.cryptos = list
+        }
+        s.tradeFeeEnabled = o.boolOr("tradeFeeEnabled", s.tradeFeeEnabled)
+        o.optJSONArray("tradeFeeProfiles")?.let { arr ->
+            val list = ArrayList<TradeFeeProfileData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(TradeFeeProfileData().apply {
+                    market = x.optString("market", "CN")
+                    commissionPercent = x.optDouble("commissionPercent", 0.0)
+                    minCommission = x.optDouble("minCommission", 0.0)
+                    stampDutyPercent = x.optDouble("stampDutyPercent", 0.0)
+                    transferPercent = x.optDouble("transferPercent", 0.0)
+                    regulatoryPercent = x.optDouble("regulatoryPercent", 0.0)
+                })
+            }
+            s.tradeFeeProfiles = list
+        }
+        s.costBasisMode = o.stringOr("costBasisMode", s.costBasisMode)
+        s.stocksDefaultsSeeded = o.boolOr("stocksDefaultsSeeded", s.stocksDefaultsSeeded)
+        s.fundsDefaultsSeeded = o.boolOr("fundsDefaultsSeeded", s.fundsDefaultsSeeded)
+        s.futuresDefaultsSeeded = o.boolOr("futuresDefaultsSeeded", s.futuresDefaultsSeeded)
+        s.cryptoDefaultsSeeded = o.boolOr("cryptoDefaultsSeeded", s.cryptoDefaultsSeeded)
+    }
+
+    private fun applyAlerts(s: StockliteState, o: JSONObject) {
+        o.optJSONArray("priceAlerts")?.let { arr ->
+            val list = ArrayList<PriceAlertData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(PriceAlertData().apply {
+                    id = x.optString("id", newUuid())
+                    symbol = x.optString("symbol", "")
+                    name = x.optString("name", "")
+                    targetPrice = x.optDouble("targetPrice", 0.0)
+                    alertType = x.optString("alertType", "ABOVE")
+                    enabled = x.optBoolean("enabled", true)
+                    triggered = x.optBoolean("triggered", false)
+                    createdAt = x.optLong("createdAt", 0L)
+                })
+            }
+            s.priceAlerts = list
+        }
+        s.enablePriceAlerts = o.boolOr("enablePriceAlerts", s.enablePriceAlerts)
+        s.enableFundNavAlert = o.boolOr("enableFundNavAlert", s.enableFundNavAlert)
+        s.enableSealLots = o.boolOr("enableSealLots", s.enableSealLots)
+        s.enableSealShrinkAlert = o.boolOr("enableSealShrinkAlert", s.enableSealShrinkAlert)
+        s.sealAlertHoldingOnly = o.boolOr("sealAlertHoldingOnly", s.sealAlertHoldingOnly)
+    }
+
+    private fun applyUi(s: StockliteState, o: JSONObject) {
+        s.language = o.stringOr("language", s.language)
+        s.colorScheme = o.stringOr("colorScheme", s.colorScheme)
+        s.customUpColor = o.stringOr("customUpColor", s.customUpColor)
+        s.customDownColor = o.stringOr("customDownColor", s.customDownColor)
+        s.stealthMode = o.stringOr("stealthMode", s.stealthMode)
+        s.stealthUiText = o.boolOr("stealthUiText", s.stealthUiText)
+        s.stealthRenameEnabled = o.boolOr("stealthRenameEnabled", s.stealthRenameEnabled)
+        s.stealthDisplayName = o.stringOr("stealthDisplayName", s.stealthDisplayName)
+        s.showStockCodeInName = o.boolOr("showStockCodeInName", s.showStockCodeInName)
+        o.optJSONArray("stockVisibleColumns")?.let { s.stockVisibleColumns = readStringList(it) }
+        o.optJSONArray("fundVisibleColumns")?.let { s.fundVisibleColumns = readStringList(it) }
+        s.columnSelectionV2 = o.boolOr("columnSelectionV2", s.columnSelectionV2)
+        o.optJSONArray("columnWidths")?.let { arr ->
+            val list = ArrayList<ColumnWidthEntry>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(ColumnWidthEntry().apply {
+                    key = x.optString("key", "")
+                    width = x.optInt("width", 80)
+                })
+            }
+            s.columnWidths = list
+        }
+        o.optJSONArray("stockColumnOrder")?.let { s.stockColumnOrder = readStringList(it) }
+        o.optJSONArray("expandedBookIds")?.let { s.expandedBookIds = readStringList(it) }
+        s.refreshIntervalStock = o.intOr("refreshIntervalStock", s.refreshIntervalStock)
+        s.refreshIntervalFund = o.intOr("refreshIntervalFund", s.refreshIntervalFund)
+        s.refreshIntervalGlobal = o.intOr("refreshIntervalGlobal", s.refreshIntervalGlobal)
+        s.refreshIntervalCrypto = o.intOr("refreshIntervalCrypto", s.refreshIntervalCrypto)
+        s.refreshIntervalBook = o.intOr("refreshIntervalBook", s.refreshIntervalBook)
+    }
+
+    private fun applyFeatures(s: StockliteState, o: JSONObject) {
+        s.enablePortfolioStatusBar = o.boolOr("enablePortfolioStatusBar", s.enablePortfolioStatusBar)
+        o.optJSONArray("statusBarCarouselItems")?.let { arr ->
+            val list = ArrayList<StatusBarCarouselData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                val kind = x.optString("kind", "")
+                val symbol = x.optString("symbol", "")
+                if (kind.isBlank() || symbol.isBlank()) continue
+                list.add(StatusBarCarouselData().apply {
+                    this.kind = kind
+                    this.symbol = symbol
+                    createdAt = x.optLong("createdAt", 0L)
+                })
+            }
+            s.statusBarCarouselItems = list
+        }
+        s.enableFundPanel = o.boolOr("enableFundPanel", s.enableFundPanel)
+        s.enableFuturePanel = o.boolOr("enableFuturePanel", s.enableFuturePanel)
+        s.enableGlobalPanel = o.boolOr("enableGlobalPanel", s.enableGlobalPanel)
+        s.enableUsMarketPanel = o.boolOr("enableUsMarketPanel", s.enableUsMarketPanel)
+        s.enableApiLogPanel = o.boolOr("enableApiLogPanel", s.enableApiLogPanel)
+        s.enableIpoPanel = o.boolOr("enableIpoPanel", s.enableIpoPanel)
+        s.enableCryptoPanel = o.boolOr("enableCryptoPanel", s.enableCryptoPanel)
+        s.enableSectorPanel = o.boolOr("enableSectorPanel", s.enableSectorPanel)
+        s.enableShortTermPanel = o.boolOr("enableShortTermPanel", s.enableShortTermPanel)
+        s.enableShortTermAi = o.boolOr("enableShortTermAi", s.enableShortTermAi)
+        s.enableChartMA = o.boolOr("enableChartMA", s.enableChartMA)
+        s.enableChartVolume = o.boolOr("enableChartVolume", s.enableChartVolume)
+        s.enableChartZeroLine = o.boolOr("enableChartZeroLine", s.enableChartZeroLine)
+        s.enableChartIntradayAvg = o.boolOr("enableChartIntradayAvg", s.enableChartIntradayAvg)
+        s.showTradeMarkers = o.boolOr("showTradeMarkers", s.showTradeMarkers)
+        s.enableChatPanel = o.boolOr("enableChatPanel", s.enableChatPanel)
+        s.enableUpdateNotify = o.boolOr("enableUpdateNotify", s.enableUpdateNotify)
+    }
+
+    private fun applyAi(s: StockliteState, o: JSONObject) {
+        s.deepseekModel = o.stringOr("deepseekModel", s.deepseekModel)
+        s.aiInjectRealTimeData = o.boolOr("aiInjectRealTimeData", s.aiInjectRealTimeData)
+        s.aiEnableWebSearch = o.boolOr("aiEnableWebSearch", s.aiEnableWebSearch)
+        s.aiWebSearchMaxRounds = o.intOr("aiWebSearchMaxRounds", s.aiWebSearchMaxRounds)
+        s.aiEnableDeepReasoning = o.boolOr("aiEnableDeepReasoning", s.aiEnableDeepReasoning)
+        s.aiMaxTokens = o.intOr("aiMaxTokens", s.aiMaxTokens)
+        s.enableAiAnalysisBar = o.boolOr("enableAiAnalysisBar", s.enableAiAnalysisBar)
+        s.enableAiDeepAnalysis = o.boolOr("enableAiDeepAnalysis", s.enableAiDeepAnalysis)
+    }
+
+    private fun applyMarket(s: StockliteState, o: JSONObject) {
+        o.optJSONArray("globalIndexOrder")?.let { s.globalIndexOrder = readStringList(it) }
+        o.optJSONArray("hiddenGlobalIndexes")?.let { s.hiddenGlobalIndexes = readStringList(it) }
+        o.optJSONArray("enabledOptionalIndexes")?.let { s.enabledOptionalIndexes = readStringList(it) }
+        o.optJSONObject("globalIndexAliases")?.let { s.globalIndexAliases = readStringMap(it) }
+        o.optJSONArray("ipoAppliedCodes")?.let { s.ipoAppliedCodes = readStringList(it) }
+        o.optJSONObject("ipoNotifiedDates")?.let { s.ipoNotifiedDates = readStringMap(it) }
+        o.optJSONArray("forecastHistory")?.let { arr ->
+            val list = ArrayList<ForecastRecordData>()
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                list.add(ForecastRecordData().apply {
+                    date = x.optString("date", "")
+                    score = x.optDouble("score", 0.0)
+                    direction = x.optString("direction", "")
+                    generatedAt = x.optString("generatedAt", "")
+                    actualPct = x.optDouble("actualPct", Double.NaN)
+                    settled = x.optBoolean("settled", false)
+                    correct = x.optBoolean("correct", false)
+                    kind = x.optString("kind", "")
+                    gapPct = x.optDouble("gapPct", Double.NaN)
+                    openPct = x.optDouble("openPct", Double.NaN)
+                    openHit = x.optBoolean("openHit", false)
+                    factorsJson = x.optString("factorsJson", "")
+                    finalized = x.optBoolean("finalized", false)
+                })
+            }
+            s.forecastHistory = list
+        }
+    }
+
+    private fun applyFx(s: StockliteState, o: JSONObject) {
+        s.fxEnabled = o.boolOr("fxEnabled", s.fxEnabled)
+        s.fxMode = o.stringOr("fxMode", s.fxMode)
+        s.fxRateBasis = o.stringOr("fxRateBasis", s.fxRateBasis)
+        s.fxManualUsdCny = o.doubleOr("fxManualUsdCny", s.fxManualUsdCny)
+        s.fxManualHkdCny = o.doubleOr("fxManualHkdCny", s.fxManualHkdCny)
+    }
+
+    // ── 辅助 ──
+
+    private fun newUuid(): String = UUID.randomUUID().toString()
+
+    private fun jsonArray(values: Collection<String>): JSONArray =
+        JSONArray().also { arr -> values.forEach { arr.put(it) } }
+
+    private fun jsonObject(map: Map<String, String>): JSONObject =
+        JSONObject().also { obj -> map.forEach { (k, v) -> obj.put(k, v) } }
+
+    /** JSON 不允许 NaN/Infinity：非有限数写为 null，读取时回落到 NaN */
+    private fun JSONObject.putFinite(key: String, value: Double) {
+        if (value.isFinite()) put(key, value) else put(key, JSONObject.NULL)
+    }
+
+    private fun readStringList(arr: JSONArray?): ArrayList<String> {
+        val out = ArrayList<String>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                if (!arr.isNull(i)) out.add(arr.optString(i, ""))
+            }
+        }
+        return out
+    }
+
+    private fun readStringMap(obj: JSONObject): HashMap<String, String> {
+        val out = HashMap<String, String>()
+        obj.keys().forEach { k -> if (!obj.isNull(k)) out[k] = obj.optString(k, "") }
+        return out
+    }
+
+    private fun JSONObject.boolOr(key: String, fallback: Boolean): Boolean =
+        if (has(key)) optBoolean(key, fallback) else fallback
+
+    private fun JSONObject.intOr(key: String, fallback: Int): Int =
+        if (has(key)) optInt(key, fallback) else fallback
+
+    private fun JSONObject.doubleOr(key: String, fallback: Double): Double =
+        if (has(key)) optDouble(key, fallback) else fallback
+
+    private fun JSONObject.stringOr(key: String, fallback: String): String =
+        if (has(key)) optString(key, fallback) else fallback
+}

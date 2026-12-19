@@ -172,6 +172,13 @@ class ImportExportDialog : DialogWrapper(true) {
             put("enablePriceAlerts",      state.enablePriceAlerts)
             put("enableFundNavAlert",     state.enableFundNavAlert)
             put("enablePortfolioStatusBar", state.enablePortfolioStatusBar)
+            put("statusBarCarouselItems", JSONArray().also { arr ->
+                state.statusBarCarouselItems.forEach { c ->
+                    arr.put(JSONObject().apply {
+                        put("kind", c.kind); put("symbol", c.symbol); put("createdAt", c.createdAt)
+                    })
+                }
+            })
             put("enableFundPanel",        state.enableFundPanel)
             put("enableFuturePanel",      state.enableFuturePanel)
             put("enableGlobalPanel",      state.enableGlobalPanel)
@@ -215,6 +222,7 @@ class ImportExportDialog : DialogWrapper(true) {
         val state = StockliteState.getInstance()
         state.mutation { applyImport(root, state) }
         state.notifyDataChanged()
+        state.notifyCarouselChanged()
         state.notifyColumnSettingsChanged()
         state.notifyLanguageChanged()
         state.notifyRefreshIntervalChanged()
@@ -385,6 +393,21 @@ class ImportExportDialog : DialogWrapper(true) {
             if (s.has("enablePriceAlerts"))        state.enablePriceAlerts        = s.getBoolean("enablePriceAlerts")
             if (s.has("enableFundNavAlert"))       state.enableFundNavAlert       = s.getBoolean("enableFundNavAlert")
             if (s.has("enablePortfolioStatusBar")) state.enablePortfolioStatusBar = s.getBoolean("enablePortfolioStatusBar")
+            s.optJSONArray("statusBarCarouselItems")?.let { arr ->
+                val items = ArrayList<StatusBarCarouselData>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val kind = o.optString("kind", "")
+                    val symbol = o.optString("symbol", "")
+                    if (kind.isBlank() || symbol.isBlank()) continue
+                    items.add(StatusBarCarouselData().apply {
+                        this.kind = kind
+                        this.symbol = symbol
+                        createdAt = o.optLong("createdAt", 0L)
+                    })
+                }
+                state.statusBarCarouselItems = items
+            }
             if (s.has("enableFundPanel"))          state.enableFundPanel          = s.getBoolean("enableFundPanel")
             if (s.has("enableFuturePanel"))        state.enableFuturePanel        = s.getBoolean("enableFuturePanel")
             if (s.has("enableGlobalPanel"))        state.enableGlobalPanel        = s.getBoolean("enableGlobalPanel")
