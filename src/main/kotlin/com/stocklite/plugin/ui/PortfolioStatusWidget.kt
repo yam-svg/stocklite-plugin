@@ -114,6 +114,12 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
             return "$name ${Fmt.price(row.price)} ${Fmt.pct(row.changePct)}"
         }
 
+        /** 弹层价格/涨跌幅单元格；无行情或价格缺失时与状态栏文本一致显示 "--" */
+        internal fun formatCarouselCell(row: CarouselRow, col: Int): String {
+            if (!row.hasQuote || row.price <= 0.0) return "--"
+            return if (col == 3) Fmt.price(row.price) else Fmt.pct(row.changePct)
+        }
+
         private fun buildText(): String {
             val parts = ArrayList<String>(2)
             val h = holdings
@@ -295,14 +301,18 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
                 t: JTable, value: Any?, sel: Boolean, focus: Boolean, row: Int, col: Int
             ): Component {
                 val lbl = super.getTableCellRendererComponent(t, value, sel, focus, row, col) as JLabel
-                val v = value as? Double ?: 0.0
+                val r = rows.getOrNull(t.convertRowIndexToModel(row))
+                val hasQuote = r != null && r.hasQuote && r.price > 0.0
+                val v = if (r != null && r.hasQuote && r.price > 0.0) {
+                    if (col == 3) r.price else r.changePct
+                } else 0.0
                 lbl.horizontalAlignment = SwingConstants.CENTER
-                if (!sel) lbl.foreground = when {
+                if (!sel) lbl.foreground = if (!hasQuote) QuoteRenderer.FLAT else when {
                     v > 0 -> QuoteRenderer.positiveColor(scheme) ?: t.foreground
                     v < 0 -> QuoteRenderer.negativeColor(scheme) ?: t.foreground
                     else  -> QuoteRenderer.FLAT
                 }
-                lbl.text = if (col == 3) Fmt.price(v) else Fmt.pct(v)
+                lbl.text = if (r == null) "--" else formatCarouselCell(r, col)
                 return lbl
             }
         })

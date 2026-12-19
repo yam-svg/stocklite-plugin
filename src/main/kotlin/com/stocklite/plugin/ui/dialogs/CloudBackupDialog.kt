@@ -185,7 +185,7 @@ class CloudBackupDialog : DialogWrapper(true) {
         restoreField.addActionListener { doRestore() }
         undoBtn.addActionListener { doUndo() }
 
-        undoAvailable = try { Files.isRegularFile(undoFile()) } catch (_: Throwable) { false }
+        undoAvailable = hasUndoSnapshot()
         updateUi()
         // 只固定宽度，高度按预留好单行文字后的内容自适应，避免底部裁切或大片空白
         root.preferredSize = Dimension(680, root.preferredSize.height)
@@ -439,13 +439,12 @@ class CloudBackupDialog : DialogWrapper(true) {
             setStatus(L10n.cloudRestoreCancelled, false)
             return
         }
-        // 恢复前保存本机全量大项快照（仅非撤销操作；快照在后台线程落盘）
-        val snapshot = if (isUndo) null else buildUndoSnapshot()
+        // 恢复前保存本机全量大项快照（仅非撤销操作；快照在后台线程生成并落盘，失败则中止恢复）
         launch(
             L10n.cloudRestoring,
             onFailureMessage = L10n.cloudRestoreFailed,
             task = {
-                if (snapshot != null) writeUndoSnapshot(snapshot)
+                if (!isUndo) writeUndoSnapshot(buildUndoSnapshot())
                 val state = StockliteState.getInstance()
                 val applied = state.mutation {
                     val keysApplied = BackupPayloadCodec.applyTo(state, payload)
@@ -469,10 +468,10 @@ class CloudBackupDialog : DialogWrapper(true) {
         ) { _ ->
             if (isUndo) {
                 deleteUndoSnapshot()
-                undoAvailable = false
+                undoAvailable = hasUndoSnapshot()
                 setStatus(L10n.cloudUndoSucceeded, false)
             } else {
-                undoAvailable = true
+                undoAvailable = hasUndoSnapshot()
                 setStatus("", false)
                 restoreField.text = ""
                 Messages.showInfoMessage(contentPanel, L10n.cloudRestoreSuccess, L10n.cloudRestoreSuccessTitle)
@@ -506,22 +505,20 @@ class CloudBackupDialog : DialogWrapper(true) {
     private fun undoFile(): Path =
         StockliteDataStore.getInstance().dataDirPath().resolve("restore-undo.json")
 
-    private fun buildUndoSnapshot(): String? = try {
+    private fun hasUndoSnapshot(): Boolean =
+        try { Files.isRegularFile(undoFile()) } catch (_: Throwable) { false }
+
+    private fun buildUndoSnapshot(): String {
         val state = StockliteState.getInstance()
-        state.mutation {
+        return state.mutation {
             BackupPayloadCodec.encode(state, BackupPayloadCodec.SECTION_KEYS, EnvInfo.pluginVersion()).toString()
         }
-    } catch (_: Throwable) {
-        null
     }
 
     private fun writeUndoSnapshot(text: String) {
-        try {
-            val file = undoFile()
-            Files.createDirectories(file.parent)
-            Files.writeString(file, text, StandardCharsets.UTF_8)
-        } catch (_: Throwable) {
-        }
+        val file = undoFile()
+        Files.createDirectories(file.parent)
+        Files.writeString(file, text, StandardCharsets.UTF_8)
     }
 
     private fun deleteUndoSnapshot() {

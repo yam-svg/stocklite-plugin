@@ -395,11 +395,17 @@ class ImportExportDialog : DialogWrapper(true) {
             if (s.has("enablePortfolioStatusBar")) state.enablePortfolioStatusBar = s.getBoolean("enablePortfolioStatusBar")
             s.optJSONArray("statusBarCarouselItems")?.let { arr ->
                 val items = ArrayList<StatusBarCarouselData>()
+                val validKinds = setOf(
+                    StatusBarCarouselData.KIND_STOCK,
+                    StatusBarCarouselData.KIND_FUTURE,
+                    StatusBarCarouselData.KIND_GLOBAL
+                )
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val kind = o.optString("kind", "")
                     val symbol = o.optString("symbol", "")
-                    if (kind.isBlank() || symbol.isBlank()) continue
+                    if (kind !in validKinds || symbol.isBlank()) continue
+                    if (items.any { it.kind == kind && it.symbol == symbol }) continue
                     items.add(StatusBarCarouselData().apply {
                         this.kind = kind
                         this.symbol = symbol

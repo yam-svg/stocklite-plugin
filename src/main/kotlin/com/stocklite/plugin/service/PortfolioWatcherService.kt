@@ -113,13 +113,18 @@ class PortfolioWatcherService : Disposable,
 
     // ── 轮询 ──
 
-    private fun doPoll() {
-        if (!pollInFlight.compareAndSet(false, true)) return
-        pollOnce()
-    }
+    private fun doPoll() = pollGuarded()
 
-    private fun triggerPollNow() {
-        if (pollInFlight.compareAndSet(false, true)) pollOnce()
+    private fun triggerPollNow() = pollGuarded()
+
+    private fun pollGuarded() {
+        if (!pollInFlight.compareAndSet(false, true)) return
+        try {
+            pollOnce()
+        } catch (_: Exception) {
+            pollInFlight.set(false)
+            rescheduleIfIdle()
+        }
     }
 
     private fun pollOnce() {
@@ -193,7 +198,7 @@ class PortfolioWatcherService : Disposable,
                     }
                     val st = StockliteState.getInstance()
                     if (holdings.isNotEmpty() && st.enablePortfolioStatusBar) {
-                        pushStatusBar(holdings, stockFetched)
+                        pushStatusBar(holdings, lastQuotes)
                     } else {
                         PortfolioStatusWidget.update(0.0, 0.0, 0.0, emptyList())
                     }

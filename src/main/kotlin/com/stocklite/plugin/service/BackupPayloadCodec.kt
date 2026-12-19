@@ -60,6 +60,12 @@ object BackupPayloadCodec {
     /** 旧版（schemaVersion = 1）大项 key，仅用于旧备份解码迁移 */
     private val LEGACY_SECTION_KEYS = listOf("holdings", "alerts", "ui", "features", "ai", "market", "fx")
 
+    private val CAROUSEL_KINDS = setOf(
+        StatusBarCarouselData.KIND_STOCK,
+        StatusBarCarouselData.KIND_FUTURE,
+        StatusBarCarouselData.KIND_GLOBAL
+    )
+
     enum class Reason { INVALID_FORMAT, UNSUPPORTED_VERSION }
 
     class BackupFormatException(val reason: Reason, message: String = "") : Exception(message)
@@ -331,6 +337,14 @@ object BackupPayloadCodec {
         if (SECTION_KEYS.none { sections.optJSONObject(it) != null }) {
             throw BackupFormatException(Reason.INVALID_FORMAT, "no known sections")
         }
+        // 在临时状态上完整解析一遍，畸形内容在用户确认前即判为格式无效
+        try {
+            applySections(StockliteState(), root)
+        } catch (e: BackupFormatException) {
+            throw e
+        } catch (e: Exception) {
+            throw BackupFormatException(Reason.INVALID_FORMAT, e.message ?: "invalid payload")
+        }
     }
 
     /** payload 中包含且本版本认识的大项 key（按固定顺序）；旧版 payload 按迁移后的新大项返回 */
@@ -350,7 +364,6 @@ object BackupPayloadCodec {
      */
     fun applyTo(state: StockliteState, root: JSONObject): Set<String> {
         validate(root)
-        applySections(StockliteState(), root)
         return applySections(state, root)
     }
 
@@ -730,11 +743,13 @@ object BackupPayloadCodec {
     private fun applyCarousel(s: StockliteState, o: JSONObject) {
         o.optJSONArray("statusBarCarouselItems")?.let { arr ->
             val list = ArrayList<StatusBarCarouselData>()
+            val seen = HashSet<String>()
             for (i in 0 until arr.length()) {
                 val x = arr.getJSONObject(i)
                 val kind = x.optString("kind", "")
                 val symbol = x.optString("symbol", "")
-                if (kind.isBlank() || symbol.isBlank()) continue
+                if (kind !in CAROUSEL_KINDS || symbol.isBlank()) continue
+                if (!seen.add("$kind:$symbol")) continue
                 list.add(StatusBarCarouselData().apply {
                     this.kind = kind
                     this.symbol = symbol
