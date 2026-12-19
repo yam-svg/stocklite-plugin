@@ -387,12 +387,14 @@ class StockliteConfigurable : Configurable {
             gridx   = 0
         }
 
-        fun sep(text: String, row: Int) {
-            gbc.gridy = row; gbc.insets = Insets(12, 8, 2, 8)
-            panel.add(JSeparator(), gbc)
-            gbc.gridy = row + 1; gbc.insets = Insets(2, 8, 4, 8)
-            panel.add(JLabel("<html><b>$text</b></html>"), gbc)
+        fun sepInto(target: JPanel, c: GridBagConstraints, text: String, row: Int) {
+            c.gridy = row; c.insets = Insets(12, 8, 2, 8)
+            target.add(JSeparator(), c)
+            c.gridy = row + 1; c.insets = Insets(2, 8, 4, 8)
+            target.add(JLabel("<html><b>$text</b></html>"), c)
         }
+
+        fun sep(text: String, row: Int) = sepInto(panel, gbc, text, row)
 
         fun optionalRow(key: String, label: String, boxes: MutableMap<String, JBCheckBox>, row: Int) {
             gbc.gridy = row; gbc.insets = Insets(2, 8, 2, 8)
@@ -447,77 +449,6 @@ class StockliteConfigurable : Configurable {
         intervalRow(L10n.settingsFundInterval,   fundIntervalSpinner,   row++)
         intervalRow(L10n.settingsGlobalInterval, globalIntervalSpinner, row++)
         intervalRow(L10n.settingsCryptoInterval, cryptoIntervalSpinner, row++)
-
-        // ── 汇率折算 ──
-        sep(L10n.settingsFx, row); row += 2
-        gbc.insets = Insets(2, 8, 2, 8)
-        gbc.gridy = row++
-        panel.add(fxEnabledCheckBox, gbc)
-        gbc.gridy = row++
-        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
-            add(JLabel(L10n.settingsFxMode)); add(fxModeCombo)
-            add(Box.createHorizontalStrut(14))
-            add(JLabel(L10n.settingsFxBasis)); add(fxBasisCombo)
-        }, gbc)
-        gbc.gridy = row++
-        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
-            add(JLabel(L10n.settingsFxManualUsd)); add(fxUsdField)
-            add(Box.createHorizontalStrut(14))
-            add(JLabel(L10n.settingsFxManualHkd)); add(fxHkdField)
-            add(Box.createHorizontalStrut(14))
-            add(fxRefreshBtn)
-        }, gbc)
-        gbc.gridy = row++
-        panel.add(fxStatusLabel, gbc)
-
-        // ── 持仓成本口径 ──
-        sep(L10n.settingsCostBasis, row); row += 2
-        costBasisRadios.values.forEach { rb ->
-            gbc.gridy = row++; gbc.insets = Insets(2, 8, 2, 8)
-            panel.add(rb, gbc)
-        }
-        gbc.gridy = row++; gbc.insets = Insets(0, 8, 4, 8)
-        panel.add(JLabel("<html><font color='gray' size='2'>${L10n.settingsCostBasisTip}</font></html>"), gbc)
-        gbc.insets = Insets(2, 8, 2, 8)
-
-        // ── 交易费用（按市场方案：佣金/印花税/过户费/规费，计入成本与盈亏）──
-        sep(L10n.settingsTradeFee, row); row += 2
-        gbc.gridy = row++; gbc.insets = Insets(2, 8, 2, 8)
-        panel.add(tradeFeeEnabledCheckBox, gbc)
-        // 市场 / 佣金 / 最低佣金
-        gbc.gridy = row++
-        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
-            add(JLabel(L10n.settingsFeeMarket)); add(tradeFeeMarketCombo)
-            add(Box.createHorizontalStrut(14))
-            add(JLabel(L10n.settingsFeeCommission)); add(feeCommissionField)
-            add(Box.createHorizontalStrut(14))
-            add(JLabel(L10n.settingsFeeMinCommission)); add(feeMinCommissionField)
-        }, gbc)
-        // 印花税 / 过户费
-        gbc.gridy = row++
-        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
-            add(JLabel(L10n.settingsFeeStamp)); add(feeStampField)
-            add(Box.createHorizontalStrut(14))
-            add(JLabel(L10n.settingsFeeTransfer)); add(feeTransferField)
-        }, gbc)
-        // 规费 / 恢复默认
-        gbc.gridy = row++
-        panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
-            add(JLabel(L10n.settingsFeeRegulatory)); add(feeRegulatoryField)
-            add(Box.createHorizontalStrut(14))
-            add(feeResetDefaultsBtn)
-        }, gbc)
-        // 该市场默认口径说明：独占一行、默认字号，随面板宽度换行
-        gbc.gridy = row++; gbc.insets = Insets(4, 8, 2, 8)
-        panel.add(feeMarketNoteLabel, gbc)
-        gbc.gridy = row++; gbc.insets = Insets(0, 8, 4, 8)
-        panel.add(JLabel("<html><font color='gray' size='2'>${L10n.settingsFeeTip}</font></html>"), gbc)
-        gbc.insets = Insets(2, 8, 2, 8)
-
-        // 市场切换先保存当前输入再载入目标市场；费率变更由 apply() 统一落盘并重算
-        tradeFeeMarketCombo.addActionListener { switchFeeMarket() }
-        feeResetDefaultsBtn.addActionListener { resetCurrentFeeMarketDefaults() }
-        tradeFeeEnabledCheckBox.addActionListener { updateFeeFieldState() }
 
         // ── 功能开关（按用途分组，灰体小标题 + 缩进复选框）──
         sep(L10n.settingsFeatures, row); row += 2
@@ -706,6 +637,117 @@ class StockliteConfigurable : Configurable {
         gbc.insets = Insets(2, 8, 2, 8)
         for ((key, label) in fundColumns) optionalRow(key, label, fundBoxes, row++)
         guardAtLeastOneColumn(fundBoxes, fundColsHint)
+
+        // ── 汇率 / 成本口径 / 交易费率（使用率较低：收进底部可折叠分组，默认折叠）──
+        val advancedPanel = JPanel(GridBagLayout())
+        val advGbc = GridBagConstraints().apply {
+            insets = Insets(2, 8, 2, 8)
+            anchor = GridBagConstraints.WEST
+            fill   = GridBagConstraints.HORIZONTAL
+            weightx = 1.0
+            gridx   = 0
+        }
+        var advRow = 0
+
+        // 汇率折算
+        sepInto(advancedPanel, advGbc, L10n.settingsFx, advRow); advRow += 2
+        advGbc.insets = Insets(2, 8, 2, 8)
+        advGbc.gridy = advRow++
+        advancedPanel.add(fxEnabledCheckBox, advGbc)
+        advGbc.gridy = advRow++
+        advancedPanel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsFxMode)); add(fxModeCombo)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFxBasis)); add(fxBasisCombo)
+        }, advGbc)
+        advGbc.gridy = advRow++
+        advancedPanel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsFxManualUsd)); add(fxUsdField)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFxManualHkd)); add(fxHkdField)
+            add(Box.createHorizontalStrut(14))
+            add(fxRefreshBtn)
+        }, advGbc)
+        advGbc.gridy = advRow++
+        advancedPanel.add(fxStatusLabel, advGbc)
+
+        // 持仓成本口径
+        sepInto(advancedPanel, advGbc, L10n.settingsCostBasis, advRow); advRow += 2
+        costBasisRadios.values.forEach { rb ->
+            advGbc.gridy = advRow++; advGbc.insets = Insets(2, 8, 2, 8)
+            advancedPanel.add(rb, advGbc)
+        }
+        advGbc.gridy = advRow++; advGbc.insets = Insets(0, 8, 4, 8)
+        advancedPanel.add(JLabel("<html><font color='gray' size='2'>${L10n.settingsCostBasisTip}</font></html>"), advGbc)
+        advGbc.insets = Insets(2, 8, 2, 8)
+
+        // 交易费用（按市场方案：佣金/印花税/过户费/规费，计入成本与盈亏）
+        sepInto(advancedPanel, advGbc, L10n.settingsTradeFee, advRow); advRow += 2
+        advGbc.gridy = advRow++; advGbc.insets = Insets(2, 8, 2, 8)
+        advancedPanel.add(tradeFeeEnabledCheckBox, advGbc)
+        // 市场 / 佣金 / 最低佣金
+        advGbc.gridy = advRow++
+        advancedPanel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsFeeMarket)); add(tradeFeeMarketCombo)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFeeCommission)); add(feeCommissionField)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFeeMinCommission)); add(feeMinCommissionField)
+        }, advGbc)
+        // 印花税 / 过户费
+        advGbc.gridy = advRow++
+        advancedPanel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsFeeStamp)); add(feeStampField)
+            add(Box.createHorizontalStrut(14))
+            add(JLabel(L10n.settingsFeeTransfer)); add(feeTransferField)
+        }, advGbc)
+        // 规费 / 恢复默认
+        advGbc.gridy = advRow++
+        advancedPanel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
+            add(JLabel(L10n.settingsFeeRegulatory)); add(feeRegulatoryField)
+            add(Box.createHorizontalStrut(14))
+            add(feeResetDefaultsBtn)
+        }, advGbc)
+        // 该市场默认口径说明：独占一行、默认字号，随面板宽度换行
+        advGbc.gridy = advRow++; advGbc.insets = Insets(4, 8, 2, 8)
+        advancedPanel.add(feeMarketNoteLabel, advGbc)
+        advGbc.gridy = advRow++; advGbc.insets = Insets(0, 8, 4, 8)
+        advancedPanel.add(JLabel("<html><font color='gray' size='2'>${L10n.settingsFeeTip}</font></html>"), advGbc)
+        advGbc.insets = Insets(2, 8, 2, 8)
+
+        // 市场切换先保存当前输入再载入目标市场；费率变更由 apply() 统一落盘并重算
+        tradeFeeMarketCombo.addActionListener { switchFeeMarket() }
+        feeResetDefaultsBtn.addActionListener { resetCurrentFeeMarketDefaults() }
+        tradeFeeEnabledCheckBox.addActionListener { updateFeeFieldState() }
+
+        // 折叠标题：默认收起，点击展开/收起
+        gbc.gridy = row; gbc.insets = Insets(12, 8, 2, 8)
+        panel.add(JSeparator(), gbc)
+        val advancedToggle = JLabel().apply {
+            cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+            toolTipText = L10n.settingsAdvancedTip
+        }
+        gbc.gridy = row + 1; gbc.insets = Insets(2, 8, 4, 8)
+        panel.add(advancedToggle, gbc)
+        row += 2
+        var advancedExpanded = false
+        fun renderAdvancedToggle() {
+            advancedToggle.text = "<html><b>${if (advancedExpanded) "▼" else "▶"} ${L10n.settingsAdvanced}</b></html>"
+        }
+        renderAdvancedToggle()
+        advancedPanel.isVisible = false
+        advancedToggle.addMouseListener(object : java.awt.event.MouseAdapter() {
+            override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                advancedExpanded = !advancedExpanded
+                advancedPanel.isVisible = advancedExpanded
+                renderAdvancedToggle()
+                panel.revalidate()
+                panel.repaint()
+            }
+        })
+        gbc.gridy = row++; gbc.insets = Insets(0, 0, 0, 0)
+        panel.add(advancedPanel, gbc)
+        gbc.insets = Insets(2, 8, 2, 8)
 
         // ── 意见反馈 ──
         sep("意见反馈", row); row += 2

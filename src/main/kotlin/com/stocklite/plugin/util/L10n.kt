@@ -493,6 +493,9 @@ object L10n {
     fun tradeFeeSum(total: String) = s("费用合计 $total", "Fees $total")
     val settingsNoColor     get() = s("无颜色",              "No color")
     val settingsRefreshIntervals get() = s("刷新间隔",       "Refresh Intervals")
+    // ── 低使用率设置分组（汇率 / 成本口径 / 交易费率，默认折叠）──
+    val settingsAdvanced get() = s("汇率 / 成本口径 / 交易费率", "Exchange Rates / Cost Basis / Trading Fees")
+    val settingsAdvancedTip get() = s("点击展开或收起", "Click to expand or collapse")
     val settingsStockInterval    get() = s("股票（秒）:",     "Stocks (sec):")
     val settingsFundInterval     get() = s("基金（秒）:",     "Funds (sec):")
     val settingsGlobalInterval   get() = s("全球指数（秒）:", "Global (sec):")
