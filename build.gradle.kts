@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.stocklite"
-version = "1.27.1"
+version = "1.28.0"
 
 // 本机发布凭据与开关放 local.properties（.gitignore 已忽略，不随仓库分发）
 val localProperties = Properties().apply {
