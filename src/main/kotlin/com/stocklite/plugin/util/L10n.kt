@@ -1169,32 +1169,52 @@ object L10n {
     // ── 云端备份 / 恢复 ──
     val btnCloudBackup get() = s("云端备份 / 恢复", "Cloud Backup / Restore")
     val cloudBackupTitle get() = s("云端备份与恢复", "Cloud Backup & Restore")
-    val cloudPrivacyNotice get() = s(
-        "隐私说明：备份数据仅用于凭备份码为你本人恢复设置，服务器不会读取、分析或提供给第三方；DeepSeek / Tavily 密钥、设备标识与聊天信息永不上传；可随时删除云端备份。",
-        "Privacy: backup data is used only to restore your settings with your backup code. The server does not read, analyze or share it; DeepSeek / Tavily keys, device IDs and chat data are never uploaded. You can delete the cloud backup anytime."
-    )
     val cloudSectionsTitle get() = s("选择要备份的大项", "Sections to back up")
     val cloudSecHoldings get() = s("持仓与交易", "Holdings & Trades")
-    val cloudSecHoldingsTip get() = s("股票/基金/期货/加密自选、分组、持仓、交易记录与费用方案",
-                                      "Stocks/funds/futures/crypto watchlists, groups, positions, trade records and fee profiles")
-    val cloudSecAlerts get() = s("价格与提醒", "Price Alerts")
-    val cloudSecAlertsTip get() = s("价格提醒、基金净值提醒与封单提醒开关",
-                                    "Price alerts, fund NAV alerts and seal-order alert toggles")
-    val cloudSecUi get() = s("界面外观", "Appearance")
-    val cloudSecUiTip get() = s("语言、涨跌配色、隐秘模式、列显示与列宽、排序、刷新间隔",
-                                "Language, colors, stealth mode, columns and widths, ordering, refresh intervals")
-    val cloudSecFeatures get() = s("功能面板", "Feature Tabs")
-    val cloudSecFeaturesTip get() = s("各行情标签页、图表叠加项、AI 分析栏、聊天面板等开关",
-                                      "Tabs, chart overlays, AI analysis bar, chat panel and other toggles")
-    val cloudSecAi get() = s("AI 偏好", "AI Preferences")
-    val cloudSecAiTip get() = s("模型、联网搜索与深度思考开关、Token 上限等（不含 API 密钥）",
-                                "Model, web search & deep reasoning toggles, token limit (API keys excluded)")
+    val cloudSecHoldingsTip get() = s("股票/基金/期货/加密自选、分组、持仓与交易记录",
+                                      "Stocks/funds/futures/crypto watchlists, groups, positions and trade records")
+    val cloudSecLanguage get() = s("界面语言", "Interface Language")
+    val cloudSecLanguageTip get() = s("设置页「界面语言」标题下的全部设置",
+                                      "Everything under Interface Language in Settings")
+    val cloudSecColors get() = s("涨跌幅颜色", "Color Scheme")
+    val cloudSecColorsTip get() = s("设置页「涨跌幅颜色」：配色方案与自定义涨跌色",
+                                    "Color Scheme: palette and custom up/down colors")
+    val cloudSecRefresh get() = s("刷新间隔", "Refresh Intervals")
+    val cloudSecRefreshTip get() = s("设置页「刷新间隔」：股票/盘口/基金/全球/加密刷新间隔",
+                                     "Refresh Intervals: stock, order book, fund, global and crypto intervals")
+    val cloudSecFeatures get() = s("功能开关", "Features")
+    val cloudSecFeaturesTip get() = s("设置页「功能开关」标题下的全部设置：行情面板、提醒通知、行情显示、隐秘模式与 AI 分析入口（隐私统计开关除外）",
+                                      "Everything under Features: panels, alerts, chart display, stealth mode and AI entry toggles (usage statistics toggle excluded)")
+    val cloudSecCarousel get() = s("状态栏轮播", "Status Bar Carousel")
+    val cloudSecCarouselTip get() = s("设置页「状态栏轮播」：轮播标的、启用状态与顺序",
+                                      "Status Bar Carousel: items, enabled state and order")
+    val cloudSecAi get() = s("AI 市场分析", "AI Market Analysis")
+    val cloudSecAiTip get() = s("设置页「AI 市场分析」：默认模型（不含 DeepSeek API Key）",
+                                "AI Market Analysis: default model (DeepSeek API key excluded)")
+    val cloudSecAiEnhance get() = s("AI 功能增强", "AI Enhancements")
+    val cloudSecAiEnhanceTip get() = s("设置页「AI 功能增强」：实时行情注入、联网搜索、深度推理与最大输出 Token（不含 Tavily Key）",
+                                       "AI Enhancements: real-time data injection, web search, deep reasoning and max output tokens (Tavily key excluded)")
+    val cloudSecStockCols get() = s("股票列设置", "Stock Columns")
+    val cloudSecStockColsTip get() = s("设置页「股票列设置」：可见列、列顺序、列宽与名称列显示代码",
+                                       "Stock Columns: visible columns, column order, widths and code-in-name")
+    val cloudSecFundCols get() = s("基金列设置", "Fund Columns")
+    val cloudSecFundColsTip get() = s("设置页「基金列设置」：可见列与列宽",
+                                      "Fund Columns: visible columns and widths")
+    val cloudSecFx get() = s("汇率", "Exchange Rates")
+    val cloudSecFxTip get() = s("设置页「汇率」：折算开关、模式、基准与手动汇率",
+                                "Exchange Rates: conversion toggle, mode, rate basis and manual rates")
+    val cloudSecCostBasis get() = s("持仓成本口径", "Position Cost Basis")
+    val cloudSecCostBasisTip get() = s("设置页「持仓成本口径」：加权平均成本 / 摊薄成本",
+                                       "Position Cost Basis: weighted average or diluted cost")
+    val cloudSecTradeFee get() = s("交易费用（按市场）", "Trading Fees (per market)")
+    val cloudSecTradeFeeTip get() = s("设置页「交易费用（按市场）」：启用开关与各市场费率方案",
+                                      "Trading Fees (per market): enable toggle and per-market fee profiles")
     val cloudSecMarket get() = s("市场与研判", "Markets & Forecast")
-    val cloudSecMarketTip get() = s("全球指数列表/别名、新股申购标记、盘前研判历史记录",
-                                    "Global index list/aliases, IPO apply marks, forecast history")
-    val cloudSecFx get() = s("汇率设置", "FX Settings")
-    val cloudSecFxTip get() = s("汇率折算开关、模式、基准与手动汇率",
-                                "FX conversion toggle, mode, rate basis and manual rates")
+    val cloudSecMarketTip get() = s("全球指数列表/隐藏/别名/排序、新股申购标记、盘前研判历史记录",
+                                    "Global index list/hidden/aliases/order, IPO apply marks and forecast history")
+    val cloudSecOther get() = s("其他偏好", "Other Preferences")
+    val cloudSecOtherTip get() = s("分时盘口展开状态、期货/加密列宽等未单独分组的偏好",
+                                   "Expanded order book state, futures/crypto column widths and other ungrouped preferences")
     val cloudBackupSection get() = s("备份到云端", "Back Up to Cloud")
     val cloudCodeLabel get() = s("备份码：", "Backup code:")
     val cloudBtnCopy get() = s("复制", "Copy")
@@ -1203,6 +1223,7 @@ object L10n {
     val cloudBtnDelete get() = s("删除云端备份", "Delete Cloud Backup")
     val cloudRestoreSection get() = s("从备份码恢复", "Restore from Code")
     val cloudRestoreCodeLabel get() = s("备份码：", "Backup code:")
+    val cloudRestorePlaceholder get() = s("例如 299-385", "e.g. 299-385")
     val cloudBtnRestore get() = s("从备份码恢复", "Restore")
     val cloudUndoBtn get() = s("撤销上次恢复", "Undo Last Restore")
     val cloudUndoHint get() = s("恢复前会自动保存本机快照", "A local snapshot is saved before each restore")
@@ -1228,9 +1249,8 @@ object L10n {
         "<html>Overwrite these local sections with the cloud backup (${if (time.isBlank()) "unknown time" else time}${if (version.isBlank()) "" else ", v$version"})?<br><b>$sections</b><br><br>" +
             "Other sections, device identity and AI keys are untouched; a local snapshot is saved first so you can Undo Last Restore.<br>Continue?</html>"
     )
-    fun cloudRestoreSuccess(sections: String) =
-        if (sections.isBlank()) s("恢复成功，已刷新界面", "Restore complete; UI refreshed")
-        else s("恢复成功，已应用并刷新界面：$sections", "Restore complete; applied and refreshed: $sections")
+    val cloudRestoreSuccess get() = s("恢复成功，界面已刷新", "Restore complete; UI refreshed")
+    val cloudRestoreSuccessTitle get() = s("恢复完成", "Restore Complete")
     val cloudRestoreFailed get() = s("恢复失败", "Restore failed")
     val cloudRestoreCancelled get() = s("已取消恢复", "Restore cancelled")
     val cloudRestoreUnsupported get() = s("备份来自更高版本的插件，请先升级插件后再恢复", "This backup is from a newer plugin version; please update the plugin first")

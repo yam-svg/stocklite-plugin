@@ -12,6 +12,7 @@ import com.stocklite.plugin.service.BackupPayloadCodec.Reason
 import com.stocklite.plugin.service.BackupService
 import com.stocklite.plugin.service.BackupService.BackupInfo
 import com.stocklite.plugin.service.BackupService.Outcome
+import com.stocklite.plugin.service.FxRateService
 import com.stocklite.plugin.state.StockliteDataStore
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.EnvInfo
@@ -38,8 +39,8 @@ import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
-import javax.swing.JTextArea
 import javax.swing.JTextField
+import javax.swing.SwingUtilities
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 
@@ -62,8 +63,9 @@ class CloudBackupDialog : DialogWrapper(true) {
     private val restoreField = JBTextField()
     private val restoreBtn = JButton(L10n.cloudBtnRestore)
     private val undoBtn = JButton(L10n.cloudUndoBtn)
-    private val metaLabel = JLabel("")
-    private val statusLabel = JLabel("")
+    // 用空格占位：空 JLabel 首选高度为 0，内容出现后增高会挤占中央面板导致底部被裁切
+    private val metaLabel = JLabel(" ")
+    private val statusLabel = JLabel(" ")
 
     private var busy = false
     private var currentCode = ""
@@ -86,21 +88,7 @@ class CloudBackupDialog : DialogWrapper(true) {
     override fun createCenterPanel(): JComponent {
         val root = JPanel(BorderLayout(0, 8)).apply {
             border = BorderFactory.createEmptyBorder(8, 12, 4, 12)
-            preferredSize = Dimension(680, 560)
         }
-
-        val notice = JTextArea(L10n.cloudPrivacyNotice).apply {
-            isEditable = false
-            isFocusable = false
-            lineWrap = true
-            wrapStyleWord = true
-            isOpaque = false
-            foreground = JBColor.GRAY
-            rows = 4
-            columns = 10
-            border = BorderFactory.createEmptyBorder(2, 2, 2, 2)
-        }
-        root.add(notice, BorderLayout.NORTH)
 
         val form = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -110,14 +98,23 @@ class CloudBackupDialog : DialogWrapper(true) {
         val checksPanel = JPanel(GridLayout(0, 2, 8, 4)).apply {
             border = BorderFactory.createTitledBorder(L10n.cloudSectionsTitle)
         }
+        // 与设置页标题一一对应的大项；勾选即整块同步，无需再单独勾选小项
         val sectionDefs = listOf(
             Triple(BackupPayloadCodec.SECTION_HOLDINGS, L10n.cloudSecHoldings, L10n.cloudSecHoldingsTip),
-            Triple(BackupPayloadCodec.SECTION_ALERTS, L10n.cloudSecAlerts, L10n.cloudSecAlertsTip),
-            Triple(BackupPayloadCodec.SECTION_UI, L10n.cloudSecUi, L10n.cloudSecUiTip),
+            Triple(BackupPayloadCodec.SECTION_LANGUAGE, L10n.cloudSecLanguage, L10n.cloudSecLanguageTip),
+            Triple(BackupPayloadCodec.SECTION_COLORS, L10n.cloudSecColors, L10n.cloudSecColorsTip),
+            Triple(BackupPayloadCodec.SECTION_REFRESH, L10n.cloudSecRefresh, L10n.cloudSecRefreshTip),
             Triple(BackupPayloadCodec.SECTION_FEATURES, L10n.cloudSecFeatures, L10n.cloudSecFeaturesTip),
+            Triple(BackupPayloadCodec.SECTION_CAROUSEL, L10n.cloudSecCarousel, L10n.cloudSecCarouselTip),
             Triple(BackupPayloadCodec.SECTION_AI, L10n.cloudSecAi, L10n.cloudSecAiTip),
-            Triple(BackupPayloadCodec.SECTION_MARKET, L10n.cloudSecMarket, L10n.cloudSecMarketTip),
+            Triple(BackupPayloadCodec.SECTION_AI_ENHANCE, L10n.cloudSecAiEnhance, L10n.cloudSecAiEnhanceTip),
+            Triple(BackupPayloadCodec.SECTION_STOCK_COLUMNS, L10n.cloudSecStockCols, L10n.cloudSecStockColsTip),
+            Triple(BackupPayloadCodec.SECTION_FUND_COLUMNS, L10n.cloudSecFundCols, L10n.cloudSecFundColsTip),
             Triple(BackupPayloadCodec.SECTION_FX, L10n.cloudSecFx, L10n.cloudSecFxTip),
+            Triple(BackupPayloadCodec.SECTION_COST_BASIS, L10n.cloudSecCostBasis, L10n.cloudSecCostBasisTip),
+            Triple(BackupPayloadCodec.SECTION_TRADE_FEE, L10n.cloudSecTradeFee, L10n.cloudSecTradeFeeTip),
+            Triple(BackupPayloadCodec.SECTION_MARKET, L10n.cloudSecMarket, L10n.cloudSecMarketTip),
+            Triple(BackupPayloadCodec.SECTION_OTHER, L10n.cloudSecOther, L10n.cloudSecOtherTip),
         )
         for ((key, label, tip) in sectionDefs) {
             val cb = JBCheckBox(label).apply {
@@ -157,7 +154,7 @@ class CloudBackupDialog : DialogWrapper(true) {
         restoreField.apply {
             columns = 20
             font = Font(Font.MONOSPACED, Font.PLAIN, 13)
-            emptyText.text = "XXXX-XXXX-XXXX-XXXX"
+            emptyText.text = L10n.cloudRestorePlaceholder
             document.addDocumentListener(object : DocumentListener {
                 override fun insertUpdate(e: DocumentEvent?) = updateUi()
                 override fun removeUpdate(e: DocumentEvent?) = updateUi()
@@ -190,7 +187,9 @@ class CloudBackupDialog : DialogWrapper(true) {
 
         undoAvailable = try { Files.isRegularFile(undoFile()) } catch (_: Throwable) { false }
         updateUi()
-        ApplicationManager.getApplication().invokeLater { if (!closed) loadInfo(initial = true) }
+        // 只固定宽度，高度按预留好单行文字后的内容自适应，避免底部裁切或大片空白
+        root.preferredSize = Dimension(680, root.preferredSize.height)
+        SwingUtilities.invokeLater { if (!closed) loadInfo(initial = true) }
         return root
     }
 
@@ -209,9 +208,9 @@ class CloudBackupDialog : DialogWrapper(true) {
     }
 
     private fun setStatus(text: String, error: Boolean) {
-        statusLabel.text = text
+        statusLabel.text = text.ifEmpty { " " }
         statusLabel.foreground = if (error) JBColor.RED else JBColor.GRAY
-        statusLabel.toolTipText = text
+        statusLabel.toolTipText = text.ifEmpty { null }
     }
 
     private fun updateUi() {
@@ -239,19 +238,27 @@ class CloudBackupDialog : DialogWrapper(true) {
         if (info.pluginVersion.isNotBlank()) parts.add("v" + info.pluginVersion)
         val sections = info.sections.mapNotNull { sectionLabel(it) }.joinToString(L10n.cloudListSep)
         if (sections.isNotBlank()) parts.add(sections)
-        val text = L10n.cloudMetaPrefix + parts.joinToString(" · ")
-        metaLabel.text = text
-        metaLabel.toolTipText = text
+        val full = L10n.cloudMetaPrefix + parts.joinToString(" · ")
+        metaLabel.text = if (full.length <= 52) full else full.take(51) + "…"
+        metaLabel.toolTipText = full
     }
 
     private fun sectionLabel(key: String): String? = when (key) {
         BackupPayloadCodec.SECTION_HOLDINGS -> L10n.cloudSecHoldings
-        BackupPayloadCodec.SECTION_ALERTS -> L10n.cloudSecAlerts
-        BackupPayloadCodec.SECTION_UI -> L10n.cloudSecUi
+        BackupPayloadCodec.SECTION_LANGUAGE -> L10n.cloudSecLanguage
+        BackupPayloadCodec.SECTION_COLORS -> L10n.cloudSecColors
+        BackupPayloadCodec.SECTION_REFRESH -> L10n.cloudSecRefresh
         BackupPayloadCodec.SECTION_FEATURES -> L10n.cloudSecFeatures
+        BackupPayloadCodec.SECTION_CAROUSEL -> L10n.cloudSecCarousel
         BackupPayloadCodec.SECTION_AI -> L10n.cloudSecAi
-        BackupPayloadCodec.SECTION_MARKET -> L10n.cloudSecMarket
+        BackupPayloadCodec.SECTION_AI_ENHANCE -> L10n.cloudSecAiEnhance
+        BackupPayloadCodec.SECTION_STOCK_COLUMNS -> L10n.cloudSecStockCols
+        BackupPayloadCodec.SECTION_FUND_COLUMNS -> L10n.cloudSecFundCols
         BackupPayloadCodec.SECTION_FX -> L10n.cloudSecFx
+        BackupPayloadCodec.SECTION_COST_BASIS -> L10n.cloudSecCostBasis
+        BackupPayloadCodec.SECTION_TRADE_FEE -> L10n.cloudSecTradeFee
+        BackupPayloadCodec.SECTION_MARKET -> L10n.cloudSecMarket
+        BackupPayloadCodec.SECTION_OTHER -> L10n.cloudSecOther
         else -> null
     }
 
@@ -279,7 +286,9 @@ class CloudBackupDialog : DialogWrapper(true) {
         updateUi()
         ApplicationManager.getApplication().executeOnPooledThread {
             val result = runCatching(task)
-            ApplicationManager.getApplication().invokeLater {
+            // 必须用 SwingUtilities 投递回 EDT：ApplicationManager.invokeLater 默认按 NON_MODAL
+            // 排队，模态对话框打开期间会被阻塞，直到关闭后回调又被丢弃，导致结果永远不显示。
+            SwingUtilities.invokeLater {
                 if (closed) return@invokeLater
                 busy = false
                 result.fold(
@@ -440,23 +449,34 @@ class CloudBackupDialog : DialogWrapper(true) {
                 val state = StockliteState.getInstance()
                 val applied = state.mutation {
                     val keysApplied = BackupPayloadCodec.applyTo(state, payload)
-                    if (BackupPayloadCodec.SECTION_HOLDINGS in keysApplied) state.recalcAllFromTradeRecords()
+                    if (BackupPayloadCodec.SECTION_HOLDINGS in keysApplied ||
+                        BackupPayloadCodec.SECTION_TRADE_FEE in keysApplied
+                    ) {
+                        state.recalcAllFromTradeRecords()
+                    }
                     keysApplied
                 }
                 // 广播全部变更（语言/列/开关/隐秘模式/数据等）；即使对话框已关闭也要刷新
-                // 主界面，故直接投递到 EDT，不依赖对话框存活
-                ApplicationManager.getApplication().invokeLater { state.notifyAllChanged() }
+                // 主界面，故直接投递到 EDT（SwingUtilities 不受模态弹窗阻塞），不依赖对话框存活
+                SwingUtilities.invokeLater {
+                    if (BackupPayloadCodec.SECTION_FX in applied) {
+                        runCatching { FxRateService.onSettingsChanged() }
+                    }
+                    state.notifyAllChanged()
+                }
                 applied
             }
-        ) { applied ->
+        ) { _ ->
             if (isUndo) {
                 deleteUndoSnapshot()
                 undoAvailable = false
                 setStatus(L10n.cloudUndoSucceeded, false)
             } else {
                 undoAvailable = true
-                val names = applied.mapNotNull { sectionLabel(it) }.joinToString(L10n.cloudListSep)
-                setStatus(L10n.cloudRestoreSuccess(names), false)
+                setStatus("", false)
+                restoreField.text = ""
+                Messages.showInfoMessage(contentPanel, L10n.cloudRestoreSuccess, L10n.cloudRestoreSuccessTitle)
+                return@launch
             }
             restoreField.text = ""
         }
