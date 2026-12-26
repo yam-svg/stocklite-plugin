@@ -63,7 +63,7 @@ class FundHoldingsDialog(
     }
 
     // ── 表格 ────────────────────────────────────────────────────────────
-    private val COL_NAMES  = arrayOf("序号", "股票代码", "股票名称", "占净值比例", "持仓股数(万股)", "持仓市值(万元)", "较上期变化", "涨跌幅")
+    private val COL_NAMES  = arrayOf("序号", "股票代码", "股票名称", "占净值比例", "持仓股数(万股)", "持仓市值(万元)", "较上期变化", "现价", "涨跌幅")
     private val COL_RANK   = 0
     private val COL_CODE   = 1
     private val COL_NAME   = 2
@@ -71,10 +71,14 @@ class FundHoldingsDialog(
     private val COL_SHARES = 4
     private val COL_VALUE  = 5
     private val COL_CHANGE = 6
-    private val COL_CHG    = 7   // 实时/收盘涨跌幅，异步填充
+    private val COL_PRICE  = 7   // 实时/收盘现价，异步填充
+    private val COL_CHG    = 8   // 实时/收盘涨跌幅，异步填充
 
     /** 股票代码 → 涨跌幅（%），Double.NaN 表示数据未到或不支持（如海外股） */
     private val chgMap = mutableMapOf<String, Double>()
+
+    /** 股票代码 → 现价，NaN 表示数据未到或不支持 */
+    private val priceMap = mutableMapOf<String, Double>()
 
     private val tableModel = object : AbstractTableModel() {
         override fun getRowCount()             = items.size
@@ -82,7 +86,7 @@ class FundHoldingsDialog(
         override fun getColumnName(col: Int)   = COL_NAMES[col]
         override fun isCellEditable(r: Int, c: Int) = false
         override fun getColumnClass(col: Int): Class<*> = when (col) {
-            COL_RANK, COL_PCT, COL_CHG -> Double::class.javaObjectType
+            COL_RANK, COL_PCT, COL_PRICE, COL_CHG -> Double::class.javaObjectType
             else -> String::class.java
         }
         override fun getValueAt(row: Int, col: Int): Any {
@@ -95,6 +99,7 @@ class FundHoldingsDialog(
                 COL_SHARES -> h.holdShares
                 COL_VALUE  -> h.holdValue
                 COL_CHANGE -> h.change
+                COL_PRICE  -> priceMap[h.stockCode] ?: Double.NaN
                 COL_CHG    -> chgMap[h.stockCode] ?: Double.NaN
                 else -> ""
             }
@@ -184,6 +189,7 @@ class FundHoldingsDialog(
         table.columnModel.getColumn(COL_SHARES).apply { preferredWidth = 110; maxWidth = 150 }
         table.columnModel.getColumn(COL_VALUE).apply  { preferredWidth = 130; maxWidth = 170 }
         table.columnModel.getColumn(COL_CHANGE).apply { preferredWidth = 75;  maxWidth = 95  }
+        table.columnModel.getColumn(COL_PRICE).apply  { preferredWidth = 70;  maxWidth = 90  }
         table.columnModel.getColumn(COL_CHG).apply    { preferredWidth = 75;  maxWidth = 95  }
 
         // 右对齐渲染（序号 / 占净值比例 / 数量 / 市值）
@@ -244,6 +250,31 @@ class FundHoldingsDialog(
             }
         }
 
+        // 现价：颜色跟随涨跌幅方向，NaN 显示 "--"
+        table.columnModel.getColumn(COL_PRICE).cellRenderer = object : DefaultTableCellRenderer() {
+            override fun getTableCellRendererComponent(
+                t: JTable, value: Any?, selected: Boolean, focused: Boolean, row: Int, col: Int
+            ): Component {
+                val d = value as? Double
+                val display = if (d == null || d.isNaN()) "--" else "%.2f".format(d)
+                val c = super.getTableCellRendererComponent(t, display, selected, focused, row, col)
+                horizontalAlignment = SwingConstants.RIGHT
+                if (selected) return c
+                val modelRow = t.convertRowIndexToModel(row)
+                val code = items.getOrNull(modelRow)?.stockCode
+                val pct = code?.let { chgMap[it] }
+                val scheme = StockliteState.getInstance().colorScheme
+                foreground = when {
+                    d == null || d.isNaN() || pct == null || pct.isNaN() ->
+                        UIManager.getColor("Table.foreground") ?: t.foreground
+                    pct > 0.0 -> QuoteRenderer.positiveColor(scheme) ?: t.foreground
+                    pct < 0.0 -> QuoteRenderer.negativeColor(scheme) ?: t.foreground
+                    else      -> UIManager.getColor("Table.foreground") ?: t.foreground
+                }
+                return c
+            }
+        }
+
         // 可排序
         table.rowSorter = TriStateRowSorter(tableModel)
 
@@ -294,6 +325,7 @@ class FundHoldingsDialog(
 
         items = result.items
         chgMap.clear()
+        priceMap.clear()
         tableModel.fireTableDataChanged()
 
         // 信息条
@@ -321,28 +353,33 @@ class FundHoldingsDialog(
             showCard("error")
         } else {
             showCard("table")
-            // 异步拉取持仓股票的实时/收盘涨跌幅
+            // 异步拉取持仓股票的实时/收盘现价与涨跌幅
             val snapshot = items.toList()
             ApplicationManager.getApplication().executeOnPooledThread {
                 val fetched = fetchQuotesForHoldings(snapshot)
                 SwingUtilities.invokeLater {
-                    chgMap.putAll(fetched)
+                    for ((code, quote) in fetched) {
+                        priceMap[code] = quote.price
+                        chgMap[code] = quote.changePct
+                    }
                     tableModel.fireTableDataChanged()
                 }
             }
         }
     }
 
+    private data class HoldingQuote(val price: Double, val changePct: Double)
+
     /**
-     * 使用新浪行情接口批量拉取持仓股票的涨跌幅。
+     * 使用新浪行情接口批量拉取持仓股票的现价与涨跌幅。
      *
-     * 仅处理 A 股（6位纯数字股票代码）；海外股（如 NVDA）跳过返回 NaN。
+     * 仅处理 A 股（6位纯数字股票代码）；海外股（如 NVDA）跳过。
      * 新浪接口返回 GBK 编码，但我们只读取数字字段，无需特殊处理。
      *
-     * @return Map<stockCode, changePercent>，仅包含成功拉取的条目
+     * @return Map<stockCode, HoldingQuote>，仅包含成功拉取的条目
      */
     private fun fetchQuotesForHoldings(holdings: List<FundHoldingItem>)
-        : Map<String, Double> {
+        : Map<String, HoldingQuote> {
 
         // 构造新浪格式的 symbol（仅处理纯数字 6 位 A 股代码）
         val codeToSymbol = mutableMapOf<String, String>()
@@ -363,12 +400,12 @@ class FundHoldingsDialog(
 
         val url = "http://hq.sinajs.cn/list=${codeToSymbol.values.joinToString(",")}"
         // 新浪用 GBK，但我们只取纯数字字段，用 UTF-8 也能读取
-        val raw = HttpUtil.getGbk(url, "https://finance.sina.com.cn/", label = "持仓股票涨跌幅")
+        val raw = HttpUtil.getGbk(url, "https://finance.sina.com.cn/", label = "持仓股票行情")
             ?: return emptyMap()
 
         // 解析格式：var hq_str_sh600519="贵州茅台,开盘,昨收,现价,最高,最低,...";
         // 索引 2 = 昨收，索引 3 = 现价
-        val result = mutableMapOf<String, Double>()
+        val result = mutableMapOf<String, HoldingQuote>()
         val lineRe = Regex("""hq_str_[a-z]+(\d{6})\s*=\s*"([^"]*?)"""")
         for (m in lineRe.findAll(raw)) {
             val code   = m.groupValues[1]
@@ -376,8 +413,11 @@ class FundHoldingsDialog(
             if (fields.size < 4) continue
             val prevClose = fields[2].toDoubleOrNull() ?: continue
             val current   = fields[3].toDoubleOrNull() ?: continue
-            if (prevClose <= 0.0) continue
-            result[code] = (current - prevClose) / prevClose * 100.0
+            if (prevClose <= 0.0 || current <= 0.0) continue
+            result[code] = HoldingQuote(
+                price     = current,
+                changePct = (current - prevClose) / prevClose * 100.0
+            )
         }
         return result
     }
