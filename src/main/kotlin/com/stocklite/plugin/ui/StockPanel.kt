@@ -174,6 +174,10 @@ class StockPanel : JPanel(BorderLayout()),
         const val GROUP_TAG_SEP = " · "
         /** 自选股偏离值列 key（与短线题材同口径：N 日涨幅 − 同期基准指数涨幅） */
         val DEV_COL_KEYS = listOf("dev5", "dev10", "dev20", "dev30")
+        /** 名称列自适应宽度：默认下限、单元格左右留白与财报圆点余量、上限（防超长名称挤占整表） */
+        const val NAME_COL_BASE_WIDTH = 100
+        const val NAME_COL_PADDING = 28
+        const val NAME_COL_MAX_WIDTH = 280
     }
 
     private data class ColDef(
@@ -478,7 +482,24 @@ class StockPanel : JPanel(BorderLayout()),
                 else            -> QuoteRenderer(col.type)
             }
         }
-        viewColumnOf(0)?.preferredWidth = 100
+        applyNameColumnWidth()
+    }
+
+    /**
+     * 名称列最小宽度跟随当前分组最长名称：AUTO_RESIZE 分配或手动往回拖都不会把名称压到截断，
+     * 拖得更宽时仍保留用户宽度。不要在此重置 preferredWidth——每轮行情刷新都会调用，
+     * 会把用户调好的列宽反复压回默认。
+     */
+    private fun applyNameColumnWidth() {
+        val modelIndex = visibleCols.indexOfFirst { it.key == "name" }
+        if (modelIndex < 0) return
+        val col = viewColumnOf(modelIndex) ?: return
+        val nameCol = visibleCols[modelIndex]
+        val fm = table.getFontMetrics(table.font)
+        val maxText = rows.maxOfOrNull { (s, q) -> fm.stringWidth(nameCol.getValue(s, q) as? String ?: "") } ?: 0
+        val need = maxOf(maxText, fm.stringWidth(nameCol.title)) + NAME_COL_PADDING
+        val minWidth = need.coerceIn(NAME_COL_BASE_WIDTH, NAME_COL_MAX_WIDTH)
+        if (col.minWidth != minWidth) col.minWidth = minWidth
     }
 
     private fun restoreColumnWidths() {
