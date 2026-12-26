@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
+import com.stocklite.plugin.service.ChatMessageWatcher
 import com.stocklite.plugin.service.ChatService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.ChatAvatar
@@ -488,6 +489,8 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         }
         val newlyShown = !viewActive
         viewActive = true
+        // 聊天页可见时停止图标闪烁，并由面板自身轮询、标记已读
+        ChatMessageWatcher.setViewing(this, true)
         if (!running) {
             running = true
             uiTimer.start()
@@ -503,6 +506,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         polling = false
         uiTimer.stop()
         pollTimer.stop()
+        ChatMessageWatcher.setViewing(this, false)
     }
 
     /** 远程关闭或协议未同意时展示拦截卡片；返回是否允许进入聊天 */
@@ -634,6 +638,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                 }
                 if (maxLen != snap.config.maxLen) maxLen = snap.config.maxLen
                 mergeMessages(snap.messages)
+                ChatMessageWatcher.markSeen(snap.messages)
                 updateProfileUi()
                 updateIdleStatus()
                 updateInputState()
@@ -722,6 +727,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                 updateIdleStatus()
                 messages[r.message.id] = r.message
                 localSentAt[r.message.id] = System.currentTimeMillis()
+                ChatMessageWatcher.markSeen(listOf(r.message))
                 pendingNew = false
                 renderMessages()
                 scrollToBottom()

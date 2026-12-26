@@ -253,6 +253,7 @@ object BackupPayloadCodec {
         put("enableShortTermPanel", s.enableShortTermPanel)
         put("enableShortTermAi", s.enableShortTermAi)
         put("enableChatPanel", s.enableChatPanel)
+        put("enableChatMessageNotify", s.enableChatMessageNotify)
         // 隐秘模式
         put("stealthMode", s.stealthMode)
         put("stealthUiText", s.stealthUiText)
@@ -732,6 +733,7 @@ object BackupPayloadCodec {
         s.enableShortTermPanel = o.boolOr("enableShortTermPanel", s.enableShortTermPanel)
         s.enableShortTermAi = o.boolOr("enableShortTermAi", s.enableShortTermAi)
         s.enableChatPanel = o.boolOr("enableChatPanel", s.enableChatPanel)
+        s.enableChatMessageNotify = o.boolOr("enableChatMessageNotify", s.enableChatMessageNotify)
         s.stealthMode = o.stringOr("stealthMode", s.stealthMode)
         s.stealthUiText = o.boolOr("stealthUiText", s.stealthUiText)
         s.stealthRenameEnabled = o.boolOr("stealthRenameEnabled", s.stealthRenameEnabled)

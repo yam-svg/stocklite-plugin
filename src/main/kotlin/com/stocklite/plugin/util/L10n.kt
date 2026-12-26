@@ -1169,6 +1169,12 @@ object L10n {
     val settingsChatPanel get() = s(
         "显示聊天标签页（纯文本公共聊天；开启前需阅读并同意协议）",
         "Show Chat tab (plain-text public chat; agreement required)")
+    val settingsChatMessageNotify get() = s(
+        "有聊天新消息时闪烁工具窗口图标提醒（类似 QQ，需保持聊天标签页开启）",
+        "Flash the tool window icon for new chat messages (QQ-style; requires the Chat tab)")
+    val settingsChatNotifyNeedChatTab get() = s(
+        "需先开启聊天标签页",
+        "Enable the Chat tab first")
     val settingsChatPaused get() = s("聊天室已被暂时关闭", "Chat is temporarily unavailable")
     fun settingsChatPausedReason(reason: String) = if (reason.isBlank()) settingsChatPaused
         else s("聊天室已被暂时关闭：$reason", "Chat is temporarily unavailable: $reason")

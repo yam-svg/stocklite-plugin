@@ -176,6 +176,8 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     var enableChatPanel: Boolean = false
     /** 聊天标签页一次性自动开启标记：本版本升级/首次启动置位，此后不再覆盖用户开关 */
     var chatAutoEnabledOnce: Boolean = false
+    /** 聊天室有新消息时闪烁工具窗口图标提醒（默认关闭，可在设置中开启） */
+    var enableChatMessageNotify: Boolean = false
     /** 聊天室独立身份：与反馈设备号隔离，封禁互不影响；首次进入聊天室时生成 */
     var chatDeviceId: String = ""
     /** 服务端生成、写入后不可修改的显示名与头像种子 */

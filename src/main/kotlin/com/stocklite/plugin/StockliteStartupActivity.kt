@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.StartupActivity
 import com.stocklite.plugin.service.BreadthWatcherService
+import com.stocklite.plugin.service.ChatMessageWatcher
 import com.stocklite.plugin.service.FeedbackReplyWatcher
 import com.stocklite.plugin.service.ForecastWatcherService
 import com.stocklite.plugin.service.FundNavWatcherService
@@ -52,6 +53,9 @@ class StockliteStartupActivity : StartupActivity.DumbAware {
 
         // 反馈回复气泡提醒：每 10 分钟后台检查一次；每条反馈的回复只提醒一次
         FeedbackReplyWatcher.start()
+
+        // 聊天新消息提醒：开启后后台定时检查，发现新消息时闪烁工具窗口图标
+        ChatMessageWatcher.start()
 
         // 匿名使用统计：启动后延时上报一次，之后每 5 分钟心跳；关闭时服务内部直接跳过
         app.getService(UsageStatsService::class.java)

@@ -7,7 +7,9 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.table.JBTable
 import com.stocklite.plugin.service.AiAnalysisService
+import com.stocklite.plugin.service.ChatMessageWatcher
 import com.stocklite.plugin.service.ChatService
+import com.stocklite.plugin.service.ChatToolWindowFlasher
 import com.stocklite.plugin.service.FeedbackService
 import com.stocklite.plugin.service.FxRateService
 import com.stocklite.plugin.service.PortfolioWatcherService
@@ -196,12 +198,14 @@ class StockliteConfigurable : Configurable {
     private val apiLogPanelCheckBox     = JBCheckBox(L10n.settingsApiLogPanel)
     // 聊天室：开启前弹协议，远程关闭时置灰并显示原因
     private val chatPanelCheckBox       = JBCheckBox(L10n.settingsChatPanel)
+    private val chatMessageNotifyCheckBox = JBCheckBox(L10n.settingsChatMessageNotify)
     private val chatRemoteHint          = JLabel().apply {
         font = font.deriveFont(font.size - 1f)
         foreground = Color(0xCC3333)
         isVisible = false
     }
     private var chatCheckReverting = false
+    private var chatNotifyReverting = false
     private val chatConfigListener: () -> Unit = { applyChatRemoteState() }
     private val alertsCheckBox          = JBCheckBox(L10n.settingsPriceAlerts)
     private val fundNavAlertCheckBox    = JBCheckBox(L10n.settingsFundNavAlert)
@@ -611,6 +615,8 @@ class StockliteConfigurable : Configurable {
         row = cbRow(apiLogPanelCheckBox, row)
         // 聊天室：勾选时先弹协议；远程关闭时置灰并在下方说明原因
         row = cbRow(chatPanelCheckBox, row)
+        // 聊天室子选项：新消息图标闪烁提醒
+        row = subRow(chatMessageNotifyCheckBox, row)
         gbc.gridy = row; gbc.insets = Insets(0, 44, 2, 8)
         panel.add(chatRemoteHint, gbc); row++
         gbc.insets = Insets(2, 8, 2, 8)
@@ -943,6 +949,7 @@ class StockliteConfigurable : Configurable {
         panel.add(JPanel(), gbc)
 
         chatPanelCheckBox.addActionListener { onChatCheckToggled() }
+        chatMessageNotifyCheckBox.addActionListener { onChatNotifyToggled() }
         fundPanelCheckBox.addActionListener { updateFundNavAlertState() }
         ChatService.addConfigListener(chatConfigListener)
         // 打开设置时后台刷新远程开关，失败保持上次已知状态（离线也能看到正确置灰）
@@ -1048,21 +1055,50 @@ class StockliteConfigurable : Configurable {
         modelCombo.selectedItem = placeholder
     }
 
+    /** 聊天协议尚未同意时弹窗确认；同意后写入协议版本 */
+    private fun ensureChatAgreementAccepted(): Boolean {
+        val state = StockliteState.getInstance()
+        val version = ChatService.noticeVersion()
+        if (state.chatNoticeAcceptedVersion == version) return true
+        if (!ChatAgreementDialog(version, ChatService.noticeText()).showAndGet()) return false
+        state.mutation { state.chatNoticeAcceptedVersion = version }
+        return true
+    }
+
     /** 勾选聊天室先弹协议；拒绝则回滚勾选。取消勾选无需协议 */
     private fun onChatCheckToggled() {
-        if (chatCheckReverting || !chatPanelCheckBox.isSelected) return
-        val state = StockliteState.getInstance()
-        if (state.chatNoticeAcceptedVersion == ChatService.noticeVersion()) return
-        val accepted = ChatAgreementDialog(ChatService.noticeVersion(), ChatService.noticeText()).showAndGet()
-        if (accepted) {
-            state.mutation { state.chatNoticeAcceptedVersion = ChatService.noticeVersion() }
-        } else {
+        if (!chatCheckReverting && chatPanelCheckBox.isSelected && !ensureChatAgreementAccepted()) {
             chatCheckReverting = true
             try {
                 chatPanelCheckBox.isSelected = !chatPanelCheckBox.isSelected
             } finally {
                 chatCheckReverting = false
             }
+        }
+        updateChatNotifyState()
+    }
+
+    /** 勾选新消息提醒先弹协议；拒绝则回滚勾选。取消勾选无需协议 */
+    private fun onChatNotifyToggled() {
+        if (!chatNotifyReverting && chatMessageNotifyCheckBox.isSelected && !ensureChatAgreementAccepted()) {
+            chatNotifyReverting = true
+            try {
+                chatMessageNotifyCheckBox.isSelected = !chatMessageNotifyCheckBox.isSelected
+            } finally {
+                chatNotifyReverting = false
+            }
+        }
+    }
+
+    /** 新消息提醒依赖聊天标签页与远程开关：不可用时置灰并说明原因，保留原勾选 */
+    private fun updateChatNotifyState() {
+        val state = StockliteState.getInstance()
+        val remoteAvailable = !state.chatRemoteChecked || state.chatRemoteEnabled
+        chatMessageNotifyCheckBox.isEnabled = remoteAvailable && chatPanelCheckBox.isSelected
+        chatMessageNotifyCheckBox.toolTipText = when {
+            !remoteAvailable -> L10n.settingsChatPausedReason(ChatService.disabledReason())
+            !chatPanelCheckBox.isSelected -> L10n.settingsChatNotifyNeedChatTab
+            else -> null
         }
     }
 
@@ -1089,6 +1125,7 @@ class StockliteConfigurable : Configurable {
             chatRemoteHint.isVisible = false
             chatPanelCheckBox.toolTipText = null
         }
+        updateChatNotifyState()
     }
 
     override fun disposeUIResources() {
@@ -1261,6 +1298,7 @@ class StockliteConfigurable : Configurable {
                usMarketPanelCheckBox.isSelected != state.enableUsMarketPanel ||
                apiLogPanelCheckBox.isSelected  != state.enableApiLogPanel   ||
                chatPanelCheckBox.isSelected    != state.enableChatPanel      ||
+               chatMessageNotifyCheckBox.isSelected != state.enableChatMessageNotify ||
                alertsCheckBox.isSelected       != state.enablePriceAlerts ||
                fundNavAlertCheckBox.isSelected != state.enableFundNavAlert ||
                portfolioBarCheckBox.isSelected != state.enablePortfolioStatusBar ||
@@ -1296,6 +1334,8 @@ class StockliteConfigurable : Configurable {
             ?: AiAnalysisService.normalizeModelId(state.deepseekModel)
         val prevUpdateNotify = state.enableUpdateNotify
         val prevUsageStats = state.enableUsageStats
+        val prevChatPanelEnabled = state.enableChatPanel
+        val prevChatMessageNotify = state.enableChatMessageNotify
         val prevStealth = state.stealthMode
         val prevStealthUi = state.stealthUiText
         val prevRenameEnabled = state.stealthRenameEnabled
@@ -1353,6 +1393,7 @@ class StockliteConfigurable : Configurable {
             state.enableUsMarketPanel = usMarketPanelCheckBox.isSelected
             state.enableApiLogPanel   = apiLogPanelCheckBox.isSelected
             state.enableChatPanel     = chatPanelCheckBox.isSelected
+            state.enableChatMessageNotify = chatMessageNotifyCheckBox.isSelected
             state.enablePriceAlerts        = alertsCheckBox.isSelected
             state.enableFundNavAlert       = fundNavAlertCheckBox.isSelected
             state.enablePortfolioStatusBar = portfolioBarCheckBox.isSelected
@@ -1409,6 +1450,16 @@ class StockliteConfigurable : Configurable {
             state.notifyCarouselChanged()
         // 重新打开「新版本提醒」时立即补查一次，无需等待下一轮周期
         if (!prevUpdateNotify && state.enableUpdateNotify) UpdateChecker.checkNowAsync()
+        // 聊天提醒开关变化：关闭/聊天标签页关闭时立即停止闪烁；首次开启时重置基线
+        val chatNotifyActive = state.enableChatPanel && state.enableChatMessageNotify
+        if ((prevChatMessageNotify && !chatNotifyActive) || (prevChatPanelEnabled && !state.enableChatPanel))
+            ChatToolWindowFlasher.stop()
+        if (chatNotifyActive && (!prevChatMessageNotify || !prevChatPanelEnabled)) {
+            ChatMessageWatcher.resetBaseline()
+            ChatMessageWatcher.start()
+        } else if (prevChatMessageNotify && !state.enableChatMessageNotify) {
+            ChatMessageWatcher.resetBaseline()
+        }
         // 面板开关或统计开关变化后立即刷新一次；重新开启统计时绕过节流
         if (state.enableUsageStats) {
             UsageStatsService.getInstance().requestPing(force = !prevUsageStats)
@@ -1488,6 +1539,7 @@ class StockliteConfigurable : Configurable {
         usMarketPanelCheckBox.isSelected = state.enableUsMarketPanel
         apiLogPanelCheckBox.isSelected   = state.enableApiLogPanel
         chatPanelCheckBox.isSelected     = state.enableChatPanel
+        chatMessageNotifyCheckBox.isSelected = state.enableChatMessageNotify
         applyChatRemoteState()
         alertsCheckBox.isSelected       = state.enablePriceAlerts
         fundNavAlertCheckBox.isSelected = state.enableFundNavAlert
