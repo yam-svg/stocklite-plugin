@@ -72,7 +72,7 @@ class AddStockDialog(
         horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
     }
 
-    // 编辑模式下成本/数量显示为纯文本，通过交易记录修改
+    // 编辑模式下成本可直接修改（自动生成成本调整记录）；数量仍为只读，通过交易记录修改
     private val isEditMode   get() = existingStock != null
     private val qtyValueLbl  = JLabel("0")
 
@@ -219,9 +219,8 @@ class AddStockDialog(
         val qtyComp: JComponent
         if (isEditMode) {
             val s = existingStock!!
-            fun displayCost() =
-                PortfolioCalc.displayCost(s, StockliteState.getInstance().getTradeRecordsForStock(s.id))
-            val costValueLbl = JLabel(Fmt.price(displayCost()))
+            costField.columns = 8
+            costField.toolTipText = L10n.dlgCostEditHint
             val tradeLink = JButton("<html><u>${L10n.btnTradeHistory}</u></html>").apply {
                 isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
@@ -230,13 +229,15 @@ class AddStockDialog(
                 toolTipText = L10n.tradeEditHint
                 addActionListener {
                     TradeHistoryDialog(s) {
-                        costValueLbl.text = Fmt.price(displayCost())
-                        qtyValueLbl.text  = s.quantity.toString()
+                        val native = PortfolioCalc.currencyOf(s.symbol)
+                        currencyBinding.select(native)
+                        costField.text = TradeCurrencyUi.plainPrice(s.costPrice)
+                        qtyValueLbl.text = s.quantity.toString()
                     }.show()
                 }
             }
             costComp = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0)).apply {
-                add(costValueLbl); add(tradeLink)
+                add(costField); add(tradeLink)
             }
             qtyComp = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0)).apply {
                 add(qtyValueLbl)
@@ -254,10 +255,9 @@ class AddStockDialog(
         comp(qtyComp, 3, row, weight = 1.0)
         row++
 
-        if (!isEditMode) {
-            comp(currencyRow, 0, row, span = 4, weight = 1.0)
-            row++
-        }
+        // 非人民币股票编辑时同样允许按原币/人民币录入成本
+        comp(currencyRow, 0, row, span = 4, weight = 1.0)
+        row++
 
         label(L10n.dlgGroupMultiLbl, 0, row, GridBagConstraints.NORTHWEST)
         comp(groupScroll, 1, row, span = 3, weight = 1.0)
@@ -424,11 +424,41 @@ class AddStockDialog(
         symbolLabel.text  = s.symbol
         nameLabel.text    = s.name
         aliasField.text   = s.alias
+        val native = PortfolioCalc.currencyOf(s.symbol)
+        currencyBinding.resetFor(native)
+        currencyRow.isVisible = TradeCurrencyUi.isSelectable(native)
+        costField.text    = TradeCurrencyUi.plainPrice(s.costPrice)
         qtyValueLbl.text  = s.quantity.toString()
-        costField.text    = s.costPrice.toString()
         qtyField.text     = s.quantity.toString()
         val own = s.memberGroupIds().toSet()
         groupChecks.forEach { (id, cb) -> cb.isSelected = id in own }
+    }
+
+    /** 解析成本输入并换算为市场原币；校验失败时弹窗并返回 null */
+    private fun resolveCostInput(symbol: String, allowBlank: Boolean): Double? {
+        val raw = costField.text.trim()
+        val cost = raw.toDoubleOrNull()
+        if (cost == null) {
+            if (allowBlank && raw.isEmpty()) return 0.0
+            JOptionPane.showMessageDialog(contentPane, L10n.validationCostPositive()); return null
+        }
+        if (!cost.isFinite() || cost < 0) {
+            JOptionPane.showMessageDialog(contentPane, L10n.validationCostPositive()); return null
+        }
+        val native = PortfolioCalc.currencyOf(symbol)
+        if (cost > 0 && currencyBinding.current != native) {
+            if (!StockliteState.getInstance().fxEnabled) {
+                JOptionPane.showMessageDialog(contentPane, L10n.validationFxDisabled()); return null
+            }
+            val rate = TradeCurrencyUi.nativeRate(native)
+            if (rate == null) {
+                JOptionPane.showMessageDialog(
+                    contentPane, L10n.tradeFxMissing(L10n.currencyName(native))
+                ); return null
+            }
+            return CurrencyUtil.convertTradePrice(cost, currencyBinding.current, native, rate) ?: cost
+        }
+        return cost
     }
 
     override fun doOKAction() {
@@ -449,24 +479,11 @@ class AddStockDialog(
 
         if (isEditMode) {
             val s = existingStock!!
-            onSave(symbol, name, gids, s.costPrice, s.quantity)
+            val cost = resolveCostInput(symbol, allowBlank = false) ?: return
+            onSave(symbol, name, gids, cost, s.quantity)
         } else {
-            var cost = costField.text.toDoubleOrNull() ?: 0.0
+            val cost = resolveCostInput(symbol, allowBlank = true) ?: return
             val qty  = qtyField.text.toDoubleOrNull()  ?: 0.0
-            // 建仓成本入库前换算为市场原币；人民币录入依赖汇率配置
-            val native = PortfolioCalc.currencyOf(symbol)
-            if (cost > 0 && currencyBinding.current != native) {
-                if (!StockliteState.getInstance().fxEnabled) {
-                    JOptionPane.showMessageDialog(contentPane, L10n.validationFxDisabled()); return
-                }
-                val rate = TradeCurrencyUi.nativeRate(native)
-                if (rate == null) {
-                    JOptionPane.showMessageDialog(
-                        contentPane, L10n.tradeFxMissing(L10n.currencyName(native))
-                    ); return
-                }
-                cost = CurrencyUtil.convertTradePrice(cost, currencyBinding.current, native, rate) ?: cost
-            }
             onSave(symbol, name, gids, cost, qty)
         }
         super.doOKAction()
