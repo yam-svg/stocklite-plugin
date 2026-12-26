@@ -22,8 +22,6 @@ object UiTheme {
     val BORDER   = JBColor(Color(0xD0D4DA), Color(0x3A3A5A))
     /** 图表面板底色（原 #1e1e2e） */
     val BG       = JBColor(Color(0xF7F8FA), Color(0x1E1E2E))
-    /** 图表面板头部底色（原 #252538） */
-    val BG_ALT   = JBColor(Color(0xECEEF2), Color(0x252538))
     /** 选中项底色（原 #3a3a5a） */
     val BG_SEL   = JBColor(Color(0xDCE0E6), Color(0x3A3A5A))
     /** 禁用态文字（原 #555568） */
@@ -32,6 +30,19 @@ object UiTheme {
     val ERROR_FG = JBColor(Color(0xC62828), Color(0xF38BA8))
 
     fun isBright(): Boolean = JBColor.isBright()
+
+    /** IDE 面板底色：图表头部与 K 线 HTML 背景同源，随主题切换自动解析 */
+    fun panelBg(): Color = UIUtil.getPanelBackground()
+
+    /**
+     * 面板底色向文字色轻微混合后的主题同色系底色：
+     * 用于图表面板头部等需要与背景稍作区分的位置，明暗主题下都沿用当前主题色系。
+     */
+    fun panelBgTint(ratio: Double): Color {
+        val bg = resolve(UIUtil.getPanelBackground())
+        val fg = resolve(UIManager.getColor("Label.foreground") ?: UIUtil.getLabelForeground())
+        return blend(bg, fg, ratio)
+    }
 
     /** JBColor/动态色按当前主题解析成固定 RGB */
     fun resolve(c: Color): Color = Color(c.red, c.green, c.blue)

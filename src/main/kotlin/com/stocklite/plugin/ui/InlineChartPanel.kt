@@ -42,6 +42,10 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
         /** 日内基准重取间隔：均价累计与漏掉的分钟都靠它补齐 */
         private const val BASE_REFRESH_MS = 60_000L
+
+        /** 头部/周期栏底色相对面板背景的混合比例：轻区分层次又保持同色系 */
+        private const val HEADER_TINT = 0.07
+        private const val PERIOD_BAR_TINT = 0.03
     }
 
     private var chartBrowser: CefChartBrowser? = null
@@ -90,6 +94,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     private val infoLabel     = JLabel("", SwingConstants.LEFT)
     private val closeBtn      = JButton("✕")
     private val browserHolder = JPanel(BorderLayout())
+    private val header        = JPanel(BorderLayout())
     private val periodBar     = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
 
     // Period toggle buttons
@@ -118,7 +123,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     )
 
     private val minuteCombo: JComboBox<MinuteItem> = JComboBox(minuteItems.toTypedArray()).apply {
-        background = UiTheme.BG
+        background = UiTheme.panelBgTint(PERIOD_BAR_TINT)
         foreground = UiTheme.TEXT_FG
         font = font.deriveFont(11f)
         preferredSize = Dimension(74, 22)
@@ -134,7 +139,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                 val placeholder = (value as? MinuteItem)?.period == null
                 lbl.font = lbl.font.deriveFont(11f)
                 lbl.isOpaque = true
-                lbl.background = if (isSelected) UiTheme.BG_SEL else UiTheme.BG
+                lbl.background = if (isSelected) UiTheme.BG_SEL else UiTheme.panelBgTint(PERIOD_BAR_TINT)
                 lbl.foreground = when {
                     !minuteComboEnabled -> UiTheme.FG_OFF
                     placeholder -> UiTheme.DIM_FG
@@ -161,10 +166,8 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         })
 
         // ── 标题栏 ──
-        val header = JPanel(BorderLayout()).apply {
-            background = UiTheme.BG_ALT
-            border = BorderFactory.createEmptyBorder(4, 10, 4, 4)
-        }
+        header.background = UiTheme.panelBgTint(HEADER_TINT)
+        header.border = BorderFactory.createEmptyBorder(4, 10, 4, 4)
         infoLabel.font = infoLabel.font.deriveFont(12f)
         closeBtn.apply {
             preferredSize = Dimension(26, 26)
@@ -176,8 +179,11 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         }
 
         // ── 周期切换栏 ──
-        periodBar.background = UiTheme.BG
-        periodBar.border = BorderFactory.createEmptyBorder(0, 6, 0, 6)
+        periodBar.background = UiTheme.panelBgTint(PERIOD_BAR_TINT)
+        periodBar.border = BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(0, 0, 1, 0, UiTheme.BORDER),
+            BorderFactory.createEmptyBorder(0, 6, 0, 6)
+        )
         periodBtns.forEach { (key, btn) ->
             btn.apply {
                 isBorderPainted = false; isContentAreaFilled = false; isFocusPainted = false
@@ -357,6 +363,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
      */
     private fun onThemeChanged() {
         SwingUtilities.invokeLater {
+            applyHeaderColors()
             if (currentSymbol.isNotEmpty()) refreshHeader()
             if (!isVisible || currentSymbol.isEmpty()) return@invokeLater
             if (currentSymbol == "__pnl__") {
@@ -371,6 +378,17 @@ class InlineChartPanel : JPanel(BorderLayout()) {
                 loadCurrentPeriod()
             }
         }
+    }
+
+    /** 头部/周期栏按当前主题重算同色系底色，随 IDE 主题切换刷新 */
+    private fun applyHeaderColors() {
+        header.background = UiTheme.panelBgTint(HEADER_TINT)
+        val barBg = UiTheme.panelBgTint(PERIOD_BAR_TINT)
+        periodBar.background = barBg
+        minuteCombo.background = barBg
+        minuteCombo.repaint()
+        header.repaint()
+        periodBar.repaint()
     }
 
     /** A 股分时：每 3 秒用分笔刷新正在形成的那根分钟线（整日仍是 1 分钟 K）；美股/港股无分笔源，30 秒拉一次分钟基准 */
