@@ -1038,6 +1038,39 @@ object L10n {
     val ttLimitDiffHint    get() = s("同花顺等软件通常含 ST 股，家数可能更多",
                                       "Other apps (e.g. THS) usually include ST stocks, so counts may be higher")
 
+    // ── 涨跌分布（点击「涨跌家数 / 涨停跌停」展开） ──
+    val lblDistTitle       get() = s("涨跌分布", "Distribution")
+    fun distDateLine(date: String) = s("数据日期 $date", "Data date $date")
+    val distLoading        get() = s("分布数据加载中…", "Loading distribution…")
+    val distFailed         get() = s("分布数据获取失败，稍后自动重试", "Distribution unavailable, retrying")
+    val distEmpty          get() = s("暂无个股", "No stocks")
+    val distChipTip        get() = s("点击查看涨跌分布", "Click to view the up/down distribution")
+    val distScopeTip       get() = s("分段家数：东方财富涨跌分布（沪深A股，不含北交所）；涨停/跌停家数取涨停池/跌停池封板口径",
+                                      "Segment counts: EastMoney distribution (Shanghai/Shenzhen A-shares, excluding BSE); limit counts from the limit-up / limit-down pools")
+    /** 卡片 11 段标签：从上到下依次为涨停 → 跌停 */
+    val distBandLabels: List<String>
+        get() = listOf(
+            s("涨停", "Limit up"), ">7%", s("7~5%", "7-5%"), s("5~2%", "5-2%"), s("2~0%", "2-0%"),
+            s("平", "Flat"),
+            s("0~2%", "0-2%"), s("2~5%", "2-5%"), s("5~7%", "5-7%"), ">7%", s("跌停", "Limit down")
+        )
+    fun distUpTotal(n: Int)   = s("涨 $n 家", "$n up")
+    fun distDownTotal(n: Int) = s("跌 $n 家", "$n down")
+    fun distListBtnUp(n: Int)   = s("涨停 $n 家", "Limit up $n")
+    fun distListBtnDown(n: Int) = s("跌停 $n 家", "Limit down $n")
+    fun distStreakUp(n: Int)   = s("${n}板", "${n} boards")
+    fun distStreakDown(n: Int) = s("${n}天", "${n} days")
+    val colDistStreakUp    get() = s("连板", "Streak")
+    val colDistStreakDown  get() = s("连跌天数", "Down days")
+    val colSealFund        get() = s("封单资金", "Seal")
+    val colSector          get() = s("行业", "Industry")
+    fun distFirstSeal(t: String)  = s("首次封板 $t", "First sealed $t")
+    fun distLastSeal(t: String)   = s("最后封板 $t", "Last sealed $t")
+    fun distBreakCount(n: Int)    = s("炸板 $n 次", "$n times broken")
+    fun distOpenCount(n: Int)     = s("开板 $n 次", "$n times opened")
+    fun distStockLimitUp(n: Int)  = s("$n 连板", "$n boards")
+    fun distStockLimitDown(n: Int) = s("连续 $n 天跌停", "$n days limit-down")
+
     val btnBatchImport     get() = s("批量导入", "Batch Import")
     val dlgBatchImport     get() = s("批量导入股票", "Batch Import Stocks")
     val biPasteHint        get() = s("粘贴股票文本（代码 / 名称 / 名称+代码，支持简称与拼音首字母，覆盖 A 股、港股、美股；支持换行、逗号、顿号、分号、空格分隔；全大写视为美股代码）：",

@@ -2723,6 +2723,104 @@ object MarketDataService {
         return null
     }
 
+    // ── 涨跌分布（涨跌幅分段家数）+ 涨停/跌停个股明细 ──
+    // 注：distributionCache / limitPoolCaches 声明在下方缓存区（TTL 常量之后），保证初始化顺序
+
+    /**
+     * A股涨跌分布（东财 push2ex `getTopicZDFenBu`）。接口不接受日期参数，返回最近一个有数据的
+     * 交易日（qdate），盘前/周末即上一交易日，因此非交易时段同样可用；家数全部由接口给出。
+     */
+    fun getMarketDistribution(force: Boolean = false): MarketDistribution? =
+        distributionCache.getOrFetch(force) { fetchMarketDistribution() }
+
+    private fun fetchMarketDistribution(): MarketDistribution? {
+        val raw = HttpUtil.get(
+            "https://push2ex.eastmoney.com/getTopicZDFenBu?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt",
+            referer = "https://quote.eastmoney.com/", label = "涨跌分布"
+        ) ?: return null
+        return parseMarketDistribution(raw)
+    }
+
+    internal fun parseMarketDistribution(raw: String): MarketDistribution? = try {
+        val data = JSONObject(raw).optJSONObject("data") ?: return null
+        val arr = data.optJSONArray("fenbu") ?: return null
+        val date = data.optString("qdate", "").takeIf { it.matches(Regex("""\d{8}""")) } ?: return null
+        val buckets = HashMap<Int, Int>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            // 每项形如 {"-11":65}：键即桶编号
+            val key = item.keys().asSequence().firstOrNull()?.toIntOrNull() ?: continue
+            buckets[key] = item.optInt(key.toString(), 0)
+        }
+        if (buckets.isEmpty()) null else MarketDistribution(date, buckets)
+    } catch (_: Exception) { null }
+
+    /**
+     * 涨停/跌停个股明细（东财涨停池 / 跌停池）。
+     * @param up true=涨停池，false=跌停池
+     * @param date 交易日 yyyyMMdd，取涨跌分布的 qdate，保证分段家数与明细属于同一交易日
+     */
+    fun getLimitPool(up: Boolean, date: String, force: Boolean = false): LimitPool? =
+        limitPoolCaches.computeIfAbsent("${if (up) "ZT" else "DT"}|$date") {
+            StaleCache(BREADTH_FRESH_TTL, BREADTH_STALE_TTL)
+        }.getOrFetch(force) { fetchLimitPool(up, date) }
+
+    private fun fetchLimitPool(up: Boolean, date: String): LimitPool? {
+        val type = if (up) "ZTPool" else "DTPool"
+        // 涨停按首次封板时间升序、跌停按封单资金升序，与东财专题页一致
+        val sort = if (up) "fbt:asc" else "fund:asc"
+        val raw = HttpUtil.get(
+            "https://push2ex.eastmoney.com/getTopic$type?ut=7eea3edcaed734bea9cbfc24409ed989" +
+                "&dpt=wz.ztzt&Pageindex=0&pagesize=500&sort=$sort&date=$date",
+            referer = "https://quote.eastmoney.com/", label = if (up) "涨停池明细" else "跌停池明细"
+        ) ?: return null
+        return parseLimitPool(raw, up)
+    }
+
+    internal fun parseLimitPool(raw: String, up: Boolean): LimitPool? = try {
+        val data = JSONObject(raw).optJSONObject("data") ?: return null
+        val arr = data.optJSONArray("pool") ?: JSONArray()
+        val stocks = (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let { parseLimitStock(it, up) }
+        }
+        LimitPool(count = data.optInt("tc", stocks.size), stocks = stocks)
+    } catch (_: Exception) { null }
+
+    private fun parseLimitStock(o: JSONObject, up: Boolean): LimitStock? {
+        val code = o.optString("c", "")
+        val name = o.optString("n", "")
+        if (code.length != 6 || name.isEmpty()) return null
+        val symbol = when {
+            // 北交所：43/83/87/88 老代码段与 920 新代码段
+            code.startsWith("4") || code.startsWith("8") || code.startsWith("92") -> "bj$code"
+            o.optInt("m", 0) == 1                          -> "sh$code"
+            else                                            -> "sz$code"
+        }
+        val price = o.optDouble("p", Double.NaN)
+        return LimitStock(
+            code = code,
+            symbol = symbol,
+            name = name,
+            // 池接口价格单位为 0.001 元
+            price = if (price.isFinite()) price / 1000.0 else Double.NaN,
+            changePct = o.optDouble("zdp", Double.NaN),
+            sealFund = o.optDouble("fund", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            streak = if (up) o.optInt("lbc", 1) else o.optInt("days", 1),
+            firstSeal = if (up) sealTimeOf(o.optInt("fbt", 0)) else "",
+            lastSeal = sealTimeOf(o.optInt("lbt", 0)),
+            breakCount = if (up) o.optInt("zbc", 0) else o.optInt("oc", 0),
+            sector = o.optString("hybk", ""),
+            floatCap = o.optDouble("ltsz", Double.NaN)
+        )
+    }
+
+    /** 池接口时间字段 92500 → 09:25:00；缺失（0）返回空串 */
+    private fun sealTimeOf(hhmmss: Int): String {
+        if (hhmmss <= 0) return ""
+        val s = hhmmss.toString().padStart(6, '0')
+        return "${s.substring(0, 2)}:${s.substring(2, 4)}:${s.substring(4, 6)}"
+    }
+
     /**
      * 三市成交额：新浪上证（sh000001）、深证成指（sz399001）、北证50（bj899050）字段 9（成交额，元）。
      * 三个指数的成交额字段均为所属市场全量口径（已实测：北证50成交额 = 北交所全部个股成交额之和）。
@@ -3444,6 +3542,10 @@ object MarketDataService {
     private val sectorCache   = StaleCache<Pair<List<SectorInfo>, List<SectorInfo>>>(2 * 60_000L, 5 * 60_000L)
     // 涨停生态池（连板/炸板）：盘前拿到即 T-1 定型数据；新鲜 2 分钟仅防面板多次刷新重复请求
     private val limitEcoCache = StaleCache<LimitEcosystem?>(2 * 60_000L, BREADTH_STALE_TTL)
+    // 涨跌分布段家数与涨跌停池明细：跟随大盘概览节奏刷新；池明细按"方向|交易日"分别缓存
+    private val distributionCache = StaleCache<MarketDistribution?>(BREADTH_FRESH_TTL, BREADTH_STALE_TTL)
+    private val limitPoolCaches =
+        java.util.concurrent.ConcurrentHashMap<String, StaleCache<LimitPool?>>()
 
     data class BreadthDataTimes(
         val advDec: Long,      // 涨跌家数

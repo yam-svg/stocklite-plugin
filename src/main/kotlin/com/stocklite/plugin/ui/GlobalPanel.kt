@@ -10,12 +10,16 @@ import com.stocklite.plugin.service.ForecastService
 import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.service.PortfolioWatcherService
 import com.stocklite.plugin.state.GlobalIndexQuote
+import com.stocklite.plugin.state.LimitPool
+import com.stocklite.plugin.state.LimitStock
 import com.stocklite.plugin.state.MarketBreadthData
+import com.stocklite.plugin.state.MarketDistribution
 import com.stocklite.plugin.state.PreOpenForecast
 import com.stocklite.plugin.state.SectorPct
 import com.stocklite.plugin.state.SentimentSnapshot
 import com.stocklite.plugin.state.StatusBarCarouselData
 import com.stocklite.plugin.state.StockliteState
+import com.stocklite.plugin.ui.common.MarketDistChart
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
 import com.stocklite.plugin.ui.common.UiTheme
@@ -147,6 +151,104 @@ class GlobalPanel : JPanel(BorderLayout()),
         border = BorderFactory.createEmptyBorder(4, 8, 4, 8)
     }
 
+    // ── 涨跌分布卡片（点「涨跌家数 / 涨停跌停」chip 展开） ──────────────
+
+    private var distVisible = false
+    private var distLoading = false
+    private var distData: MarketDistribution? = null
+    /** 池明细所属交易日：与分布日期不一致时先清空，避免展示错日期的个股 */
+    private var distPoolDate: String? = null
+    private var distUpPool: LimitPool? = null
+    private var distDownPool: LimitPool? = null
+    /** 当前展开的明细方向：null=未展开，true=涨停，false=跌停 */
+    private var distListUp: Boolean? = null
+    /** 已套用列结构的方向：方向切换时才重建表头（连板/连跌天数），其余刷新只更新数据 */
+    private var distAppliedUp: Boolean? = null
+    private var distRows: List<LimitStock> = emptyList()
+    /** 请求代次：收起/重新展开时丢弃在途旧结果 */
+    private var distSeq = 0
+
+    private val distChart = MarketDistChart()
+    private val distTitleLbl = JLabel().apply {
+        font = font.deriveFont(Font.BOLD, 11f); foreground = UiTheme.TEXT_FG
+    }
+    private val distInfoLbl = JLabel().apply { font = font.deriveFont(10f); foreground = UiTheme.DIM_FG }
+    private val distUpTotalLbl = JLabel().apply { font = font.deriveFont(10f) }
+    private val distDownTotalLbl = JLabel().apply { font = font.deriveFont(10f) }
+    private val distUpBtn = distLinkButton(true)
+    private val distDownBtn = distLinkButton(false)
+    private val distCloseBtn = JButton("✕").apply {
+        font = font.deriveFont(11f)
+        isContentAreaFilled = false
+        isBorderPainted = false
+        isFocusPainted = false
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        addActionListener { toggleDistPanel() }
+    }
+    private val distListRow = JPanel(FlowLayout(FlowLayout.LEFT, 10, 0)).apply {
+        alignmentX = Component.LEFT_ALIGNMENT
+        border = BorderFactory.createEmptyBorder(2, 0, 2, 0)
+    }
+
+    private data class DistCol(val key: String, val title: String, val type: QuoteColumnType)
+
+    private val distCols get() = listOf(
+        DistCol("name",      L10n.colName,      QuoteColumnType.PLAIN),
+        DistCol("symbol",    L10n.colSymbol,    QuoteColumnType.PLAIN),
+        DistCol("changePct", L10n.colChangePct, QuoteColumnType.PCT),
+        DistCol("streak",    if (distListUp == false) L10n.colDistStreakDown else L10n.colDistStreakUp,
+                QuoteColumnType.PLAIN),
+        DistCol("sealFund",  L10n.colSealFund,  QuoteColumnType.PLAIN),
+        DistCol("sector",    L10n.colSector,    QuoteColumnType.PLAIN)
+    )
+
+    private val distTableModel = object : AbstractTableModel() {
+        override fun getRowCount()           = distRows.size
+        override fun getColumnCount()        = distCols.size
+        override fun getColumnName(col: Int) = distCols[col].title
+        override fun isCellEditable(r: Int, c: Int) = false
+        override fun getColumnClass(col: Int): Class<*> =
+            if (distCols[col].type == QuoteColumnType.PCT) Double::class.java else String::class.java
+        override fun getValueAt(row: Int, col: Int): Any? {
+            val s = distRows.getOrNull(row) ?: return null
+            return when (distCols[col].key) {
+                "name"      -> StealthName.display(s.name)
+                "symbol"    -> s.symbol
+                "changePct" -> s.changePct.takeIf { it.isFinite() }
+                "streak"    -> if (distListUp == false) L10n.distStreakDown(s.streak)
+                               else L10n.distStreakUp(s.streak)
+                "sealFund"  -> fmtYuanBig(s.sealFund)
+                "sector"    -> StealthName.display(s.sector)
+                else        -> ""
+            }
+        }
+    }
+
+    private val distTable = object : JBTable(distTableModel) {
+        // 行悬浮提示：封板时间/炸板次数/流通市值等明细列放不下的信息
+        override fun getToolTipText(e: MouseEvent): String? {
+            val viewRow = rowAtPoint(e.point).takeIf { it >= 0 } ?: return null
+            val modelRow = try { convertRowIndexToModel(viewRow) } catch (_: Exception) { -1 }
+            val s = distRows.getOrNull(modelRow) ?: return null
+            return distStockTip(s)
+        }
+    }
+    private val distTableScroll = JBScrollPane(distTable)
+    private val distTableWrap = JPanel(BorderLayout()).apply {
+        alignmentX = Component.LEFT_ALIGNMENT
+        add(distTableScroll, BorderLayout.CENTER)
+        preferredSize = Dimension(10, 190)
+        maximumSize = Dimension(Int.MAX_VALUE, 190)
+        isVisible = false
+    }
+
+    private val distPanel = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        alignmentX = Component.LEFT_ALIGNMENT
+        border = BorderFactory.createEmptyBorder(6, 0, 2, 0)
+        isVisible = false
+    }
+
     private lateinit var titleLbl:    JLabel
     private lateinit var refreshBtn:  JButton
     private lateinit var filterField: SearchTextField
@@ -186,6 +288,7 @@ class GlobalPanel : JPanel(BorderLayout()),
         lastBreadth?.let { updateBreadthUI(it) }
         updateForecastUI(lastForecast)
         updateSentimentUI(lastSentiment)
+        if (distVisible) renderDist()
         renderStatus()
         revalidate(); repaint()
     }
@@ -614,6 +717,304 @@ class GlobalPanel : JPanel(BorderLayout()),
         breadthPanel.add(breadthRowForecast)
         breadthPanel.add(topSection)
         breadthPanel.add(bottomSection)
+        buildDistPanel()
+
+        // 涨跌家数 / 涨停跌停 两颗 chip 都可点开涨跌分布卡片
+        listOf(chipBreadth, chipLimits).forEach { chip ->
+            chip.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+            chip.addMouseListener(object : MouseAdapter() {
+                override fun mouseClicked(e: MouseEvent) {
+                    if (SwingUtilities.isRightMouseButton(e)) return
+                    toggleDistPanel()
+                }
+            })
+        }
+    }
+
+    // ══════════════════ 涨跌分布卡片 ══════════════════
+
+    private fun distLinkButton(up: Boolean) = JButton().apply {
+        isBorderPainted = false
+        isContentAreaFilled = false
+        isFocusPainted = false
+        font = font.deriveFont(10f)
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        border = BorderFactory.createEmptyBorder(1, 2, 1, 2)
+        addActionListener { toggleDistList(up) }
+    }
+
+    /** BoxLayout 纵向下需要固定高度且横向撑满的一行 */
+    private fun distFixedRow(content: Component, height: Int) = JPanel(BorderLayout()).apply {
+        alignmentX = Component.LEFT_ALIGNMENT
+        add(content, BorderLayout.CENTER)
+        preferredSize = Dimension(10, height)
+        maximumSize = Dimension(Int.MAX_VALUE, height)
+    }
+
+    private fun buildDistPanel() {
+        val header = JPanel(BorderLayout()).apply {
+            alignmentX = Component.LEFT_ALIGNMENT
+            add(JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
+                add(distTitleLbl); add(distInfoLbl)
+            }, BorderLayout.CENTER)
+            add(distCloseBtn, BorderLayout.EAST)
+        }
+        val totals = JPanel(BorderLayout()).apply {
+            alignmentX = Component.LEFT_ALIGNMENT
+            border = BorderFactory.createEmptyBorder(1, 1, 0, 1)
+            add(distUpTotalLbl, BorderLayout.WEST)
+            add(distDownTotalLbl, BorderLayout.EAST)
+        }
+        setupDistTable()
+        distListRow.add(distUpBtn)
+        distListRow.add(distDownBtn)
+        distChart.onSegmentClick = { i -> if (i == 0) toggleDistList(true) else if (i == 10) toggleDistList(false) }
+
+        distPanel.add(header)
+        distPanel.add(distFixedRow(distChart, distChart.preferredSize.height))
+        distPanel.add(totals)
+        distPanel.add(distListRow)
+        distPanel.add(distTableWrap)
+        breadthPanel.add(distPanel)
+    }
+
+    private fun setupDistTable() {
+        distTable.autoResizeMode = JTable.AUTO_RESIZE_ALL_COLUMNS
+        distTable.rowHeight = 22
+        distTable.fillsViewportHeight = true
+        distTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
+        centerTableHeader(distTable)
+        applyDistRenderers()
+        distTable.rowSorter = newDistSorter()
+        distTable.emptyText.text = L10n.distEmpty
+        distTable.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (SwingUtilities.isRightMouseButton(e)) return
+                val viewRow = distTable.rowAtPoint(e.point).takeIf { it >= 0 } ?: return
+                val viewCol = distTable.columnAtPoint(e.point).takeIf { it >= 0 } ?: return
+                // 单击涨跌幅列、双击任意列 → 分时图（与板块/全球页的个股点击一致）
+                val onPct = distTable.getColumnName(viewCol) == L10n.colChangePct
+                if (!onPct && e.clickCount < 2) return
+                val modelRow = try { distTable.convertRowIndexToModel(viewRow) } catch (_: Exception) { -1 }
+                val s = distRows.getOrNull(modelRow) ?: return
+                chartPanel.showChart(
+                    displayName   = StealthName.display(s.name),
+                    displaySymbol = s.symbol,
+                    changePercent = if (s.changePct.isFinite()) s.changePct else 0.0,
+                    prevClose     = 0.0,
+                    fetchData     = { ChartDataService.getStockIntraday(s.symbol) },
+                    market        = "CN"
+                )
+            }
+            override fun mousePressed(e: MouseEvent)  { if (SwingUtilities.isRightMouseButton(e)) showDistStockMenu(e) }
+            override fun mouseReleased(e: MouseEvent) { if (SwingUtilities.isRightMouseButton(e)) showDistStockMenu(e) }
+        })
+        distTable.addMouseMotionListener(object : MouseMotionAdapter() {
+            override fun mouseMoved(e: MouseEvent) {
+                val col = distTable.columnAtPoint(e.point)
+                val onPct = col >= 0 && distTable.getColumnName(col) == L10n.colChangePct
+                distTable.cursor = if (onPct)
+                    Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) else Cursor.getDefaultCursor()
+            }
+        })
+    }
+
+    private fun applyDistRenderers() {
+        distCols.forEachIndexed { i, col -> distTable.viewColumn(i)?.cellRenderer = QuoteRenderer(col.type) }
+        distTable.viewColumn(0)?.preferredWidth = 92
+        distTable.viewColumn(1)?.preferredWidth = 64
+        distTable.viewColumn(2)?.preferredWidth = 58
+        distTable.viewColumn(3)?.preferredWidth = 44
+        distTable.viewColumn(4)?.preferredWidth = 60
+        distTable.viewColumn(5)?.preferredWidth = 64
+    }
+
+    private fun newDistSorter() = TriStateRowSorter(distTableModel).also { s ->
+        s.setComparator(2, TriStateRowSorter.numericComparator)
+    }
+
+    private fun showDistStockMenu(e: MouseEvent) {
+        val viewRow = distTable.rowAtPoint(e.point).takeIf { it >= 0 } ?: return
+        distTable.setRowSelectionInterval(viewRow, viewRow)
+        val modelRow = try { distTable.convertRowIndexToModel(viewRow) } catch (_: Exception) { -1 }
+        val s = distRows.getOrNull(modelRow) ?: return
+        val popup = JPopupMenu()
+        popup.add(JMenuItem(L10n.btnOpenBrowser).also { mi ->
+            mi.addActionListener { BrowserUtil.browse(distStockUrl(s.symbol)) } })
+        popup.add(JMenuItem(L10n.btnCopyName).also { mi ->
+            mi.addActionListener {
+                Toolkit.getDefaultToolkit().systemClipboard.setContents(
+                    StringSelection(StealthName.display(s.name)), null)
+            } })
+        popup.add(JMenuItem(L10n.btnCopySymbol).also { mi ->
+            mi.addActionListener {
+                Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(s.code), null)
+            } })
+        popup.show(distTable, e.x, e.y)
+    }
+
+    private fun distStockUrl(symbol: String): String = if (symbol.startsWith("bj"))
+        "https://quote.eastmoney.com/bj/${symbol.removePrefix("bj")}.html"
+    else
+        "https://quote.eastmoney.com/${symbol.uppercase()}.html"
+
+    /** 行悬浮提示：封板时间、炸板次数、流通市值等明细列放不下的信息 */
+    private fun distStockTip(s: LimitStock): String {
+        val sb = StringBuilder("<html><b>${StealthName.display(s.name)}</b> ${s.code}")
+        if (s.sector.isNotBlank())
+            sb.append("<br/>${L10n.colSector}：${StealthName.display(s.sector)}")
+        sb.append("<br/>").append(
+            if (distListUp == false) L10n.distStockLimitDown(s.streak) else L10n.distStockLimitUp(s.streak))
+        if (s.firstSeal.isNotEmpty()) sb.append("<br/>").append(L10n.distFirstSeal(s.firstSeal))
+        if (s.lastSeal.isNotEmpty()) sb.append("<br/>").append(L10n.distLastSeal(s.lastSeal))
+        if (s.breakCount > 0)
+            sb.append("<br/>").append(
+                if (distListUp == false) L10n.distOpenCount(s.breakCount) else L10n.distBreakCount(s.breakCount))
+        sb.append("<br/>${L10n.colSealFund}：${fmtYuanBig(s.sealFund)}")
+        if (s.floatCap.isFinite() && s.floatCap > 0)
+            sb.append("<br/>${L10n.detailFloatCap}：${fmtYuanBig(s.floatCap)}")
+        return sb.append("</html>").toString()
+    }
+
+    private fun toggleDistPanel() {
+        distVisible = !distVisible
+        distPanel.isVisible = distVisible
+        if (distVisible) {
+            if (distData == null) distLoading = true
+            renderDist()
+            refreshDistAsync()
+        } else {
+            distSeq++   // 收起后丢弃在途结果，避免已隐藏的卡片被写数据
+        }
+        breadthPanel.revalidate()
+        breadthPanel.repaint()
+        centerStack.revalidate()
+    }
+
+    /** 点涨停/跌停（柱或按钮）切换个股明细；再次点击同一方向则收起 */
+    private fun toggleDistList(up: Boolean) {
+        distListUp = if (distListUp == up) null else up
+        // 明细缺失（接口失败/首次点击）时补抓一次
+        if (distListUp != null && (if (up) distUpPool == null else distDownPool == null)) refreshDistAsync()
+        syncDistList()
+    }
+
+    /** 只在卡片展开时随大盘概览节奏刷新；接口自带 60 秒新鲜度，不会逐拍请求 */
+    private fun refreshDistAsync(force: Boolean = false) {
+        if (!distVisible) return
+        val seq = ++distSeq
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val dist = try { MarketDataService.getMarketDistribution(force) } catch (_: Exception) { null }
+            // 明细池按分布接口的 qdate 取，保证柱状图与个股列表同一天
+            val up = dist?.let { d ->
+                try { MarketDataService.getLimitPool(true, d.date, force) } catch (_: Exception) { null }
+            }
+            val down = dist?.let { d ->
+                try { MarketDataService.getLimitPool(false, d.date, force) } catch (_: Exception) { null }
+            }
+            SwingUtilities.invokeLater {
+                if (seq != distSeq || !distVisible) return@invokeLater
+                distLoading = false
+                if (dist != null) {
+                    if (dist.date != distPoolDate) {
+                        distPoolDate = dist.date
+                        distUpPool = null
+                        distDownPool = null
+                    }
+                    // 单项失败时保留同日期的上次成功值，不清空已展示的明细
+                    up?.let { distUpPool = it }
+                    down?.let { distDownPool = it }
+                    distData = dist
+                }
+                renderDist()
+            }
+        }
+    }
+
+    private fun renderDist() {
+        val scheme = StockliteState.getInstance().colorScheme
+        // 涨跌幅颜色选「无颜色」（或隐秘模式）时接口返回 null：不做红绿兜底，
+        // 两侧统一用正文色，图表自动进入单色模式，仅靠亮度与标签区分方向
+        val textColor = table.foreground ?: UiTheme.TEXT_FG
+        val upColor = QuoteRenderer.positiveColor(scheme)
+        val dnColor = QuoteRenderer.negativeColor(scheme)
+        val upHex = colorHex(upColor ?: textColor)
+        val dnHex = colorHex(dnColor ?: textColor)
+
+        distChart.setPalette(upColor, dnColor, textColor, UiTheme.DIM_FG)
+        distTitleLbl.text = L10n.lblDistTitle
+
+        val d = distData
+        if (d == null) {
+            distChart.setSegments(emptyList())
+            distChart.setRatio(0, 0, 0)
+            distInfoLbl.text = if (distLoading) L10n.distLoading else L10n.distFailed
+            distInfoLbl.toolTipText = "<html>${L10n.distScopeTip}</html>"
+            distUpTotalLbl.text = ""
+            distDownTotalLbl.text = ""
+        } else {
+            val bands = d.bands(distUpPool?.count, distDownPool?.count)
+            distChart.setSegments(L10n.distBandLabels.mapIndexed { i, label ->
+                MarketDistChart.Segment(label, bands[i], clickable = i == 0 || i == 10)
+            })
+            // 涨/平/跌合计与比例条取涨跌家数接口值（含北交所），与柱状图沪深口径的差异在提示里说明
+            val b = lastBreadth
+            if (b?.upCount != null && b.downCount != null && b.flatCount != null) {
+                distChart.setRatio(b.upCount, b.flatCount, b.downCount)
+                distUpTotalLbl.text = "<html><b style='color:$upHex'>${L10n.distUpTotal(b.upCount)}</b></html>"
+                distDownTotalLbl.text = "<html><b style='color:$dnHex'>${L10n.distDownTotal(b.downCount)}</b></html>"
+            } else {
+                distChart.setRatio(0, 0, 0)
+                distUpTotalLbl.text = ""
+                distDownTotalLbl.text = ""
+            }
+            distInfoLbl.text = L10n.distDateLine(d.dateLabel)
+            distInfoLbl.toolTipText = "<html>${L10n.distScopeTip}</html>"
+        }
+        syncDistList()
+    }
+
+    /** 同步明细表数据/可见性与两个切换按钮的文案（纯 UI 同步，不发请求） */
+    private fun syncDistList() {
+        val up = distListUp
+        distRows = when (up) {
+            true  -> distUpPool?.stocks ?: emptyList()
+            false -> distDownPool?.stocks ?: emptyList()
+            else  -> emptyList()
+        }
+        // 连板 / 连跌天数 列标题随方向变化，只有方向切换时才重建表头（否则每次刷新都会重置排序）
+        if (distAppliedUp != up) {
+            distAppliedUp = up
+            distTableModel.fireTableStructureChanged()
+            applyDistRenderers()
+            distTable.rowSorter = newDistSorter()
+        } else {
+            distTableModel.fireTableDataChanged()
+        }
+        distTable.emptyText.text = when {
+            up == true  && distUpPool == null   -> L10n.distLoading
+            up == false && distDownPool == null -> L10n.distLoading
+            else                                -> L10n.distEmpty
+        }
+        distTableWrap.isVisible = up != null
+        distListRow.isVisible = distData != null
+
+        val bands = distData?.bands(distUpPool?.count, distDownPool?.count)
+        fun btnText(active: Boolean, text: String) = (if (active) "▾ " else "▸ ") + text
+        distUpBtn.text = btnText(up == true,
+            L10n.distListBtnUp(distUpPool?.count ?: bands?.getOrNull(0) ?: 0))
+        distDownBtn.text = btnText(up == false,
+            L10n.distListBtnDown(distDownPool?.count ?: bands?.getOrNull(10) ?: 0))
+        val scheme = StockliteState.getInstance().colorScheme
+        val btnFg = table.foreground ?: UiTheme.TEXT_FG
+        distUpBtn.foreground = QuoteRenderer.positiveColor(scheme) ?: btnFg
+        distDownBtn.foreground = QuoteRenderer.negativeColor(scheme) ?: btnFg
+        distUpBtn.font = distUpBtn.font.deriveFont(if (up == true) Font.BOLD else Font.PLAIN, 10f)
+        distDownBtn.font = distDownBtn.font.deriveFont(if (up == false) Font.BOLD else Font.PLAIN, 10f)
+
+        distPanel.revalidate()
+        distPanel.repaint()
+        breadthPanel.revalidate()
     }
 
     private fun startBreadthTimer() {
@@ -627,6 +1028,8 @@ class GlobalPanel : JPanel(BorderLayout()),
 
     private fun fetchBreadthAsync() {
         if (!windowVisible) return
+        // 分布卡片展开时跟随大盘概览节奏刷新（接口自带 60s 新鲜度，未过期不发请求）
+        refreshDistAsync()
         ApplicationManager.getApplication().executeOnPooledThread {
             // 兜底 try：任一数据源/结算/研判环节抛出异常都不能让本轮静默夭折——
             // 没有兜底时一次异常即整块大盘概览停止更新，且 20 秒定时器会反复撞在同一异常上
@@ -782,7 +1185,8 @@ class GlobalPanel : JPanel(BorderLayout()),
             if (d.upCount != null && d.downCount != null && d.flatCount != null)
                 "<html>${L10n.lblAdvanceDecline} <b style='color:$up'>↑${d.upCount}</b> <b style='color:$dn'>↓${d.downCount}</b> ${d.flatCount}</html>"
             else "${L10n.lblAdvanceDecline} --"
-        chipBreadth.toolTipText = dataTimeTooltip(times.advDec)
+        // 两颗 chip 都可点开涨跌分布卡片，提示里带上入口说明
+        chipBreadth.toolTipText = distChipTooltip(dataTimeTooltip(times.advDec))
 
         chipLimits.text =
             if (d.limitUpCount != null && d.limitDownCount != null)
@@ -797,8 +1201,9 @@ class GlobalPanel : JPanel(BorderLayout()),
                     "<br/>${L10n.ttLimitScope}" +
                     "<br/>· ${L10n.ttLimitSealedOnly}" +
                     "<br/>· ${L10n.ttLimitDiffHint}" +
-                    "<br/><span style='color:$dim'>${dataTimeHtml(times.limits)}</span></html>"
-            else dataTimeTooltip(times.limits)
+                    "<br/><span style='color:$dim'>${dataTimeHtml(times.limits)}</span>" +
+                    "<br/>${L10n.distChipTip}</html>"
+            else distChipTooltip(dataTimeTooltip(times.limits))
 
         chipCapTier.text =
             if (d.largeCapPct != null && d.midCapPct != null && d.smallCapPct != null) "<html>" +
@@ -875,6 +1280,8 @@ class GlobalPanel : JPanel(BorderLayout()),
         val sectorTimeTooltip = dataTimeTooltip(times.sector)
         updateSectorCells(topSectorCells, d.topSectors, up, dn, sectorTimeTooltip)
         updateSectorCells(bottomSectorCells, d.bottomSectors, up, dn, sectorTimeTooltip)
+        // 分布卡片的涨/平/跌合计与比例条取自这里的数据，需随之重绘
+        if (distVisible) renderDist()
     }
 
     private fun updateSectorCells(cells: List<JLabel>, sectors: List<SectorPct>,
@@ -993,6 +1400,11 @@ class GlobalPanel : JPanel(BorderLayout()),
         val body = dataTimeHtml(ts)
         return if (body.contains("<b")) "<html>$body</html>" else body
     }
+
+    /** 涨跌家数 / 涨跌停 chip 的悬浮提示：数据时间 + 分布卡片入口说明 */
+    private fun distChipTooltip(base: String): String =
+        if (base.startsWith("<html>")) base.replace("</html>", "<br/>${L10n.distChipTip}</html>")
+        else "<html>$base<br/>${L10n.distChipTip}</html>"
 
     private fun configuredBaseMs(): Int =
         (StockliteState.getInstance().refreshIntervalGlobal * 1000).coerceAtLeast(MIN_INTERVAL_MS)

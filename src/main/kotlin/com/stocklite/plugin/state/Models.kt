@@ -333,6 +333,66 @@ data class MarketBreadthData(
 )
 
 /**
+ * A股涨跌分布（东财 push2ex `getTopicZDFenBu`）。
+ * 接口按 1% 粒度返回 23 个桶：-11…-1、0、1…11，正数第 k 桶为涨幅 (k-1, k]%，负数为跌幅，
+ * 0 为平盘，±11 为涨跌停桶。
+ * @param date 数据归属交易日 yyyyMMdd（即接口 qdate；盘前/周末为非交易日时自动是上一交易日）
+ * @param buckets 桶编号 → 该区间家数
+ */
+data class MarketDistribution(val date: String, val buckets: Map<Int, Int>) {
+
+    /** 展示用日期 yyyy-MM-dd */
+    val dateLabel: String
+        get() = if (date.length == 8) "${date.take(4)}-${date.substring(4, 6)}-${date.substring(6)}" else date
+
+    private fun b(key: Int) = buckets[key] ?: 0
+
+    /**
+     * 卡片 11 段家数：涨停 / >7% / 7~5% / 5~2% / 2~0% / 平 / 0~2% / 2~5% / 5~7% / >7% / 跌停。
+     * 仅把接口返回的相邻 1% 桶相加，不做个股级统计；涨跌停优先取涨跌停池家数
+     * （封板口径权威值），未取到时回落到接口的 ±11 桶值。
+     */
+    fun bands(limitUp: Int? = null, limitDown: Int? = null): List<Int> = listOf(
+        limitUp ?: b(11),
+        b(8) + b(9) + b(10),
+        b(6) + b(7),
+        b(3) + b(4) + b(5),
+        b(1) + b(2),
+        b(0),
+        b(-1) + b(-2),
+        b(-3) + b(-4) + b(-5),
+        b(-6) + b(-7),
+        b(-8) + b(-9) + b(-10),
+        limitDown ?: b(-11)
+    )
+}
+
+/** 涨停/跌停个股一行（东财 涨停池 / 跌停池） */
+data class LimitStock(
+    val code: String,
+    val symbol: String,       // sh/sz/bj + 6 位代码
+    val name: String,
+    val price: Double,        // 元
+    val changePct: Double,    // %
+    /** 封单资金（元），涨停为买一封单、跌停为卖一封单 */
+    val sealFund: Double,
+    /** 涨停：连板数；跌停：连续跌停天数 */
+    val streak: Int,
+    /** 涨停：首次封板时间 HH:mm:ss；跌停无此字段为空串 */
+    val firstSeal: String,
+    /** 最后封板 / 最后跌停时间 HH:mm:ss */
+    val lastSeal: String,
+    /** 涨停：炸板次数；跌停：开板次数 */
+    val breakCount: Int,
+    val sector: String,
+    /** 流通市值（元） */
+    val floatCap: Double
+)
+
+/** 涨停/跌停池：count 为接口 tc（家数权威值），stocks 为明细 */
+data class LimitPool(val count: Int, val stocks: List<LimitStock>)
+
+/**
  * 股指期货会员持仓龙虎榜快照（中金所官方数据，东方财富镜像）。
  * 统计口径：四大期指（IH/IF/IC/IM）全部合约月份合计，与东财"品种合计"口径一致，非仅主力合约。
  * @param tradeDate 数据对应的交易日"MM-dd"，非当日说明当日尚未收盘结算、仍是上一交易日数据
