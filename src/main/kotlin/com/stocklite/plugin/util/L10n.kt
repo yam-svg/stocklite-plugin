@@ -937,8 +937,8 @@ object L10n {
 
     val btnBatchImport     get() = s("批量导入", "Batch Import")
     val dlgBatchImport     get() = s("批量导入股票", "Batch Import Stocks")
-    val biPasteHint        get() = s("粘贴股票文本（代码 / 名称 / 名称+代码，支持换行、逗号、顿号、分号、空格分隔；全大写视为美股代码）：",
-                                     "Paste stock text (code / name / name+code, separated by newlines, commas, semicolons or spaces; ALL-CAPS tokens are treated as US tickers):")
+    val biPasteHint        get() = s("粘贴股票文本（代码 / 名称 / 名称+代码，支持简称与拼音首字母，覆盖 A 股、港股、美股；支持换行、逗号、顿号、分号、空格分隔；全大写视为美股代码）：",
+                                     "Paste stock text (code / name / name+code, supports abbreviations and pinyin initials for CN/HK/US stocks; separated by newlines, commas, semicolons or spaces; ALL-CAPS tokens are treated as US tickers):")
     val biParse            get() = s("解析并校验", "Parse & Validate")
     val biSelectAllValid   get() = s("全选有效", "Select Valid")
     val biClearAll         get() = s("全不选", "Clear")

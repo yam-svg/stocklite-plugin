@@ -1,5 +1,6 @@
 package com.stocklite.plugin.service
 
+import com.github.promeg.pinyinhelper.Pinyin
 import com.stocklite.plugin.state.*
 import com.stocklite.plugin.util.HttpUtil
 import com.stocklite.plugin.util.L10n
@@ -29,6 +30,26 @@ object MarketDataService {
     /** 同花顺情绪指数（THS 自有板块 883404）。只有同花顺行情源，无新浪/东财/Yahoo 对应代码 */
     const val THS_SENTIMENT_SYMBOL = "883404.THS"
     const val THS_SENTIMENT_URL = "https://d.10jqka.com.cn/v6/realhead/48_883404/last.js"
+
+    // ── 同花顺自有指数（{code}.THS）：881 行业 / 883 特色 / 885·886 概念，行情走 10jqka 公开接口 ──
+    private const val THS_REFERER = "https://q.10jqka.com.cn/"
+    private const val THS_BASE = "https://d.10jqka.com.cn/v6"
+
+    fun isThsSymbol(symbol: String): Boolean =
+        symbol.trim().endsWith(".THS", ignoreCase = true)
+
+    /** 从 {code}.THS 提取 6 位数字代码；非 THS 格式返回 null */
+    fun thsCodeOf(symbol: String): String? {
+        val s = symbol.trim()
+        if (!s.endsWith(".THS", ignoreCase = true)) return null
+        return s.dropLast(4).takeIf { it.matches(Regex("""\d{6}""")) }
+    }
+
+    fun thsSymbolOf(code: String): String = "$code.THS"
+
+    /** 同花顺指数详情页：/zs/detail/code/{code}/ 对行业/概念/特色指数均可用 */
+    fun thsDetailUrl(symbol: String): String? =
+        thsCodeOf(symbol)?.let { "https://q.10jqka.com.cn/zs/detail/code/$it/" }
 
     data class GlobalIndexConfig(
         val symbol: String, val code: String,
@@ -3733,6 +3754,176 @@ object MarketDataService {
             k.contains("同花顺") || k.contains("情绪") || k.contains("sentiment")
     }
 
+    /** 港股窝轮/牛熊证等衍生品名称特征（如「腾讯花旗五乙购A」「腾讯法兴七乙熊B」） */
+    private val HK_WARRANT_NAME = Regex("""(?:购|沽|牛|熊)[A-Z]?$""")
+    /** 港股名称常见后缀：-W / -SW / -R 等，匹配简称时忽略 */
+    private val TRAILING_HK_SUFFIX = Regex("""-(?:w|wr|sw|sr|s|r|u|b)$""")
+    private val pinyinInitialCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val RE_DIGITS_5 = Regex("""\d{5}""")
+    private val RE_DIGITS_6 = Regex("""\d{6}""")
+
+    /** 港股可搜索标的：只保留主板/创业板普通证券（0xxxx），过滤 1/2 开头窝轮、5/6 开头牛熊证与 8 开头人民币柜台 */
+    private fun isHkSearchable(code: String, name: String): Boolean {
+        if (!code.matches(RE_DIGITS_5) || !code.startsWith("0")) return false
+        return !HK_WARRANT_NAME.containsMatchIn(name.trim())
+    }
+
+    /** A 股裸 6 位代码补市场前缀（6/5→sh；43/83/87/88/92→bj；其余→sz） */
+    private fun aShareSymbolForCode(code: String): String? {
+        if (!code.matches(RE_DIGITS_6)) return null
+        return when {
+            code.startsWith("6") || code.startsWith("5") -> "sh$code"
+            code.startsWith("43") || code.startsWith("83") ||
+                code.startsWith("87") || code.startsWith("88") ||
+                code.startsWith("92") -> "bj$code"
+            else -> "sz$code"
+        }
+    }
+
+    /** 匹配用归一化：全角转半角、统一连字符/括号、转小写、去空白与 * */
+    private fun normalizeMatchText(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (c in raw) {
+            val ch = when {
+                c in 'Ａ'..'Ｚ' || c in 'ａ'..'ｚ' || c in '０'..'９' -> (c.code - 0xFEE0).toChar()
+                c == '－' || c == '—' || c == '–' || c == '‐' || c == '‑' -> '-'
+                c == '（' -> '('
+                c == '）' -> ')'
+                else -> c
+            }
+            if (ch.isWhitespace() || ch == '\u3000' || ch == '*') continue
+            sb.append(ch.lowercaseChar())
+        }
+        return sb.toString()
+    }
+
+    private fun baseMatchText(normalized: String): String = normalized.replace(TRAILING_HK_SUFFIX, "")
+
+    /** 拼音首字母（中韩半导体ETF → ZHBDTETF），供简写搜索/导入匹配 */
+    private fun pinyinInitials(rawName: String): String {
+        return pinyinInitialCache.getOrPut(rawName) {
+            val sb = StringBuilder()
+            rawName.forEachIndexed { idx, ch ->
+                when {
+                    Pinyin.isChinese(ch) -> {
+                        val py = if (ch == '行' && (rawName.getOrNull(idx - 1) == '银' || rawName.getOrNull(idx + 1) == '业')) {
+                            "HANG"
+                        } else Pinyin.toPinyin(ch)
+                        if (py.isNotEmpty()) sb.append(py[0].uppercaseChar())
+                    }
+                    ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' -> sb.append(ch.uppercaseChar())
+                }
+            }
+            if (pinyinInitialCache.size > 20_000) pinyinInitialCache.clear()
+            sb.toString()
+        }
+    }
+
+    private fun longestCommonSubstring(a: String, b: String): Int {
+        if (a.isEmpty() || b.isEmpty()) return 0
+        var best = 0
+        var prev = IntArray(b.length + 1)
+        var cur = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            for (j in 1..b.length) {
+                cur[j] = if (a[i - 1] == b[j - 1]) prev[j - 1] + 1 else 0
+                if (cur[j] > best) best = cur[j]
+            }
+            val tmp = prev; prev = cur; cur = tmp
+            java.util.Arrays.fill(cur, 0)
+        }
+        return best
+    }
+
+    /** 美股 ADR/OTC 特征：名称带 (ADR) 或常见 5 位 OTC 代码（末位 F/Y），排序时降权 */
+    private fun isUsOtcOrAdr(symbol: String, normalizedName: String): Boolean {
+        val s = symbol.lowercase()
+        val isUs = !s.startsWith("sh") && !s.startsWith("sz") && !s.startsWith("bj") &&
+            !s.startsWith("hk") && !isThsSymbol(symbol)
+        if (!isUs) return false
+        if (normalizedName.contains("(adr)") || normalizedName.contains("adr")) return true
+        return s.length >= 5 && (s.endsWith("f") || s.endsWith("y"))
+    }
+
+    /**
+     * 搜索/导入相关性评分：代码精确 > 名称精确/前缀/包含 > 长名称公共子串 > 拼音首字母。
+     * 返回 0 表示不相关。
+     */
+    private fun scoreStockMatch(queryRaw: String, symbol: String, name: String): Int {
+        val q = normalizeMatchText(queryRaw)
+        if (q.isEmpty()) return 0
+        val symNorm = normalizeMatchText(symbol)
+        val n = normalizeMatchText(name)
+        val base = baseMatchText(n)
+        var score = 0
+
+        if (symNorm == q) {
+            score = 120
+        } else if (q.all { it.isDigit() } && q.length in 1..6) {
+            val digits = symNorm.removePrefix("hk").removePrefix("sh").removePrefix("sz").removePrefix("bj")
+                .removeSuffix(".ths")
+            val hkQ = if (q.length <= 5) "hk" + q.padStart(5, '0') else ""
+            if ((hkQ.isNotEmpty() && hkQ == symNorm) || digits == q) score = 115
+        } else if (q.length >= 2) {
+            val digits = symNorm.removePrefix("hk").removePrefix("sh").removePrefix("sz").removePrefix("bj")
+                .removeSuffix(".ths")
+            if (symNorm.startsWith(q) || digits == q) score = 80
+            else if (q.length >= 3 && symNorm.contains(q)) score = 70
+        }
+
+        val names = listOf(n, base).filter { it.isNotEmpty() }.distinct()
+        for (x in names) {
+            val s = when {
+                x == q -> 110
+                x.startsWith(q) -> 90
+                x.contains(q) -> 75 - minOf(10, x.indexOf(q))
+                q.contains(x) && x.length >= 2 -> 70
+                else -> 0
+            }
+            if (s > score) score = s
+        }
+
+        if (score < 60) {
+            for (x in names) {
+                val lcs = longestCommonSubstring(q, x)
+                val minLen = minOf(q.length, x.length)
+                if (lcs >= 4 && lcs * 100 >= minLen * 35) {
+                    val s = 55 + minOf(20, lcs * 2)
+                    if (s > score) score = s
+                }
+            }
+        }
+
+        if (q.length >= 2 && q.all { it in 'a'..'z' || it in '0'..'9' } && q.any { it in 'a'..'z' }) {
+            val initials = pinyinInitials(name).lowercase()
+            if (initials.isNotEmpty()) {
+                val s = when {
+                    initials == q -> 100
+                    initials.startsWith(q) -> 85
+                    q.length >= 3 && initials.contains(q) -> 65
+                    else -> 0
+                }
+                if (s > score) score = s
+            }
+        }
+
+        if (symbol == THS_SENTIMENT_SYMBOL && matchesThsSentiment(queryRaw)) score = maxOf(score, 125)
+        if (score > 0 && isUsOtcOrAdr(symbol, n)) score -= 25
+        return score.coerceAtLeast(0)
+    }
+
+    /**
+     * 最终搜索/导入命中评分：普通证券优先于同花顺概念/板块指数。
+     * 同花顺目录的指数名称与简称匹配时分数需压到 79 以下，
+     * 避免「中韩」被「中韩自贸区」压过「中韩半导体ETF」；精确全名（110）与情绪指数特例不受影响。
+     */
+    private fun scoreStockSearchResult(queryRaw: String, r: StockSearchResult): Int {
+        val s = scoreStockMatch(queryRaw, r.symbol, r.name)
+        if (!isThsSymbol(r.symbol) || r.symbol.equals(THS_SENTIMENT_SYMBOL, ignoreCase = true)) return s
+        if (s in 1..109) return minOf(s - 10, 79).coerceAtLeast(1)
+        return s
+    }
+
     fun searchStocks(keyword: String): List<StockSearchResult> {
         if (keyword.isBlank()) return emptyList()
         val results = mutableListOf<StockSearchResult>()
@@ -3770,22 +3961,25 @@ object MarketDataService {
                 when {
                     symbol.startsWith("sh") || symbol.startsWith("sz") || symbol.startsWith("bj") ->
                         results.add(StockSearchResult(symbol, name))
-                    symbol.matches(Regex("\\d{6}")) -> {
-                        // 北交所代码段：43/83/87/88（原新三板平移）与 92（新代码）
-                        val full = when {
-                            symbol.startsWith("6") || symbol.startsWith("5") -> "sh$symbol"
-                            symbol.startsWith("43") || symbol.startsWith("83") ||
-                                symbol.startsWith("87") || symbol.startsWith("88") ||
-                                symbol.startsWith("92") -> "bj$symbol"
-                            else -> "sz$symbol"
+                    symbol.matches(Regex("[Oo][Ff]\\d{6}")) -> {
+                        // 新浪场内基金条目（of513310 / of159915），排除场外基金（of01xxxx 等）
+                        val code = symbol.substring(2)
+                        val sym = when {
+                            code.startsWith("5") -> "sh$code"
+                            code.startsWith("1") -> "sz$code"
+                            else -> null
                         }
-                        results.add(StockSearchResult(full, name))
+                        if (sym != null) results.add(StockSearchResult(sym, name))
                     }
-                    symbol.matches(Regex("\\d{5}")) ->
-                        results.add(StockSearchResult("hk$symbol", name))
-                    symbol.matches(Regex("[Hh][Kk]\\d{4,5}")) -> {
+                    symbol.matches(RE_DIGITS_6) -> {
+                        aShareSymbolForCode(symbol)?.let { full -> results.add(StockSearchResult(full, name)) }
+                    }
+                    symbol.matches(RE_DIGITS_5) -> {
+                        if (isHkSearchable(symbol, name)) results.add(StockSearchResult("hk$symbol", name))
+                    }
+                    symbol.matches(Regex("[Hh][Kk]\\d{1,6}")) -> {
                         val code = symbol.takeLast(5).padStart(5, '0')
-                        results.add(StockSearchResult("hk$code", name))
+                        if (isHkSearchable(code, name)) results.add(StockSearchResult("hk$code", name))
                     }
                 }
             }
@@ -3807,43 +4001,100 @@ object MarketDataService {
                 for (i in 0 until data.length()) {
                     val o = data.optJSONObject(i) ?: continue
                     val classify = o.optString("Classify")
-                    if (classify == "UsStock") {
-                        if (o.optString("TypeUS") in setOf("6", "7", "8", "9")) continue
-                        val sym = normalizeUsSymbol(o.optString("Code", "")).takeIf { it.isNotEmpty() } ?: continue
-                        val name = o.optString("Name", sym)
-                        if (results.none { it.symbol.equals(sym, ignoreCase = true) }) {
-                            results.add(StockSearchResult(sym, name))
+                    when (classify) {
+                        "UsStock" -> {
+                            if (o.optString("TypeUS") in setOf("6", "7", "8", "9")) continue
+                            val sym = normalizeUsSymbol(o.optString("Code", "")).takeIf { it.isNotEmpty() } ?: continue
+                            val name = o.optString("Name", sym)
+                            if (results.none { it.symbol.equals(sym, ignoreCase = true) }) {
+                                results.add(StockSearchResult(sym, name))
+                            }
                         }
-                    } else if (classify == "HK") {
-                        // 港股兜底候选：跳过人民币柜台（8xxxx）与非法代码
-                        val code = o.optString("Code", "").trim()
-                        if (!code.matches(Regex("\\d{5}")) || code.startsWith("8")) continue
-                        val sym = "hk$code"
-                        val name = o.optString("Name", sym)
-                        if (results.none { it.symbol.equals(sym, ignoreCase = true) }) {
-                            results.add(StockSearchResult(sym, name))
+                        "HK" -> {
+                            // 港股兜底候选：过滤窝轮/牛熊证、人民币柜台与债务票据（TypeUS=2）
+                            val code = o.optString("Code", "").trim()
+                            val name = o.optString("Name", "hk$code")
+                            if (o.optString("TypeUS") == "2" || !isHkSearchable(code, name)) continue
+                            val sym = "hk$code"
+                            if (results.none { it.symbol.equals(sym, ignoreCase = true) }) {
+                                results.add(StockSearchResult(sym, name))
+                            }
+                        }
+                        "AStock" -> {
+                            val sym = aShareSymbolForCode(o.optString("Code", "").trim()) ?: continue
+                            val name = o.optString("Name", sym)
+                            if (results.none { it.symbol.equals(sym, ignoreCase = true) }) {
+                                results.add(StockSearchResult(sym, name))
+                            }
+                        }
+                        "Fund" -> {
+                            // 仅接入场内 ETF/LOF，排除场外基金（OTCFUND）
+                            val code = o.optString("Code", "").trim()
+                            if (!code.matches(RE_DIGITS_6)) continue
+                            val jys = o.optString("JYS", "").uppercase()
+                            if (jys == "OTCFUND" || o.optString("MarketType") == "6") continue
+                            val sym = when {
+                                code.startsWith("5") -> "sh$code"
+                                code.startsWith("1") -> "sz$code"
+                                else -> continue
+                            }
+                            val name = o.optString("Name", sym)
+                            if (results.none { it.symbol.equals(sym, ignoreCase = true) }) {
+                                results.add(StockSearchResult(sym, name))
+                            }
                         }
                     }
                 }
             } catch (_: Exception) {}
         }
 
-        // ── 3. 行情名称补全：搜索API有时返回代码而非真实名称，用行情接口纠正 ──
-        val enriched = results.distinctBy { it.symbol.uppercase() }.take(20).toMutableList()
-        val needsNameFix = enriched.filter { r -> isNameBad(r.name, r.symbol) }
-        if (needsNameFix.isNotEmpty()) {
-            val quotes = getStockQuotes(needsNameFix.map { it.symbol })
-            for (i in enriched.indices) {
-                val r = enriched[i]
-                val q = quotes[r.symbol]
-                if (q != null && q.name.isNotBlank()) {
-                    if (isNameBad(r.name, r.symbol)) {
-                        enriched[i] = r.copy(name = q.name)
-                    }
+        // ── 3. 行情名称补全 + 相关性排序：搜索API有时返回代码而非真实名称，补全后再按匹配度排序 ──
+        val deduped = mutableListOf<StockSearchResult>()
+        val indexBySymbol = HashMap<String, Int>()
+        for (r in results) {
+            val key = r.symbol.uppercase()
+            val existingIdx = indexBySymbol[key]
+            if (existingIdx == null) {
+                indexBySymbol[key] = deduped.size
+                deduped.add(r)
+            } else {
+                val cur = deduped[existingIdx]
+                val curBad = isNameBad(cur.name, cur.symbol)
+                val newBad = isNameBad(r.name, r.symbol)
+                if ((curBad && !newBad) || (!curBad && !newBad && r.name.trim().length < cur.name.trim().length)) {
+                    deduped[existingIdx] = r
                 }
             }
         }
-        return enriched
+        val limited = deduped.take(40).toMutableList()
+        val needsNameFix = limited.filter { r -> isNameBad(r.name, r.symbol) }
+        if (needsNameFix.isNotEmpty()) {
+            val quotes = getStockQuotes(needsNameFix.map { it.symbol })
+            val quoteByLower = quotes.entries.associate { it.key.lowercase() to it.value }
+            for (i in limited.indices) {
+                val r = limited[i]
+                if (!isNameBad(r.name, r.symbol)) continue
+                val q = quotes[r.symbol] ?: quoteByLower[r.symbol.lowercase()]
+                if (q != null && q.name.isNotBlank()) limited[i] = r.copy(name = q.name)
+            }
+        }
+        val asciiQuery = keyword.none { it.code > 0x7F } && keyword.any { it.isLetter() }
+        val scored = limited.mapIndexed { idx, r -> Triple(idx, r, scoreStockSearchResult(keyword, r)) }.toMutableList()
+        if (asciiQuery) {
+            // 英文名搜索（如 Apple → 苹果）：API 首条通常最相关，但中文名本地评分为 0，仅首条可加权置顶
+            val first = scored.firstOrNull()
+            if (first != null && first.third == 0 &&
+                !isUsOtcOrAdr(first.second.symbol, normalizeMatchText(first.second.name))) {
+                scored[0] = Triple(first.first, first.second, 96)
+            }
+        }
+        val relevant = scored.filter { it.third > 0 }
+        val ranked = if (relevant.isEmpty()) limited else {
+            relevant.sortedWith(
+                compareByDescending<Triple<Int, StockSearchResult, Int>> { it.third }.thenBy { it.first }
+            ).map { it.second }
+        }
+        return ranked.take(20)
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -3853,8 +4104,9 @@ object MarketDataService {
     /**
      * 批量校验导入候选：
      * - 带代码的条目：走 getStockQuotes 批量确认存在性并取规范名称/现价；
-     * - 仅名称的条目：小并发（3 线程）逐个 searchStocks，取完全同名结果；多个不同代码命中 → AMBIGUOUS；
-     * - 已在自选（existingSymbols）→ EXISTS；文本内解析后仍重复的 symbol → 只保留第一条，其余标 EXISTS；
+     * - 仅名称的条目：小并发（3 线程）逐个 searchStocks，支持全称/简称/拼音首字母/港美股，取相关性最高者；
+     *   多个不同代码并列最佳 → AMBIGUOUS 并记录备选；
+     * - 已在自选（existingSymbols，忽略大小写）→ EXISTS；文本内解析后仍重复的 symbol → 只保留第一条，其余标 EXISTS；
      * - 最后统一为已确认条目回填现价（默认成本用）。
      * progress 回调在完成计数变化时触发（已完成数, 总数），由调用方转成 UI 进度。
      */
@@ -3865,6 +4117,7 @@ object MarketDataService {
     ): List<ImportCandidate> {
         if (tokens.isEmpty()) return emptyList()
         val results = arrayOfNulls<ImportCandidate>(tokens.size)
+        val existingLower = existingSymbols.mapTo(HashSet()) { it.lowercase() }
         val doneCounter = java.util.concurrent.atomic.AtomicInteger(0)
         fun bump() { progress?.invoke(doneCounter.incrementAndGet(), tokens.size) }
 
@@ -3872,12 +4125,13 @@ object MarketDataService {
         val codeTokens = tokens.withIndex().filter { it.value.code != null }
         if (codeTokens.isNotEmpty()) {
             val quotes = getStockQuotes(codeTokens.map { it.value.code!! }.distinct())
+            val quoteByLower = quotes.entries.associate { it.key.lowercase() to it.value }
             for ((idx, tok) in codeTokens) {
                 val sym = tok.code!!
-                val q = quotes[sym]
+                val q = quotes[sym] ?: quoteByLower[sym.lowercase()]
                 results[idx] = when {
                     q == null -> ImportCandidate(tok.raw, "", tok.name ?: sym, ImportStatus.NOT_FOUND)
-                    existingSymbols.contains(sym) ->
+                    sym.lowercase() in existingLower ->
                         ImportCandidate(tok.raw, sym, q.name, ImportStatus.EXISTS, price = q.price)
                     else -> ImportCandidate(
                         tok.raw, sym, q.name, ImportStatus.OK, price = q.price,
@@ -3895,7 +4149,7 @@ object MarketDataService {
             try {
                 val futures = nameTokens.map { (_, tok) ->
                     pool.submit<ImportCandidate> {
-                        val cand = resolveImportByName(tok, existingSymbols)
+                        val cand = resolveImportByName(tok, existingLower)
                         bump()
                         cand
                     }
@@ -3913,7 +4167,7 @@ object MarketDataService {
         for (i in results.indices) {
             val c = results[i] ?: continue
             if (c.status == ImportStatus.OK || c.status == ImportStatus.AMBIGUOUS) {
-                if (!seenSymbols.add(c.symbol)) {
+                if (!seenSymbols.add(c.symbol.lowercase())) {
                     results[i] = c.copy(status = ImportStatus.EXISTS)
                 }
             }
@@ -3925,9 +4179,10 @@ object MarketDataService {
         }
         if (needPrice.isNotEmpty()) {
             val quotes = getStockQuotes(needPrice.map { it.symbol }.distinct())
+            val quoteByLower = quotes.entries.associate { it.key.lowercase() to it.value }
             for (i in results.indices) {
                 val c = results[i] ?: continue
-                val p = quotes[c.symbol]?.price
+                val p = (quotes[c.symbol] ?: quoteByLower[c.symbol.lowercase()])?.price
                 if (p != null && p > 0) results[i] = c.copy(price = p)
             }
         }
@@ -3935,23 +4190,34 @@ object MarketDataService {
         return results.mapNotNull { it }
     }
 
-    /** 仅名称条目 → 搜索结果中完全同名的第一条；多个不同代码同名 → AMBIGUOUS */
+    /** 仅名称条目 → 搜索结果中相关性最高者；多个不同代码并列最佳 → AMBIGUOUS */
     private fun resolveImportByName(
         tok: com.stocklite.plugin.util.ParsedStockToken,
-        existingSymbols: Set<String>
+        existingSymbolsLower: Set<String>
     ): ImportCandidate {
         val name = tok.name!!.trim()
         val results = try { searchStocks(name) } catch (_: Exception) { emptyList() }
-        val exact = results.filter { it.name.trim() == name }
-        val pick = exact.firstOrNull()
-            ?: return ImportCandidate(tok.raw, "", name, ImportStatus.NOT_FOUND)
-        val distinctSymbols = exact.map { it.symbol }.distinct()
+        if (results.isEmpty()) return ImportCandidate(tok.raw, "", name, ImportStatus.NOT_FOUND)
+        val scored = results.mapIndexed { idx, r -> Triple(idx, r, scoreStockSearchResult(name, r)) }
+        val strong = scored.filter { it.third >= 55 }
+        if (strong.isEmpty()) return ImportCandidate(tok.raw, "", name, ImportStatus.NOT_FOUND)
+        val sorted = strong.sortedWith(
+            compareByDescending<Triple<Int, StockSearchResult, Int>> { it.third }.thenBy { it.first }
+        )
+        val pick = sorted.first().second
+        val bestScore = sorted.first().third
+        val alternates = sorted.drop(1)
+            .filter { it.third == bestScore }
+            .map { it.second.symbol }
+            .filter { !it.equals(pick.symbol, ignoreCase = true) }
+            .distinctBy { it.lowercase() }
+            .take(5)
         val status = when {
-            existingSymbols.contains(pick.symbol) -> ImportStatus.EXISTS
-            distinctSymbols.size > 1 -> ImportStatus.AMBIGUOUS
+            pick.symbol.lowercase() in existingSymbolsLower -> ImportStatus.EXISTS
+            alternates.isNotEmpty() -> ImportStatus.AMBIGUOUS
             else -> ImportStatus.OK
         }
-        return ImportCandidate(tok.raw, pick.symbol, pick.name, status, alternates = distinctSymbols.drop(1))
+        return ImportCandidate(tok.raw, pick.symbol, pick.name, status, alternates = alternates)
     }
 
     // ══════════════════════════════════════════════════════════════
