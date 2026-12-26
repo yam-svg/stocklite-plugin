@@ -702,20 +702,40 @@ object MarketDataService {
             aShares - auction.keys
         } else aShares
 
-        // A-shares via Sina（https 优先，部分网络对 http 拦截后再回退）
+        // A-shares via Sina（https 优先，部分网络对 http 拦截后再回退）。
+        // 新浪整段失败（代理/网关把 hq.sinajs.cn 拦成 403/404）时回退腾讯，避免整页无数据
         if (aSharesViaSina.isNotEmpty()) {
             for (chunk in aSharesViaSina.chunked(60)) {
                 val list = chunk.joinToString(",")
                 val raw = HttpUtil.getGbk("https://hq.sinajs.cn/list=$list",
                         "https://finance.sina.com.cn", label = "A股行情")
                     ?: HttpUtil.getGbk("http://hq.sinajs.cn/list=$list",
-                        "http://finance.sina.com.cn", label = "A股行情") ?: continue
-                markSource(Scopes.STOCK_CN, "sina")
-                val re = Regex("""var hq_str_([^=]+)="([^"]+)"""")
-                for (m in re.findAll(raw)) {
-                    val symbol = m.groupValues[1].trim()
-                    parseSinaAStock(symbol, m.groupValues[2].split(","))?.let { result[symbol] = it }
+                        "http://finance.sina.com.cn", label = "A股行情")
+                // 新浪 200 但整段解析不出数据（网关替换成空页）同样视为失败，继续走腾讯
+                val viaSina = mutableMapOf<String, StockQuote>()
+                if (raw != null) {
+                    val re = Regex("""var hq_str_([^=]+)="([^"]+)"""")
+                    for (m in re.findAll(raw)) {
+                        val symbol = m.groupValues[1].trim()
+                        parseSinaAStock(symbol, m.groupValues[2].split(","))?.let { viaSina[symbol] = it }
+                    }
                 }
+                if (viaSina.isNotEmpty()) {
+                    markSource(Scopes.STOCK_CN, "sina")
+                    result.putAll(viaSina)
+                    continue
+                }
+                val tRaw = HttpUtil.getGbk("https://qt.gtimg.cn/q=$list",
+                    referer = "https://gu.qq.com", label = "A股行情-腾讯") ?: continue
+                var hit = false
+                for (m in Regex("""v_(\w+)="([^"]*)"""").findAll(tRaw)) {
+                    val symbol = m.groupValues[1]
+                    parseTencentAStock(symbol, m.groupValues[2].split("~"))?.let {
+                        result[symbol] = it
+                        hit = true
+                    }
+                }
+                if (hit) markSource(Scopes.STOCK_CN, "tencent")
             }
         }
 
