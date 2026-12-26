@@ -829,6 +829,20 @@ object L10n {
     val settingsAiModel   get() = s("模型:", "Model:")
     val settingsAiHint    get() = s("填写后启用 AI 能力；底部栏与右键入口由上方「AI 分析」开关控制，点击 ↻ 手动触发分析",
                                     "Fill in to enable AI features. The bottom bar and context menu entry are controlled by the AI Analysis switches above; click ↻ to analyze.")
+    val settingsAiKeyApplyTip get() = s("点击打开 DeepSeek 开放平台申请 API Key",
+                                        "Open DeepSeek platform to create an API Key")
+    val aiModelSupportsImage  get() = s("支持图片", "Image input")
+    val aiModelFetching       get() = s("正在获取模型列表…", "Loading models…")
+    fun aiModelFetched(count: Int) = s("已获取 $count 个模型", "$count models available")
+    val aiModelFetchFailed    get() = s("获取模型列表失败，请检查 API Key 或网络", "Failed to load models; check API Key or network")
+    val aiModelFetchEmpty     get() = s("该 Key 下没有可用模型", "No models available for this key")
+    val aiModelNeedKey        get() = s("请先填写 DeepSeek API Key", "Enter DeepSeek API Key first")
+    val aiModelIdTip          get() = s("模型 ID：", "Model ID: ")
+    fun aiModelContextTip(n: String) = s("上下文窗口：$n tokens", "Context window: $n tokens")
+    fun aiModelMaxOutputTip(n: String) = s("最大输出：$n tokens", "Max output: $n tokens")
+    val aiModelInputTip       get() = s("输入模态：", "Input modalities: ")
+    val aiModelInputText      get() = s("文本", "Text")
+    val aiModelInputImage     get() = s("图片", "Image")
     // 验证
     fun validationCostPositive() = s("成本价必须大于 0", "Cost price must be > 0")
     fun validationQtyNotNegative() = s("持仓数量不能为负数", "Quantity cannot be negative")

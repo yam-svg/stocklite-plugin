@@ -16,6 +16,35 @@ object AiAnalysisService {
     private const val MODELS_API_URL = "https://api.deepseek.com/models"
     private const val TIMEOUT_MS     = 45_000
 
+    /** 当前默认模型（deepseek-chat / deepseek-reasoner 等旧模型名已于 2026-07-24 停用） */
+    const val DEFAULT_MODEL = "deepseek-flash"
+
+    private val LEGACY_MODEL_ALIASES = mapOf(
+        "deepseek-chat" to DEFAULT_MODEL,
+        "deepseek-reasoner" to DEFAULT_MODEL,
+        "deepseek-v4-flash" to DEFAULT_MODEL,
+        "deepseek-v4-flash-vision-exp" to DEFAULT_MODEL
+    )
+
+    /** DeepSeek /models 返回的模型元数据（保留设置页展示所需字段） */
+    data class DeepSeekModelInfo(
+        val id: String,
+        val name: String = "",
+        val contextWindow: Int? = null,
+        val maxOutputTokens: Int? = null,
+        val inputModalities: List<String> = emptyList()
+    ) {
+        val supportsImage: Boolean
+            get() = inputModalities.any { it.equals("image", ignoreCase = true) }
+    }
+
+    /** 规范化模型 ID：空白及已停用的旧模型名统一回落到当前默认模型 */
+    fun normalizeModelId(id: String): String {
+        val trimmed = id.trim()
+        if (trimmed.isEmpty()) return DEFAULT_MODEL
+        return LEGACY_MODEL_ALIASES[trimmed.lowercase()] ?: trimmed
+    }
+
     // ── 系统提示词 ── 各模块/场景专用 ─────────────────────────────────────
 
     /**
@@ -214,7 +243,7 @@ object AiAnalysisService {
      * 多轮对话：传入完整历史消息列表，返回 AI 最新回复。
      * 自动读取 StockliteState 中的增强功能开关：
      *   - aiInjectRealTimeData  → 在 System Prompt 末尾附上当前时间
-     *   - aiEnableDeepReasoning → 强制使用 deepseek-reasoner 模型
+     *   - aiEnableDeepReasoning → 开启思考模式并将推理强度设为 max
      *   - aiEnableWebSearch     → 通过 Tavily 工具调用实现联网搜索
      *   - aiMaxTokens           → 控制单次最大输出 Token 数
      *
@@ -233,9 +262,10 @@ object AiAnalysisService {
         onProgress: ((String) -> Unit)? = null
     ): String {
         val state     = StockliteState.getInstance()
-        val model     = if (state.aiEnableDeepReasoning) "deepseek-reasoner"
-                        else state.deepseekModel.ifBlank { "deepseek-chat" }
-        val maxTokens = state.aiMaxTokens.coerceIn(200, 4096)
+        val model     = normalizeModelId(state.deepseekModel)
+        val deep      = state.aiEnableDeepReasoning
+        // 思考模式的思考过程与正文共用 max_tokens，给足上限避免只思考不出正文
+        val maxTokens = if (deep) 4096 else state.aiMaxTokens.coerceIn(200, 4096)
         val useSearch = state.aiEnableWebSearch && state.aiTavilyApiKey.isNotBlank()
 
         // 实时数据注入：在 System Prompt 末尾追加当前分析时间
@@ -249,11 +279,11 @@ object AiAnalysisService {
 
         return if (useSearch) {
             onProgress?.invoke("🤖 AI 正在决定是否需要联网搜索...")
-            chatWithWebSearch(messages, apiKey, model, maxTokens, state.aiTavilyApiKey, onProgress)
+            chatWithWebSearch(messages, apiKey, model, maxTokens, state.aiTavilyApiKey, deep, onProgress)
         } else {
-            val modelLabel = if (state.aiEnableDeepReasoning) "deepseek-reasoner（深度推理）" else model
+            val modelLabel = if (deep) "$model（深度推理）" else model
             onProgress?.invoke("🤖 AI 正在思考（$modelLabel）...")
-            chatSimple(messages, apiKey, model, maxTokens)
+            chatSimple(messages, apiKey, model, maxTokens, deep)
         }
     }
 
@@ -269,35 +299,47 @@ object AiAnalysisService {
         }
 
     /**
-     * 轻量单轮分析：固定 deepseek-chat、无联网搜索、无深度推理，供后台自动任务
+     * 轻量单轮分析：固定 deepseek-flash 非思考模式、无联网搜索、无深度推理，供后台自动任务
      * （如盘后预测的 AI 二次分析）使用，避免继承用户面向交互对话的重型设置。
      * @return AI 回复文本；任何失败（网络/鉴权/限流/解析）一律返回 null，调用方静默降级
      */
     fun quickAnalyze(systemPrompt: String, userPrompt: String, apiKey: String, maxTokens: Int = 400): String? {
         return try {
             val body = JSONObject().apply {
-                put("model",       "deepseek-chat")
+                put("model",       DEFAULT_MODEL)
                 put("stream",      false)
                 put("max_tokens",  maxTokens)
                 put("temperature", 0.3)
+                applyThinkingOptions(this, deepReasoning = false)
                 put("messages",    buildMessages(systemPrompt, listOf("user" to userPrompt)))
             }.toString()
             val (code, raw) = HttpUtil.post(API_URL, body, "Bearer $apiKey", TIMEOUT_MS)
             if (code != 200 || raw == null) return null
             JSONObject(raw).getJSONArray("choices").getJSONObject(0)
-                .getJSONObject("message").getString("content").trim().takeIf { it.isNotEmpty() }
+                .getJSONObject("message").optString("content", "").trim().takeIf { it.isNotEmpty() }
         } catch (_: Exception) { null }
+    }
+
+    /** 按深度推理开关设置思考模式参数（新模型默认开启思考，需显式关闭以保持普通模式体验） */
+    private fun applyThinkingOptions(body: JSONObject, deepReasoning: Boolean) {
+        if (deepReasoning) {
+            body.put("thinking", JSONObject().put("type", "enabled"))
+            body.put("reasoning_effort", "max")
+        } else {
+            body.put("thinking", JSONObject().put("type", "disabled"))
+        }
     }
 
     /** 普通对话（无工具） */
     private fun chatSimple(
-        messages: JSONArray, apiKey: String, model: String, maxTokens: Int
+        messages: JSONArray, apiKey: String, model: String, maxTokens: Int, deepReasoning: Boolean
     ): String {
         val body = JSONObject().apply {
             put("model",       model)
             put("stream",      false)
             put("max_tokens",  maxTokens)
             put("temperature", 0.7)
+            applyThinkingOptions(this, deepReasoning)
             put("messages",    messages)
         }.toString()
         val (code, raw) = HttpUtil.post(API_URL, body, "Bearer $apiKey", TIMEOUT_MS)
@@ -313,7 +355,7 @@ object AiAnalysisService {
      */
     private fun chatWithWebSearch(
         messages: JSONArray, apiKey: String, model: String, maxTokens: Int, tavilyKey: String,
-        onProgress: ((String) -> Unit)? = null
+        deepReasoning: Boolean, onProgress: ((String) -> Unit)? = null
     ): String {
         val tools = JSONArray().put(JSONObject().apply {
             put("type", "function")
@@ -349,6 +391,7 @@ object AiAnalysisService {
                 put("stream",      false)
                 put("max_tokens",  maxTokens)
                 put("temperature", 0.7)
+                applyThinkingOptions(this, deepReasoning)
                 put("messages",    current)
                 put("tools",       tools)
                 put("tool_choice", toolChoice)
@@ -363,16 +406,19 @@ object AiAnalysisService {
 
             if (choice.optString("finish_reason") != "tool_calls") {
                 // AI 已给出最终回复
-                return msg.optString("content", "").trim()
+                val content = msg.optString("content", "").trim()
+                return content.ifEmpty { emptyContentMessage(msg) }
             }
 
             // 处理工具调用
             val toolCalls = msg.optJSONArray("tool_calls") ?: return "工具调用解析失败。"
 
-            // 将 assistant 消息（含 tool_calls）追加到历史
+            // 将 assistant 消息（含 tool_calls）追加到历史；思考模式下必须回传 reasoning_content，否则下一轮 400
             current.put(JSONObject().apply {
                 put("role",       "assistant")
                 put("content",    msg.opt("content") ?: JSONObject.NULL)
+                val reasoning = msg.optString("reasoning_content", "")
+                if (reasoning.isNotEmpty()) put("reasoning_content", reasoning)
                 put("tool_calls", toolCalls)
             })
 
@@ -434,13 +480,27 @@ object AiAnalysisService {
         code == 401  -> "API Key 无效或已过期，请在设置中更新。"
         code == 402  -> "DeepSeek 账户余额不足，请充值后重试。"
         code == 429  -> "请求过于频繁，请稍后再试。"
-        code != 200  -> "请求失败（HTTP $code）。"
+        code != 200  -> {
+            val detail = serverErrorDetail(raw)
+            if (detail != null) "请求失败（HTTP $code）：$detail" else "请求失败（HTTP $code）。"
+        }
         raw  == null -> "响应为空，请稍后重试。"
         else -> try {
-            JSONObject(raw).getJSONArray("choices").getJSONObject(0)
-                .getJSONObject("message").getString("content").trim()
+            val msg = JSONObject(raw).getJSONArray("choices").getJSONObject(0)
+                .getJSONObject("message")
+            val content = msg.optString("content", "").trim()
+            content.ifEmpty { emptyContentMessage(msg) }
         } catch (_: Exception) { "解析响应失败，请稍后重试。" }
     }
+
+    private fun serverErrorDetail(raw: String?): String? = try {
+        JSONObject(raw ?: "").optJSONObject("error")?.optString("message", "")?.trim()?.takeIf { it.isNotEmpty() }
+    } catch (_: Exception) { null }
+
+    private fun emptyContentMessage(message: JSONObject? = null): String =
+        if (!message?.optString("reasoning_content").isNullOrBlank())
+            "AI 思考过程耗尽了输出 Token，未生成正文。请在设置中调大「最大输出 Token」或关闭深度推理模式后重试。"
+        else "AI 未返回有效内容，请稍后重试。"
 
     /**
      * 查询 DeepSeek 账户余额。
@@ -464,17 +524,41 @@ object AiAnalysisService {
     }
 
     /**
-     * 从 DeepSeek /models 接口获取可用模型 ID 列表。
-     * @return 模型 ID 列表（如 ["deepseek-chat", "deepseek-reasoner"]），失败返回 null
+     * 从 DeepSeek /models 接口获取可用模型元数据（含展示名与能力信息）。
+     * 返回哪些模型取决于 API Key 所属分组。
+     * @return 模型列表（按 ID 排序）；失败返回 null
      */
-    fun fetchModels(apiKey: String): List<String>? {
-        val (code, raw) = HttpUtil.getWithStatus(MODELS_API_URL, authHeader = "Bearer $apiKey")
+    fun fetchModels(apiKey: String): List<DeepSeekModelInfo>? {
+        val (code, raw) = HttpUtil.getWithStatus(
+            MODELS_API_URL,
+            authHeader = "Bearer ${apiKey.trim()}",
+            label = "DeepSeek 获取模型列表"
+        )
         if (code != 200 || raw == null) return null
+        return parseModels(raw)
+    }
+
+    /** 解析 /models 响应 JSON；格式异常返回 null，空 data 返回空列表 */
+    internal fun parseModels(raw: String): List<DeepSeekModelInfo>? {
         return try {
             val data = JSONObject(raw).optJSONArray("data") ?: return null
-            (0 until data.length()).mapNotNull { data.optJSONObject(it)?.optString("id") }
-                .filter { it.isNotBlank() }
-                .sorted()
+            (0 until data.length()).mapNotNull { i ->
+                val obj = data.optJSONObject(i) ?: return@mapNotNull null
+                val id = obj.optString("id", "").trim()
+                if (id.isEmpty()) return@mapNotNull null
+                val modalities = obj.optJSONArray("input_modalities")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { j ->
+                        arr.optString(j, "").trim().takeIf { it.isNotEmpty() }
+                    }
+                }.orEmpty()
+                DeepSeekModelInfo(
+                    id = id,
+                    name = obj.optString("name", "").trim(),
+                    contextWindow = obj.optInt("context_window", 0).takeIf { it > 0 },
+                    maxOutputTokens = obj.optInt("max_output_tokens", 0).takeIf { it > 0 },
+                    inputModalities = modalities
+                )
+            }.sortedBy { it.id }
         } catch (_: Exception) { null }
     }
 }

@@ -192,7 +192,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     // ── AI 分析 ──
     var deepseekApiKey: String   = ""
-    var deepseekModel:  String   = "deepseek-chat"
+    var deepseekModel:  String   = "deepseek-flash"
 
     // ── AI 功能增强 ──
     /** 将当前时间 + 行情数据发送给 AI，让分析更准确 */
@@ -203,7 +203,7 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     var aiTavilyApiKey: String = ""
     /** 联网搜索最大轮次（每轮可调用一次 web_search 工具） */
     var aiWebSearchMaxRounds: Int = 8
-    /** 自动切换为 deepseek-reasoner 深度推理模型 */
+    /** 深度推理模式：开启思考模式并将推理强度设为 max */
     var aiEnableDeepReasoning: Boolean = false
     /** 单次 AI 回复最大 Token 数 */
     var aiMaxTokens: Int = 1500

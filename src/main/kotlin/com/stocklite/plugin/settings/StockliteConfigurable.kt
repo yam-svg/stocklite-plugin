@@ -6,6 +6,7 @@ import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.table.JBTable
+import com.stocklite.plugin.service.AiAnalysisService
 import com.stocklite.plugin.service.ChatService
 import com.stocklite.plugin.service.FeedbackService
 import com.stocklite.plugin.service.FxRateService
@@ -23,6 +24,7 @@ import com.stocklite.plugin.util.HttpUtil
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.UpdateChecker
 import java.awt.Color
+import java.awt.Component
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
@@ -35,6 +37,12 @@ class StockliteConfigurable : Configurable {
         private const val FEEDBACK_URL = "http://fanshu.xyz:8080/api/admin/message"
         /** 反馈邮箱固定值：回复走插件内"我的反馈"，无需用户提供联系方式 */
         private const val FEEDBACK_EMAIL = "StockLite"
+        /** 拉取模型列表失败/拉取前的展示名兜底（接口返回 name 后以接口为准） */
+        private val KNOWN_MODEL_NAMES = mapOf(
+            "deepseek-flash" to "DeepSeek-V4.1-Flash",
+            "deepseek-v4-pro" to "DeepSeek-V4-Pro"
+        )
+        private const val DEEPSEEK_KEY_APPLY_URL = "https://platform.deepseek.com/api_keys"
     }
 
     // 语言
@@ -284,8 +292,43 @@ class StockliteConfigurable : Configurable {
 
     // AI 分析
     private val apiKeyField    = JPasswordField(30)
-    private val modelCombo     = JComboBox<String>()
+    /** 未填写 Key 时显示在输入框旁，点击打开 DeepSeek 开放平台申请页 */
+    private val deepseekKeyLinkLabel = JLabel(
+        "<html><a href='$DEEPSEEK_KEY_APPLY_URL'>$DEEPSEEK_KEY_APPLY_URL</a></html>"
+    ).apply {
+        toolTipText = L10n.settingsAiKeyApplyTip
+        cursor = java.awt.Cursor(java.awt.Cursor.HAND_CURSOR)
+        addMouseListener(object : java.awt.event.MouseAdapter() {
+            override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                try { java.awt.Desktop.getDesktop().browse(java.net.URI(DEEPSEEK_KEY_APPLY_URL)) }
+                catch (_: Exception) {}
+            }
+        })
+    }
+    private val modelCombo     = JComboBox<AiAnalysisService.DeepSeekModelInfo>().apply {
+        renderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>?, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean
+            ): Component {
+                val info = value as? AiAnalysisService.DeepSeekModelInfo
+                super.getListCellRendererComponent(
+                    list, info?.let { modelDisplayText(it) } ?: "", index, isSelected, cellHasFocus
+                )
+                toolTipText = info?.let { modelTooltip(it) }
+                return this
+            }
+        }
+        addActionListener { updateModelComboTooltip() }
+    }
     private val fetchModelsBtn = JButton("↻").apply { toolTipText = "从 DeepSeek 获取可用模型列表" }
+    private val modelHintLabel = JLabel("").apply {
+        font = font.deriveFont(java.awt.Font.PLAIN, 11f)
+        foreground = Color.GRAY
+    }
+    /** 模型列表请求序号：只应用最新一次请求的回调，丢弃过期结果 */
+    private var modelFetchSeq = 0
+    private var lastRequestedModelKey = ""
+    private var modelDebounceTimer: javax.swing.Timer? = null
     private val balanceLabel   = JLabel("").apply {
         font = font.deriveFont(java.awt.Font.PLAIN, 11f)
         foreground = java.awt.Color.GRAY
@@ -313,7 +356,7 @@ class StockliteConfigurable : Configurable {
         })
     }
     private val aiDeepReasonCheckBox = JBCheckBox(
-        "<html>深度推理模式（自动使用 deepseek-reasoner）<br><font color='gray' size='2'>分析更深入，但速度更慢、消耗 Token 更多</font></html>"
+        "<html>深度推理模式（开启思考模式，推理强度 max）<br><font color='gray' size='2'>分析更深入，但速度更慢、消耗 Token 更多；关闭时使用非思考模式</font></html>"
     )
     private val aiMaxTokensSpinner = JSpinner(SpinnerNumberModel(1500, 200, 4096, 100))
     // Tavily Key 行，整体显示/隐藏
@@ -638,6 +681,8 @@ class StockliteConfigurable : Configurable {
             add(JLabel(L10n.settingsAiApiKey))
             add(Box.createHorizontalStrut(4))
             add(apiKeyField)
+            add(Box.createHorizontalStrut(8))
+            add(deepseekKeyLinkLabel)
         }
         panel.add(aiKeyRow, gbc)
         gbc.gridy = row++
@@ -650,6 +695,9 @@ class StockliteConfigurable : Configurable {
         }
         panel.add(aiModelRow, gbc)
         fetchModelsBtn.addActionListener { loadModels(String(apiKeyField.password)) }
+        gbc.gridy = row++; gbc.insets = Insets(0, 28, 2, 8)
+        panel.add(modelHintLabel, gbc)
+        gbc.insets = Insets(2, 8, 2, 8)
         gbc.gridy = row++
         val balanceRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
             add(queryBalanceBtn); add(Box.createHorizontalStrut(8)); add(balanceLabel)
@@ -909,6 +957,7 @@ class StockliteConfigurable : Configurable {
     private fun onApiKeyEdited() {
         if (resettingAiBar) return
         val hasKey = String(apiKeyField.password).isNotBlank()
+        deepseekKeyLinkLabel.isVisible = !hasKey
         aiBarCheckBox.isEnabled = hasKey
         aiBarCheckBox.toolTipText = if (hasKey) null else "请先填写 DeepSeek API Key"
         when {
@@ -918,6 +967,81 @@ class StockliteConfigurable : Configurable {
                 StockliteState.getInstance().enableAiAnalysisBar
         }
         apiKeyPresentAtReset = hasKey
+        scheduleModelFetch()
+    }
+
+    /** 输入停顿后再拉取模型列表，避免每次按键都请求接口 */
+    private fun scheduleModelFetch() {
+        modelDebounceTimer?.stop()
+        modelDebounceTimer = null
+        val key = String(apiKeyField.password).trim()
+        if (key.isEmpty()) {
+            lastRequestedModelKey = ""
+            modelHintLabel.text = ""
+            return
+        }
+        if (key == lastRequestedModelKey) return
+        modelDebounceTimer = javax.swing.Timer(600) {
+            modelDebounceTimer = null
+            loadModels(String(apiKeyField.password))
+        }.apply {
+            isRepeats = false
+            start()
+        }
+    }
+
+    private fun modelDisplayText(info: AiAnalysisService.DeepSeekModelInfo): String {
+        val displayName = info.name.ifBlank { KNOWN_MODEL_NAMES[info.id].orEmpty() }
+        val base = displayName.ifBlank { info.id }
+        val extras = ArrayList<String>(2)
+        if (displayName.isNotBlank() && displayName != info.id) extras.add(info.id)
+        if (info.supportsImage) extras.add(L10n.aiModelSupportsImage)
+        return if (extras.isEmpty()) base else "$base（${extras.joinToString(" · ")}）"
+    }
+
+    private fun modelTooltip(info: AiAnalysisService.DeepSeekModelInfo): String {
+        val lines = ArrayList<String>(5)
+        lines.add("<b>${htmlEscape(modelDisplayText(info))}</b>")
+        lines.add(L10n.aiModelIdTip + htmlEscape(info.id))
+        info.contextWindow?.let { lines.add(L10n.aiModelContextTip(String.format("%,d", it))) }
+        info.maxOutputTokens?.let { lines.add(L10n.aiModelMaxOutputTip(String.format("%,d", it))) }
+        if (info.inputModalities.isNotEmpty()) {
+            val modalities = info.inputModalities.joinToString(" / ") { modality ->
+                when (modality.lowercase()) {
+                    "text" -> L10n.aiModelInputText
+                    "image" -> L10n.aiModelInputImage
+                    else -> htmlEscape(modality)
+                }
+            }
+            lines.add(L10n.aiModelInputTip + modalities)
+        }
+        return "<html>" + lines.joinToString("<br>") + "</html>"
+    }
+
+    private fun htmlEscape(text: String): String =
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    private fun updateModelComboTooltip() {
+        modelCombo.toolTipText = (modelCombo.selectedItem as? AiAnalysisService.DeepSeekModelInfo)
+            ?.let { modelTooltip(it) }
+    }
+
+    /** 按模型 ID 选中下拉项；列表中还没有时先加入占位项（旧模型名会归一化为当前默认模型） */
+    private fun selectModelInCombo(id: String) {
+        val normalized = AiAnalysisService.normalizeModelId(id)
+        for (i in 0 until modelCombo.itemCount) {
+            val item = modelCombo.getItemAt(i)
+            if (item?.id == normalized) {
+                modelCombo.selectedItem = item
+                return
+            }
+        }
+        val placeholder = AiAnalysisService.DeepSeekModelInfo(
+            id = normalized,
+            name = KNOWN_MODEL_NAMES[normalized] ?: ""
+        )
+        modelCombo.addItem(placeholder)
+        modelCombo.selectedItem = placeholder
     }
 
     /** 勾选聊天室先弹协议；拒绝则回滚勾选。取消勾选无需协议 */
@@ -964,6 +1088,9 @@ class StockliteConfigurable : Configurable {
     }
 
     override fun disposeUIResources() {
+        modelDebounceTimer?.stop()
+        modelDebounceTimer = null
+        modelFetchSeq++
         ChatService.removeConfigListener(chatConfigListener)
     }
 
@@ -1091,6 +1218,8 @@ class StockliteConfigurable : Configurable {
         val selectedStealth = stealthRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "OFF"
         val stateUpColor    = QuoteRenderer.parseHex(state.customUpColor, Color(0xE53935))
         val stateDownColor  = QuoteRenderer.parseHex(state.customDownColor, Color(0x2E9D4F))
+        val selectedModelId = (modelCombo.selectedItem as? AiAnalysisService.DeepSeekModelInfo)?.id
+            ?: AiAnalysisService.DEFAULT_MODEL
         return stockBoxes.any { (k, cb) -> cb.isSelected != sv.contains(k) } ||
                fundBoxes.any  { (k, cb) -> cb.isSelected != fv.contains(k) } ||
                stockShowCodeCheckBox.isSelected != state.showStockCodeInName ||
@@ -1145,7 +1274,8 @@ class StockliteConfigurable : Configurable {
                aiBarCheckBox.isSelected        != state.isAiAnalysisBarActive() ||
                aiDeepAnalysisCheckBox.isSelected != state.enableAiDeepAnalysis ||
                String(apiKeyField.password)        != state.deepseekApiKey ||
-               modelCombo.selectedItem?.toString() != state.deepseekModel  ||
+               AiAnalysisService.normalizeModelId(selectedModelId) !=
+                   AiAnalysisService.normalizeModelId(state.deepseekModel)  ||
                aiInjectDataCheckBox.isSelected  != state.aiInjectRealTimeData  ||
                aiWebSearchCheckBox.isSelected      != state.aiEnableWebSearch        ||
                String(tavilyKeyField.password)     != state.aiTavilyApiKey           ||
@@ -1157,6 +1287,9 @@ class StockliteConfigurable : Configurable {
 
     override fun apply() {
         val state = StockliteState.getInstance()
+        val prevDeepseekKey = state.deepseekApiKey.trim()
+        val selectedModelId = (modelCombo.selectedItem as? AiAnalysisService.DeepSeekModelInfo)?.id
+            ?: AiAnalysisService.normalizeModelId(state.deepseekModel)
         val prevUpdateNotify = state.enableUpdateNotify
         val prevUsageStats = state.enableUsageStats
         val prevStealth = state.stealthMode
@@ -1240,7 +1373,7 @@ class StockliteConfigurable : Configurable {
             if (String(apiKeyField.password).isNotBlank()) state.enableAiAnalysisBar = aiBarCheckBox.isSelected
             state.enableAiDeepAnalysis   = aiDeepAnalysisCheckBox.isSelected
             state.deepseekApiKey     = String(apiKeyField.password)
-            state.deepseekModel      = modelCombo.selectedItem?.toString() ?: "deepseek-chat"
+            state.deepseekModel      = selectedModelId
             state.aiInjectRealTimeData  = aiInjectDataCheckBox.isSelected
             state.aiEnableWebSearch     = aiWebSearchCheckBox.isSelected
             state.aiTavilyApiKey        = String(tavilyKeyField.password)
@@ -1248,6 +1381,13 @@ class StockliteConfigurable : Configurable {
             state.aiEnableDeepReasoning = aiDeepReasonCheckBox.isSelected
             state.aiMaxTokens           = aiMaxTokensSpinner.value as Int
             state.enableUsageStats      = usageStatsCheckBox.isSelected
+        }
+        // Key 变更后立即拉取新 Key 的模型列表（打开设置时已自动拉取，这里处理在弹窗内改 Key 后直接点 Apply）
+        val newDeepseekKey = state.deepseekApiKey.trim()
+        if (newDeepseekKey.isNotEmpty() && newDeepseekKey != prevDeepseekKey) {
+            modelDebounceTimer?.stop()
+            modelDebounceTimer = null
+            loadModels(newDeepseekKey)
         }
         // 汇率设置改动后立即生效：手动模式重算、实时模式清缓存并重新拉取
         val newFxKey = "${state.fxEnabled}|${state.fxMode}|${state.fxRateBasis}|${state.fxManualUsdCny}|${state.fxManualHkdCny}"
@@ -1372,17 +1512,26 @@ class StockliteConfigurable : Configurable {
         try {
             apiKeyField.text = state.deepseekApiKey
             apiKeyPresentAtReset = state.deepseekApiKey.isNotBlank()
+            deepseekKeyLinkLabel.isVisible = !apiKeyPresentAtReset
             // 未填 Key 时开关置灰并显示为关闭：底部 AI 栏无 Key 不生效
             aiBarCheckBox.isSelected = state.isAiAnalysisBarActive()
             aiBarCheckBox.isEnabled  = apiKeyPresentAtReset
             aiBarCheckBox.toolTipText = if (apiKeyPresentAtReset) null else "请先在下方填写 DeepSeek API Key"
             aiDeepAnalysisCheckBox.isSelected  = state.enableAiDeepAnalysis
         } finally { resettingAiBar = false }
-        // 若 combo 为空（首次打开），先用保存的值填入作为占位；有 Key 时自动拉取列表
-        val savedModel = state.deepseekModel.ifBlank { "deepseek-chat" }
-        if (modelCombo.itemCount == 0) modelCombo.addItem(savedModel)
-        modelCombo.selectedItem = savedModel
-        if (state.deepseekApiKey.isNotBlank()) loadModels(state.deepseekApiKey)
+        // 编辑 Key 产生的防抖计时器与在途请求作废；模型先按保存值占位（旧模型名归一化），有 Key 时自动拉取完整列表
+        modelDebounceTimer?.stop()
+        modelDebounceTimer = null
+        modelFetchSeq++
+        fetchModelsBtn.isEnabled = true
+        selectModelInCombo(state.deepseekModel)
+        modelHintLabel.text = ""
+        modelHintLabel.foreground = Color.GRAY
+        if (state.deepseekApiKey.isNotBlank()) {
+            loadModels(state.deepseekApiKey)
+        } else {
+            lastRequestedModelKey = ""
+        }
         // AI 功能增强
         aiInjectDataCheckBox.isSelected  = state.aiInjectRealTimeData
         aiWebSearchCheckBox.isSelected   = state.aiEnableWebSearch
@@ -1695,41 +1844,64 @@ class StockliteConfigurable : Configurable {
     }
 
     /**
-     * 后台线程请求 DeepSeek /models，回调 EDT 更新 modelCombo。
-     * 保留当前已选模型；若列表中没有则追加。
+     * 后台线程请求 DeepSeek /models，回调 EDT 更新 modelCombo 与下方提示。
+     * 下拉项保存完整模型元数据用于展示，保存时只写模型 ID；仅应用最新一次请求的结果。
      */
+    private fun loadModels(apiKey: String) {
+        val key = apiKey.trim()
+        if (key.isEmpty()) {
+            modelHintLabel.text = L10n.aiModelNeedKey
+            modelHintLabel.foreground = Color(0xCC, 0x33, 0x33)
+            return
+        }
+        lastRequestedModelKey = key
+        val seq = ++modelFetchSeq
+        fetchModelsBtn.isEnabled = false
+        modelHintLabel.text = L10n.aiModelFetching
+        modelHintLabel.foreground = Color.GRAY
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val models = AiAnalysisService.fetchModels(key)
+            SwingUtilities.invokeLater {
+                if (seq != modelFetchSeq) return@invokeLater
+                fetchModelsBtn.isEnabled = true
+                if (models == null) {
+                    modelHintLabel.text = L10n.aiModelFetchFailed
+                    modelHintLabel.foreground = Color(0xCC, 0x33, 0x33)
+                    return@invokeLater
+                }
+                if (models.isEmpty()) {
+                    modelHintLabel.text = L10n.aiModelFetchEmpty
+                    modelHintLabel.foreground = Color(0xCC, 0x33, 0x33)
+                    return@invokeLater
+                }
+                modelHintLabel.text = L10n.aiModelFetched(models.size)
+                modelHintLabel.foreground = Color.GRAY
+                val currentId = (modelCombo.selectedItem as? AiAnalysisService.DeepSeekModelInfo)?.id
+                val savedId = AiAnalysisService.normalizeModelId(StockliteState.getInstance().deepseekModel)
+                modelCombo.removeAllItems()
+                models.forEach { modelCombo.addItem(it) }
+                // 优先保留当前选中；其次已保存的模型；都没有则选第一个
+                val target = models.firstOrNull { it.id == currentId }
+                    ?: models.firstOrNull { it.id == savedId }
+                    ?: models.first()
+                modelCombo.selectedItem = target
+                updateModelComboTooltip()
+            }
+        }
+    }
+
     private fun queryBalance(apiKey: String) {
         if (apiKey.isBlank()) { balanceLabel.text = "请先填写 API Key"; return }
         queryBalanceBtn.isEnabled = false
         balanceLabel.text = "查询中…"
-        com.intellij.openapi.application.ApplicationManager.getApplication()
+        ApplicationManager.getApplication()
             .executeOnPooledThread {
-                val result = com.stocklite.plugin.service.AiAnalysisService.fetchBalance(apiKey)
-                javax.swing.SwingUtilities.invokeLater {
+                val result = AiAnalysisService.fetchBalance(apiKey)
+                SwingUtilities.invokeLater {
                     queryBalanceBtn.isEnabled = true
                     balanceLabel.text = result ?: "查询失败，请检查 API Key 或网络"
-                    balanceLabel.foreground = if (result != null) java.awt.Color.GRAY
-                                             else java.awt.Color(0xCC, 0x33, 0x33)
-                }
-            }
-    }
-
-    private fun loadModels(apiKey: String) {
-        if (apiKey.isBlank()) return
-        fetchModelsBtn.isEnabled = false
-        val previousSelection = modelCombo.selectedItem?.toString()
-        com.intellij.openapi.application.ApplicationManager.getApplication()
-            .executeOnPooledThread {
-                val models = com.stocklite.plugin.service.AiAnalysisService.fetchModels(apiKey)
-                javax.swing.SwingUtilities.invokeLater {
-                    fetchModelsBtn.isEnabled = true
-                    if (models.isNullOrEmpty()) return@invokeLater
-                    modelCombo.removeAllItems()
-                    models.forEach { modelCombo.addItem(it) }
-                    // 恢复之前选中的模型（若仍在列表中）
-                    val target = previousSelection?.takeIf { models.contains(it) }
-                        ?: models.firstOrNull() ?: return@invokeLater
-                    modelCombo.selectedItem = target
+                    balanceLabel.foreground = if (result != null) Color.GRAY
+                                             else Color(0xCC, 0x33, 0x33)
                 }
             }
     }
