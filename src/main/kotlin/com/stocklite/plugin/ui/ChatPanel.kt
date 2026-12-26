@@ -247,6 +247,12 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
     private var pendingNew = false
     private var maxLen = 300
     private var lastBubbleWidth = -1
+    /** 贴底跟随：布局尺寸变化时持续把滚动条钉在底部，用户主动上滚后解除 */
+    private var pinBottom = true
+    private var lastScrollMax = -1
+    private var lastScrollVisible = -1
+    private var snapScheduled = false
+    private var viewActive = false
     /** 网络超时重试沿用同一 client_msg_id，避免"其实已入库"时重复发言 */
     private var retryMsgId: String? = null
     private var retryMsgText: String? = null
@@ -417,13 +423,46 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
     }
 
     private fun installScrollBehavior() {
-        scroll.verticalScrollBar.addAdjustmentListener {
+        val sb = scroll.verticalScrollBar
+        sb.addAdjustmentListener {
+            val geometryChanged = sb.maximum != lastScrollMax || sb.visibleAmount != lastScrollVisible
+            lastScrollMax = sb.maximum
+            lastScrollVisible = sb.visibleAmount
+            when {
+                pinBottom && geometryChanged -> scheduleSnapToBottom()
+                pinBottom && !isAtBottom() -> {
+                    // 仅滚动值变化且离开底部：用户主动上滚，解除贴底
+                    pinBottom = false
+                    updateNewMessageButton()
+                }
+                !pinBottom && isAtBottom() -> {
+                    pinBottom = true
+                    pendingNew = false
+                }
+            }
             if (isAtBottom()) pendingNew = false
             updateNewMessageButton()
         }
         scroll.viewport.addComponentListener(object : ComponentAdapter() {
-            override fun componentResized(e: ComponentEvent) = updateBubbleWidths()
+            override fun componentResized(e: ComponentEvent) {
+                updateBubbleWidths()
+                if (pinBottom) scheduleSnapToBottom()
+            }
         })
+    }
+
+    /** 布局完成后把滚动条钉到底部；几何变化时多次触发，合并到一次 invokeLater */
+    private fun scheduleSnapToBottom() {
+        if (snapScheduled) return
+        snapScheduled = true
+        SwingUtilities.invokeLater {
+            snapScheduled = false
+            if (pinBottom) {
+                val sb = scroll.verticalScrollBar
+                sb.value = sb.maximum
+            }
+            updateNewMessageButton()
+        }
     }
 
     /** StocklitePanel 在标签页切换时调用；窗口隐藏时由 HierarchyListener 兜底停轮询 */
@@ -443,9 +482,12 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         }
         updateProfileUi()
         if (!wantedActive || !isShowing) {
+            viewActive = false
             stopRunning()
             return
         }
+        val newlyShown = !viewActive
+        viewActive = true
         if (!running) {
             running = true
             uiTimer.start()
@@ -453,6 +495,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
             ensureProfileAsync()
             pollNow()
         }
+        if (newlyShown) scrollToBottom()
     }
 
     private fun stopRunning() {
@@ -746,7 +789,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
 
     private fun renderMessages() {
         val sb = scroll.verticalScrollBar
-        val atBottom = isAtBottom()
+        val atBottom = pinBottom || isAtBottom()
         val oldMax = sb.maximum
         val oldValue = sb.value
 
@@ -792,6 +835,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         listPanel.repaint()
 
         lastBubbleWidth = maxBubbleWidth()
+        pinBottom = atBottom
         SwingUtilities.invokeLater {
             if (atBottom) sb.value = sb.maximum
             else sb.value = (oldValue + (sb.maximum - oldMax)).coerceIn(0, sb.maximum)
@@ -820,12 +864,10 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
     }
 
     private fun scrollToBottom() {
+        pinBottom = true
         pendingNew = false
         updateNewMessageButton()
-        SwingUtilities.invokeLater {
-            val sb = scroll.verticalScrollBar
-            sb.value = sb.maximum
-        }
+        scheduleSnapToBottom()
     }
 
     private fun updateNewMessageButton() {
