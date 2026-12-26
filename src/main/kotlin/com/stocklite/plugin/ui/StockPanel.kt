@@ -10,6 +10,7 @@ import com.stocklite.plugin.service.ChartDataService
 import com.stocklite.plugin.service.FxRateService
 import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.service.PortfolioWatcherService
+import com.stocklite.plugin.service.StockDeviationService
 import com.stocklite.plugin.state.*
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
@@ -155,14 +156,29 @@ class StockPanel : JPanel(BorderLayout()),
         }
     }
 
+    /** 偏离值列 renderer：无数据显示 "--"（灰色） */
+    private inner class DeviationRenderer : QuoteRenderer(QuoteColumnType.PCT) {
+        override fun getTableCellRendererComponent(
+            table: JTable, value: Any?, isSelected: Boolean, hasFocus: Boolean, row: Int, column: Int
+        ): java.awt.Component {
+            val comp = super.getTableCellRendererComponent(
+                table, if (value is Double) value else null, isSelected, hasFocus, row, column
+            ) as javax.swing.JLabel
+            if (value !is Double) comp.text = "--"
+            return comp
+        }
+    }
+
     private companion object {
         /** 分组列多标签分隔符：渲染与点击命中计算共用，保证两者排版一致 */
         const val GROUP_TAG_SEP = " · "
+        /** 自选股偏离值列 key（与短线题材同口径：N 日涨幅 − 同期基准指数涨幅） */
+        val DEV_COL_KEYS = listOf("dev5", "dev10", "dev20", "dev30")
     }
 
     private data class ColDef(
         val key: String, val title: String, val type: QuoteColumnType,
-        val getValue: (StockData, StockQuote?) -> Any
+        val getValue: (StockData, StockQuote?) -> Any?
     )
 
     private val allCols get() = listOf(
@@ -189,6 +205,10 @@ class StockPanel : JPanel(BorderLayout()),
                 else -> pct
             }
         },
+        ColDef("dev5",         L10n.colDev5,      QuoteColumnType.PCT)      { s, _  -> StockDeviationService.cached(s.symbol)?.dev5 },
+        ColDef("dev10",        L10n.colDev10,     QuoteColumnType.PCT)      { s, _  -> StockDeviationService.cached(s.symbol)?.dev10 },
+        ColDef("dev20",        L10n.colDev20,     QuoteColumnType.PCT)      { s, _  -> StockDeviationService.cached(s.symbol)?.dev20 },
+        ColDef("dev30",        L10n.colDev30,     QuoteColumnType.PCT)      { s, _  -> StockDeviationService.cached(s.symbol)?.dev30 },
         ColDef("marketValue",  L10n.colValue,     QuoteColumnType.VALUE)    { s, q  -> (q?.price ?: 0.0) * s.quantity },
         ColDef("marketValueCny", L10n.colValueCny, QuoteColumnType.VALUE)   { s, q  -> PortfolioCalc.marketValueCny(s, q) },
         ColDef("dayPnl",       L10n.colDayPnl,    QuoteColumnType.PNL)      { s, q  ->
@@ -235,6 +255,8 @@ class StockPanel : JPanel(BorderLayout()),
     private val earningsTooltipMap = mutableMapOf<Int, String>()
     /** modelRow -> 小红点/橙点颜色（临近财报） */
     private val earningsDotMap = mutableMapOf<Int, String>()
+    /** 偏离值异步计算单飞标记 */
+    private val devFetching = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val tableModel = object : AbstractTableModel() {
         override fun getRowCount()            = rows.size
@@ -244,11 +266,11 @@ class StockPanel : JPanel(BorderLayout()),
         override fun getColumnClass(col: Int): Class<*> {
             if (col >= visibleCols.size) return String::class.java
             val colDef = visibleCols[col]
-            // changePercent 列的值可能是 ChangePctValue 或 Double，统一声明为 Any
-            if (colDef.key == "changePercent") return Any::class.java
+            // changePercent 列的值可能是 ChangePctValue 或 Double；偏离值列可能无数据（null）
+            if (colDef.key == "changePercent" || colDef.key in DEV_COL_KEYS) return Any::class.java
             return if (colDef.type != QuoteColumnType.PLAIN) Double::class.java else String::class.java
         }
-        override fun getValueAt(row: Int, col: Int): Any {
+        override fun getValueAt(row: Int, col: Int): Any? {
             val (s, q) = rows[row]
             return visibleCols[col].getValue(s, q)
         }
@@ -378,7 +400,12 @@ class StockPanel : JPanel(BorderLayout()),
         }
     }
 
-    override fun onColumnSettingsChanged() { rebuildVisibleCols(); loadRows(); restoreColumnWidths() }
+    override fun onColumnSettingsChanged() {
+        rebuildVisibleCols()
+        loadRows()
+        restoreColumnWidths()
+        fetchDeviationsAsync()
+    }
 
     override fun onDataChanged() { refreshGroups() }
 
@@ -416,6 +443,12 @@ class StockPanel : JPanel(BorderLayout()),
                 toDouble(a).compareTo(toDouble(b))
             })
         }
+        // 偏离值列可空：缺失值按数值排序的最小值处理
+        DEV_COL_KEYS.forEach { key ->
+            visibleCols.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let { colIdx ->
+                sorter.setComparator(colIdx, TriStateRowSorter.numericComparator)
+            }
+        }
         table.rowSorter = sorter
         sorter.addRowSorterListener {
             adjustRowHeights()
@@ -441,6 +474,7 @@ class StockPanel : JPanel(BorderLayout()),
                 "changePercent" -> ChangePctRenderer()
                 "name"          -> EarningsNameRenderer()
                 "group"         -> GroupRenderer()
+                in DEV_COL_KEYS -> DeviationRenderer()
                 else            -> QuoteRenderer(col.type)
             }
         }
@@ -572,6 +606,7 @@ class StockPanel : JPanel(BorderLayout()),
                                else Cursor.getDefaultCursor()
                 table.toolTipText = when {
                     colKey == "group" -> L10n.tipGroupCell
+                    colKey in DEV_COL_KEYS -> L10n.tipStockDeviation
                     // 名称列：显示财报日期 tooltip
                     col >= 0 && colName == L10n.colName && viewRow >= 0 ->
                         earningsTooltipMap[table.convertRowIndexToModel(viewRow)]
@@ -1265,6 +1300,34 @@ class StockPanel : JPanel(BorderLayout()),
         }
         // 财报日期异步加载（仅 A 股，低频：当日首次加载后缓存全天）
         fetchEarningsDatesAsync()
+        // 偏离值异步计算（仅偏离列可见时触发）
+        fetchDeviationsAsync()
+    }
+
+    /** 异步计算偏离值（仅当偏离值列可见）：日K与短线题材共用缓存，失败 60 秒后重试并保留旧值 */
+    private fun fetchDeviationsAsync() {
+        if (!panelActive || quoteRefreshPaused) return
+        if (visibleCols.none { it.key in DEV_COL_KEYS }) return
+        val symbols = rows.map { it.first.symbol }.distinct()
+        if (symbols.isEmpty()) return
+        if (!devFetching.compareAndSet(false, true)) return
+        val prev = symbols.associateWith { StockDeviationService.cached(it) }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                StockDeviationService.getDeviations(symbols)
+            } catch (_: Exception) {
+            } finally {
+                SwingUtilities.invokeLater {
+                    devFetching.set(false)
+                    val changed = symbols.any { StockDeviationService.cached(it) != prev[it] }
+                    if (!changed || rows.isEmpty()) return@invokeLater
+                    if (visibleCols.none { it.key in DEV_COL_KEYS }) return@invokeLater
+                    val selectedIds = selectedStockIds().toSet()
+                    tableModel.fireTableRowsUpdated(0, rows.size - 1)
+                    restoreSelection(selectedIds)
+                }
+            }
+        }
     }
 
     /** 异步加载当前行中 A 股的财报日期，设置到名称列 tooltip */

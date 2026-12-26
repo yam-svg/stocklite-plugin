@@ -1,5 +1,8 @@
 package com.stocklite.plugin.service
 
+import com.stocklite.plugin.service.StockDeviationService.dailyBars
+import com.stocklite.plugin.service.StockDeviationService.devOf
+import com.stocklite.plugin.service.StockDeviationService.gain
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.HttpUtil
 import org.json.JSONObject
@@ -100,7 +103,6 @@ object ShortTermService {
     private const val AI_TTL_MS       = 60 * 60_000L
     private const val AI_FAIL_TTL_MS  = 5 * 60_000L
     private const val STOCK_TTL_MS    = 45_000L
-    private const val KLINE_TTL_MS    = 10 * 60_000L
 
     private val shZone get() = ZoneId.of("Asia/Shanghai")
     private val buildLock = ReentrantLock()
@@ -124,9 +126,6 @@ object ShortTermService {
     private data class ZtPool(val date: String, val byCode: Map<String, ZtInfo>)
     @Volatile private var ztCache: ZtPool? = null
     @Volatile private var ztCacheAt = 0L
-
-    private data class BarsCache(val at: Long, val bars: List<ChartDataService.ChartPoint>)
-    private val barsCache = ConcurrentHashMap<String, BarsCache>()
 
     private data class StocksCache(val at: Long, val stocks: List<ShortTermStock>)
     private val stocksCache = ConcurrentHashMap<String, StocksCache>()
@@ -670,16 +669,6 @@ object ShortTermService {
         return "%02d:%02d".format(h, m)
     }
 
-    private fun gain(bars: List<ChartDataService.ChartPoint>, n: Int): Double? {
-        if (bars.size <= n) return null
-        val last = bars.last().value
-        val base = bars[bars.size - 1 - n].value
-        return if (last > 0 && base > 0) (last / base - 1) * 100 else null
-    }
-
-    private fun devOf(gain: Double?, indexGain: Double?): Double? =
-        if (gain != null && indexGain != null) gain - indexGain else null
-
     /**
      * 距涨停空间：涨停价/现价-1。按板块区分幅度（北交所30%、双创20%、主板10%），
      * 已封板返回 0。ST 股与所属板块一致（2026-07-06 起主板 ST 不再单独 5%）。
@@ -693,15 +682,6 @@ object ShortTermService {
         }
         val limit = Math.round(prev * (1 + lp / 100) * 100) / 100.0
         return ((limit / price - 1) * 100).coerceAtLeast(0.0)
-    }
-
-    private fun dailyBars(symbol: String): List<ChartDataService.ChartPoint> {
-        val cached = barsCache[symbol]
-        if (cached != null && System.currentTimeMillis() - cached.at < KLINE_TTL_MS) return cached.bars
-        val bars = runCatching { ChartDataService.getHistoryKLine(symbol, "daily", 61) }
-            .getOrDefault(emptyList())
-        if (bars.isNotEmpty()) barsCache[symbol] = BarsCache(System.currentTimeMillis(), bars)
-        return bars
     }
 
     private fun slotKey(now: Long): String {

@@ -87,7 +87,10 @@ object L10n {
     val colGain10       get() = s("10日",    "10D")
     val colGain20       get() = s("20日",    "20D")
     val colGain30       get() = s("30日",    "30D")
-    val colDev10        get() = s("偏离10日", "Dev 10D")
+    val colDev5        get() = s("偏离5日",  "Dev 5D")
+    val colDev10       get() = s("偏离10日", "Dev 10D")
+    val colDev20       get() = s("偏离20日", "Dev 20D")
+    val colDev30       get() = s("偏离30日", "Dev 30D")
     val colLianban      get() = s("连板",    "Streak")
     val colUpSpace      get() = s("上方空间", "Headroom")
     val colIndustry     get() = s("行业",    "Industry")
@@ -199,6 +202,9 @@ object L10n {
     val btnNewGroup     get() = s("新建分组…", "New Group…")
     val tipGroupCell    get() = s("点击标签筛选该分组；点击空白处维护分组或切换视图；右键「分组」批量维护",
                                   "Click a tag to filter; click empty space to edit groups or switch views; right-click \"Group\" for bulk edit")
+    val tipStockDeviation get() = s(
+        "N 日累计涨幅 − 同期基准指数涨幅：沪市对上证指数、深市对深证成指、北交所对北证50、港股对恒生指数、美股对标普500；正数表示跑赢大盘，数据不足显示 --",
+        "N-day cumulative return − benchmark index return: SSE Composite for Shanghai, SZSE Component for Shenzhen, BSE 50 for Beijing, HSI for Hong Kong, S&P 500 for US; positive = outperforming, -- if insufficient data")
     val tipFundChangePct get() = s(
         "国内基金净值一般当日晚间公布；QDII 基金因跨时区，净值通常延迟 1~2 个交易日公布。涨跌幅按最新已公布净值计算，QDII 显示的可能是前一交易日数据",
         "Domestic fund NAV is usually published the same evening; QDII funds (cross-timezone) typically publish 1-2 trading days later. Change% uses the latest published NAV, so QDII may show the previous trading day's figure")
