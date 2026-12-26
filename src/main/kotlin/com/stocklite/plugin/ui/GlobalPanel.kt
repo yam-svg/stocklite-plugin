@@ -788,7 +788,17 @@ class GlobalPanel : JPanel(BorderLayout()),
             if (d.limitUpCount != null && d.limitDownCount != null)
                 "<html>${L10n.lblLimitCounts} <b style='color:$up'>${d.limitUpCount}</b>/<b style='color:$dn'>${d.limitDownCount}</b></html>"
             else "${L10n.lblLimitCounts} --"
-        chipLimits.toolTipText = dataTimeTooltip(times.limits)
+        chipLimits.toolTipText =
+            if (d.limitUpCount != null && d.limitDownCount != null)
+                "<html><b>${L10n.lblLimitCounts}</b> " +
+                    "<b style='color:$up'>${d.limitUpCount}</b> / <b style='color:$dn'>${d.limitDownCount}</b>" +
+                    (d.limitDataDate?.let { "<br/>${L10n.ttLimitDataDate(it)}" } ?: "") +
+                    "<br/>${L10n.ttLimitSource}" +
+                    "<br/>${L10n.ttLimitScope}" +
+                    "<br/>· ${L10n.ttLimitSealedOnly}" +
+                    "<br/>· ${L10n.ttLimitDiffHint}" +
+                    "<br/><span style='color:$dim'>${dataTimeHtml(times.limits)}</span></html>"
+            else dataTimeTooltip(times.limits)
 
         chipCapTier.text =
             if (d.largeCapPct != null && d.midCapPct != null && d.smallCapPct != null) "<html>" +
@@ -965,8 +975,8 @@ class GlobalPanel : JPanel(BorderLayout()),
         return sb.toString().trim()
     }
 
-    /** 格式化数据时间戳为 tooltip 字符串；0 表示"从未成功获取" */
-    private fun dataTimeTooltip(ts: Long): String {
+    /** 数据时间 HTML 片段（不含外层 html，可嵌入复合 tooltip）；ts<=0 表示"从未成功获取" */
+    private fun dataTimeHtml(ts: Long): String {
         if (ts <= 0) return "数据来源：从未成功获取"
         val shZone  = java.time.ZoneId.of("Asia/Shanghai")
         val today   = java.time.LocalDate.now(shZone)
@@ -974,7 +984,14 @@ class GlobalPanel : JPanel(BorderLayout()),
         val fmt     = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(shZone)
         val timeStr = fmt.format(java.time.Instant.ofEpochMilli(ts))
         return if (tsDate == today) "数据时间：$timeStr"
-               else "<html>数据时间：<b style='color:#f9a825'>$timeStr（非今日）</b></html>"
+               else "数据时间：<b style='color:#f9a825'>$timeStr（非今日）</b>"
+    }
+
+    /** 格式化数据时间戳为 tooltip 字符串；0 表示"从未成功获取" */
+    private fun dataTimeTooltip(ts: Long): String {
+        if (ts <= 0) return "数据来源：从未成功获取"
+        val body = dataTimeHtml(ts)
+        return if (body.contains("<b")) "<html>$body</html>" else body
     }
 
     private fun configuredBaseMs(): Int =

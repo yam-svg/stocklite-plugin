@@ -935,6 +935,16 @@ object L10n {
     val ttVolUp            get() = s("放量", "Heavier volume")
     val ttVolDown          get() = s("缩量", "Lighter volume")
 
+    // 涨跌停家数悬浮口径说明
+    fun ttLimitDataDate(date: String) = s("数据日期：$date", "Data date: $date")
+    val ttLimitSource      get() = s("数据来源：东方财富 涨停池 / 跌停池", "Source: EastMoney limit-up / limit-down pools")
+    val ttLimitScope       get() = s("统计口径：沪深京 A 股（含主板、创业板、科创板、北交所），不含 ST / *ST 股",
+                                      "Scope: Shanghai/Shenzhen/Beijing A-shares (main board, ChiNext, STAR, BSE), excluding ST / *ST stocks")
+    val ttLimitSealedOnly  get() = s("仅统计封死涨跌停：炸板不计入涨停；收盘在跌停价但未封死的不计入跌停",
+                                      "Sealed limits only: broken boards are not counted as limit-up; stocks closing at limit-down without a sealed sell queue are not counted")
+    val ttLimitDiffHint    get() = s("同花顺等软件通常含 ST 股，家数可能更多",
+                                      "Other apps (e.g. THS) usually include ST stocks, so counts may be higher")
+
     val btnBatchImport     get() = s("批量导入", "Batch Import")
     val dlgBatchImport     get() = s("批量导入股票", "Batch Import Stocks")
     val biPasteHint        get() = s("粘贴股票文本（代码 / 名称 / 名称+代码，支持简称与拼音首字母，覆盖 A 股、港股、美股；支持换行、逗号、顿号、分号、空格分隔；全大写视为美股代码）：",
@@ -1070,8 +1080,8 @@ object L10n {
     val onbG2Tip get() = s("单击指数涨跌幅单元格打开分时图；时间轴按交易所时区并对照北京时间。",
                            "Single-click an index Change% cell to open intraday; the axis follows the exchange time zone with a Beijing-time reference.")
     val onbG3 get() = s("涨跌家数与涨跌停", "Advancers & Limit Counts")
-    val onbG3Tip get() = s("概览条显示全市场涨跌家数和涨停/跌停数，悬浮可看统计时间。",
-                           "The overview bar shows advancers/decliners and limit-up/down counts; hover for the statistics time.")
+    val onbG3Tip get() = s("概览条显示全市场涨跌家数和涨停/跌停数，悬浮可看统计口径与时间。",
+                           "The overview bar shows advancers/decliners and limit-up/down counts; hover for the statistics scope and time.")
     val onbG4 get() = s("成交额与量能", "Turnover & Volume")
     val onbG4Tip get() = s("三市成交额、同期放量/缩量、主力净流入和期指持仓都在概览条，悬浮看分市明细。",
                            "Total turnover, volume change, main inflow and index-futures positions are in the overview bar; hover for per-market details.")

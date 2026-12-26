@@ -3457,12 +3457,18 @@ object MarketDataService {
         // 内存缓存（StaleCache）在IDE/插件重启后会清空；若重启恰好发生在收盘后，实时接口本身也取不到数据，
         // 会导致完全没有"上一次成功值"可用而直接显示"--"。这里用持久化到磁盘的快照兜底最后一层。
         val persisted = loadPersistedBreadthSnapshot()
+        // 涨跌停家数来自东方财富池（盘前/周末取到的是上一交易日的池），数据日期取行情快照的最近交易日；
+        // 本次未取到新鲜涨跌停数据时沿用快照里的日期
+        val limitDate = if (limits != null)
+            barDateCache.getOrFetch { getAshareLastBarDate() }
+        else persisted?.limitDataDate
         val result = MarketBreadthData(
             upCount = breadth?.first ?: persisted?.upCount,
             downCount = breadth?.second ?: persisted?.downCount,
             flatCount = breadth?.third ?: persisted?.flatCount,
             limitUpCount = limits?.first ?: persisted?.limitUpCount,
             limitDownCount = limits?.second ?: persisted?.limitDownCount,
+            limitDataDate = limitDate,
             totalTurnover = turnover?.total ?: persisted?.totalTurnover,
             // 分市明细只在本次真实取到时给出：总量回退到持久化快照时，分市数据同样陈旧，
             // 展示会与总量对不上账
@@ -3491,6 +3497,7 @@ object MarketDataService {
                 put("flat", data.flatCount ?: JSONObject.NULL)
                 put("limitUp", data.limitUpCount ?: JSONObject.NULL)
                 put("limitDown", data.limitDownCount ?: JSONObject.NULL)
+                put("limitDate", data.limitDataDate ?: JSONObject.NULL)
                 put("turnover", data.totalTurnover ?: JSONObject.NULL)
                 put("large", data.largeCapPct ?: JSONObject.NULL)
                 put("mid", data.midCapPct ?: JSONObject.NULL)
@@ -3519,6 +3526,7 @@ object MarketDataService {
             val o = JSONObject(state.breadthSnapshotJson)
             fun optInt(k: String) = if (o.isNull(k)) null else o.optInt(k)
             fun optDbl(k: String) = if (o.isNull(k)) null else o.optDouble(k)
+            fun optStr(k: String) = if (o.isNull(k)) null else o.optString(k).takeIf { it.isNotBlank() }
             fun sectors(k: String): List<SectorPct> {
                 val arr = o.optJSONArray(k) ?: return emptyList()
                 return (0 until arr.length()).map { i ->
@@ -3529,6 +3537,7 @@ object MarketDataService {
             MarketBreadthData(
                 upCount = optInt("up"), downCount = optInt("down"), flatCount = optInt("flat"),
                 limitUpCount = optInt("limitUp"), limitDownCount = optInt("limitDown"),
+                limitDataDate = optStr("limitDate"),
                 totalTurnover = optDbl("turnover"),
                 largeCapPct = optDbl("large"), midCapPct = optDbl("mid"), smallCapPct = optDbl("small"),
                 topSectors = sectors("topSectors"), bottomSectors = sectors("bottomSectors"),

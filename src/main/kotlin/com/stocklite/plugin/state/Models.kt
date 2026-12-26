@@ -302,6 +302,8 @@ data class MarketBreadthData(
     val flatCount: Int? = null,
     val limitUpCount: Int? = null,
     val limitDownCount: Int? = null,
+    /** 涨跌停家数所属交易日（yyyy-MM-dd），盘前/周末为上一交易日；仅用于悬浮口径提示 */
+    val limitDataDate: String? = null,
     /** 三市（沪+深+北）成交额合计，单位：元。北交所取不到时为沪深两市合计 */
     val totalTurnover: Double? = null,
     /** 沪市成交额（上证指数成交额字段 = 沪市全市场），单位：元 */
