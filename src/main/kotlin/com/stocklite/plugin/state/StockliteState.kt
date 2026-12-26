@@ -209,8 +209,6 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     var aiWebSearchMaxRounds: Int = 8
     /** 深度推理模式：开启思考模式并将推理强度设为 max */
     var aiEnableDeepReasoning: Boolean = false
-    /** 单次 AI 回复最大 Token 数 */
-    var aiMaxTokens: Int = 1500
 
     // ── 全球指数自定义排序（存储 symbol 顺序） ──
     var globalIndexOrder: MutableList<String> = ArrayList()

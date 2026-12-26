@@ -183,6 +183,62 @@ object HttpUtil {
     }
 
     /**
+     * SSE 流式 POST：用于 AI 流式输出，逐行读取服务端推送。
+     *
+     * 与 [post] 的区别：不缓整个响应体，读到一行就回调一行；回调返回 false 即停止读取并断开连接，
+     * 供「停止生成」使用。成功流不写响应体到日志（推理过程较长，避免日志膨胀），失败时记录错误响应。
+     *
+     * @param timeoutMs 读超时：SSE 每收到一段数据都会重置，需覆盖两次推送之间的最大间隔
+     * @param onLine    每读到一行（已去掉换行符）调用一次，返回 false 中止
+     * @return Pair(statusCode, 原始响应)；非 2xx 时第二项为服务端错误响应体
+     */
+    fun postSse(url: String, json: String, authHeader: String? = null, timeoutMs: Int = 120_000,
+                label: String? = null, onLine: (String) -> Boolean): Pair<Int, String?> {
+        val t0 = System.currentTimeMillis()
+        val sanitizedReqBody = if (authHeader != null)
+            json.replace(Regex("\"(sk-[A-Za-z0-9]{4})[A-Za-z0-9]+\""), "\"$1…\"")
+        else json
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("User-Agent", UA)
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.setRequestProperty("Accept", "text/event-stream")
+            if (authHeader != null) conn.setRequestProperty("Authorization", authHeader)
+            conn.connectTimeout = TIMEOUT
+            conn.readTimeout    = timeoutMs
+            conn.doOutput = true
+            val bodyBytes = json.toByteArray(Charsets.UTF_8)
+            conn.setRequestProperty("Content-Length", bodyBytes.size.toString())
+            conn.outputStream.use { it.write(bodyBytes) }
+
+            val code   = conn.responseCode
+            var errMsg: String? = null
+            if (code !in 200..299) {
+                errMsg = conn.errorStream?.use { String(it.readBytes(), Charsets.UTF_8) }
+            } else {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (!onLine(line)) break
+                    }
+                }
+            }
+            conn.disconnect()
+            ApiLogger.log(label ?: urlLabel(url), "POST(SSE)", url, null, sanitizedReqBody,
+                code in 200..299, code, System.currentTimeMillis() - t0, errMsg)
+            code to errMsg
+        } catch (e: Exception) {
+            ApiLogger.log(label ?: urlLabel(url), "POST(SSE)", url, null, sanitizedReqBody,
+                false, -1, System.currentTimeMillis() - t0, e.message)
+            -1 to e.message
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) { }
+        }
+    }
+
+    /**
      * 带 HTTP 状态码的 GET，用于检测限流（429）等非 200 响应。
      * @return Pair(statusCode, body)，网络异常时 statusCode = -1
      */

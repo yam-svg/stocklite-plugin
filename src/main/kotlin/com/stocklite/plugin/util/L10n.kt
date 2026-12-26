@@ -834,6 +834,22 @@ object L10n {
                                     "Please set your DeepSeek API Key in Settings → Tools → StockLite → AI Analysis.")
     val aiNoData          get() = s("暂无行情数据，请等待刷新后重试。", "No market data yet. Please wait for the next refresh.")
     val aiRefresh         get() = s("立即刷新分析",       "Refresh analysis now")
+    // ── AI 对话界面（流式 / 推理过程）──
+    val aiYou             get() = s("你",                 "You")
+    val aiAssistant       get() = s("StockLite AI",       "StockLite AI")
+    val aiThinking        get() = s("思考过程",           "Reasoning")
+    val aiThinkingLive    get() = s("正在思考…",          "Thinking…")
+    fun aiThoughtFor(sec: Long) = s("已思考 ${sec} 秒",   "Thought for ${sec}s")
+    val aiStop            get() = s("停止",               "Stop")
+    val aiStopping        get() = s("停止中…",            "Stopping…")
+    val aiStopped         get() = s("已停止生成。",       "Generation stopped.")
+    val aiStoppedBrief    get() = s("已中断",             "interrupted")
+    val aiCopy            get() = s("复制",               "Copy")
+    val aiRetry           get() = s("重新生成",           "Regenerate")
+    val aiExpand          get() = s("展开",               "Expand")
+    val aiCollapse        get() = s("收起",               "Collapse")
+    fun aiSnapshotSent(chars: Int) = s("行情快照（$chars 字）", "Market snapshot ($chars chars)")
+    fun aiElapsed(sec: String) = s("耗时 ${sec}s",        "took ${sec}s")
     // Settings → AI
     val settingsAiSection get() = s("AI 市场分析",        "AI Market Analysis")
     val settingsAiApiKey  get() = s("DeepSeek API Key:", "DeepSeek API Key:")
@@ -1328,8 +1344,8 @@ object L10n {
     val cloudSecAiTip get() = s("设置页「AI 市场分析」：默认模型（不含 DeepSeek API Key）",
                                 "AI Market Analysis: default model (DeepSeek API key excluded)")
     val cloudSecAiEnhance get() = s("AI 功能增强", "AI Enhancements")
-    val cloudSecAiEnhanceTip get() = s("设置页「AI 功能增强」：实时行情注入、联网搜索、深度推理与最大输出 Token（不含 Tavily Key）",
-                                       "AI Enhancements: real-time data injection, web search, deep reasoning and max output tokens (Tavily key excluded)")
+    val cloudSecAiEnhanceTip get() = s("设置页「AI 功能增强」：实时行情注入、联网搜索与深度推理（不含 Tavily Key）",
+                                       "AI Enhancements: real-time data injection, web search and deep reasoning (Tavily key excluded)")
     val cloudSecStockCols get() = s("股票列设置", "Stock Columns")
     val cloudSecStockColsTip get() = s("设置页「股票列设置」：可见列、列顺序、列宽与名称列显示代码",
                                        "Stock Columns: visible columns, column order, widths and code-in-name")

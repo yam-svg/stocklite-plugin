@@ -111,7 +111,6 @@ object BackupPayloadCodec {
             put("aiEnableWebSearch", s.aiEnableWebSearch)
             put("aiWebSearchMaxRounds", s.aiWebSearchMaxRounds)
             put("aiEnableDeepReasoning", s.aiEnableDeepReasoning)
-            put("aiMaxTokens", s.aiMaxTokens)
         }
         SECTION_STOCK_COLUMNS -> JSONObject().apply {
             put("stockVisibleColumns", jsonArray(s.stockVisibleColumns))
@@ -435,7 +434,7 @@ object BackupPayloadCodec {
                 "ai" -> {
                     if (sec.has("deepseekModel")) sectionOut(out, SECTION_AI).put("deepseekModel", sec.opt("deepseekModel"))
                     for (f in listOf("aiInjectRealTimeData", "aiEnableWebSearch", "aiWebSearchMaxRounds",
-                        "aiEnableDeepReasoning", "aiMaxTokens")) {
+                        "aiEnableDeepReasoning")) {
                         if (sec.has(f)) sectionOut(out, SECTION_AI_ENHANCE).put(f, sec.opt(f))
                     }
                     for (f in listOf("enableAiAnalysisBar", "enableAiDeepAnalysis")) {
@@ -771,7 +770,6 @@ object BackupPayloadCodec {
         s.aiEnableWebSearch = o.boolOr("aiEnableWebSearch", s.aiEnableWebSearch)
         s.aiWebSearchMaxRounds = o.intOr("aiWebSearchMaxRounds", s.aiWebSearchMaxRounds)
         s.aiEnableDeepReasoning = o.boolOr("aiEnableDeepReasoning", s.aiEnableDeepReasoning)
-        s.aiMaxTokens = o.intOr("aiMaxTokens", s.aiMaxTokens)
     }
 
     private fun applyStockColumns(s: StockliteState, o: JSONObject) {

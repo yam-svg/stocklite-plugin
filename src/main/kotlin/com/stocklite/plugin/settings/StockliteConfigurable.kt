@@ -362,7 +362,6 @@ class StockliteConfigurable : Configurable {
     private val aiDeepReasonCheckBox = JBCheckBox(
         "<html>深度推理模式（开启思考模式，推理强度 max）<br><font color='gray' size='2'>分析更深入，但速度更慢、消耗 Token 更多；关闭时使用非思考模式</font></html>"
     )
-    private val aiMaxTokensSpinner = JSpinner(SpinnerNumberModel(1500, 200, 4096, 100))
     // Tavily Key 行，整体显示/隐藏
     private lateinit var tavilyRow: JPanel
 
@@ -739,17 +738,6 @@ class StockliteConfigurable : Configurable {
         gbc.insets = Insets(2, 8, 2, 8)
 
         gbc.gridy = row++; panel.add(aiDeepReasonCheckBox, gbc)
-
-        gbc.gridy = row++
-        val maxTokensRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
-            add(JLabel("最大输出 Token："))
-            add(Box.createHorizontalStrut(4))
-            aiMaxTokensSpinner.preferredSize = java.awt.Dimension(80, aiMaxTokensSpinner.preferredSize.height)
-            add(aiMaxTokensSpinner)
-            add(Box.createHorizontalStrut(6))
-            add(JLabel("<html><font color='gray'>（200 ~ 4096）</font></html>"))
-        }
-        panel.add(maxTokensRow, gbc)
 
         // 联网搜索开关联动 Tavily Key 行的显示
         aiWebSearchCheckBox.addActionListener { updateTavilyVisibility() }
@@ -1323,7 +1311,6 @@ class StockliteConfigurable : Configurable {
                String(tavilyKeyField.password)     != state.aiTavilyApiKey           ||
                (webSearchRoundsSpinner.value as Int) != state.aiWebSearchMaxRounds   ||
                aiDeepReasonCheckBox.isSelected  != state.aiEnableDeepReasoning ||
-               (aiMaxTokensSpinner.value as Int) != state.aiMaxTokens ||
                usageStatsCheckBox.isSelected   != state.enableUsageStats
     }
 
@@ -1424,7 +1411,6 @@ class StockliteConfigurable : Configurable {
             state.aiTavilyApiKey        = String(tavilyKeyField.password)
             state.aiWebSearchMaxRounds  = webSearchRoundsSpinner.value as Int
             state.aiEnableDeepReasoning = aiDeepReasonCheckBox.isSelected
-            state.aiMaxTokens           = aiMaxTokensSpinner.value as Int
             state.enableUsageStats      = usageStatsCheckBox.isSelected
         }
         // Key 变更后立即拉取新 Key 的模型列表（打开设置时已自动拉取，这里处理在弹窗内改 Key 后直接点 Apply）
@@ -1594,7 +1580,6 @@ class StockliteConfigurable : Configurable {
         tavilyKeyField.text              = state.aiTavilyApiKey
         webSearchRoundsSpinner.value     = state.aiWebSearchMaxRounds
         aiDeepReasonCheckBox.isSelected  = state.aiEnableDeepReasoning
-        aiMaxTokensSpinner.value         = state.aiMaxTokens
         usageStatsCheckBox.isSelected    = state.enableUsageStats
         loadFeedbackHistory()
         if (::tavilyRow.isInitialized) updateTavilyVisibility()

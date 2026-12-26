@@ -115,7 +115,6 @@ class BackupPayloadCodecTest {
         // ── ai_enhance ──
         aiInjectRealTimeData = false; aiEnableWebSearch = true
         aiWebSearchMaxRounds = 12; aiEnableDeepReasoning = true
-        aiMaxTokens = 2048
 
         // ── stock_columns / fund_columns / other(columnWidths) ──
         showStockCodeInName = true
@@ -262,7 +261,6 @@ class BackupPayloadCodecTest {
         assertEquals(true, target.enableChatPanel)
         assertEquals(false, target.enableAiAnalysisBar)
         assertEquals("deepseek-reasoner", target.deepseekModel)
-        assertEquals(2048, target.aiMaxTokens)
         assertEquals(false, target.aiInjectRealTimeData)
         assertEquals(listOf("name", "price"), target.stockVisibleColumns)
         assertEquals(listOf("name", "nav"), target.fundVisibleColumns)
@@ -565,7 +563,6 @@ class BackupPayloadCodecTest {
             target.statusBarCarouselItems.map { it.kind to it.symbol }
         )
         assertEquals("deepseek-reasoner", target.deepseekModel)
-        assertEquals(2048, target.aiMaxTokens)
         assertFalse(target.aiInjectRealTimeData)
         assertTrue(target.aiEnableWebSearch)
         assertEquals(12, target.aiWebSearchMaxRounds)
