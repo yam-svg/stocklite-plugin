@@ -678,16 +678,18 @@ object MarketDataService {
         // 北交所 bj 前缀与沪深同走新浪 A 股协议，字段布局一致
         val aShares  = symbols.filter { it.startsWith("sh") || it.startsWith("sz") || it.startsWith("bj") }
         val hkShares = symbols.filter { it.startsWith("hk") }
-        val thsShares = symbols.filter { it.equals(THS_SENTIMENT_SYMBOL, ignoreCase = true) }
+        val thsShares = symbols.filter { isThsSymbol(it) }
         val usShares = symbols.filter {
             !it.startsWith("sh") && !it.startsWith("sz") && !it.startsWith("bj") &&
-                !it.startsWith("hk") && !it.equals(THS_SENTIMENT_SYMBOL, ignoreCase = true)
+                !it.startsWith("hk") && !isThsSymbol(it)
         }
 
-        // 同花顺情绪指数：THS 自有板块，股票页复用全球页的同一快照源
+        // 同花顺自有指数：股票页复用 THS 快照源（按代码取 realhead，各代码独立缓存）
         if (thsShares.isNotEmpty()) {
-            fetchThsSentimentStockQuote()?.let { q ->
-                thsShares.forEach { result[it] = if (it == THS_SENTIMENT_SYMBOL) q else q.copy(symbol = it) }
+            val now = System.currentTimeMillis()
+            for (sym in thsShares) {
+                val code = thsCodeOf(sym) ?: continue
+                fetchThsStockQuote(code, now)?.let { q -> result[sym] = q.copy(symbol = sym) }
             }
         }
 
@@ -1996,7 +1998,7 @@ object MarketDataService {
 
     /** 指数的候选数据源（与取数层优先级一致）：主源在前、Yahoo 兜底在最后 */
     fun indexSourceKeys(symbol: String): List<String> = when {
-        symbol == THS_SENTIMENT_SYMBOL     -> listOf(SRC_THS)
+        isThsSymbol(symbol)                 -> listOf(SRC_THS)
         symbol == "^VIX"                    -> listOf(SRC_CBOE, SRC_YAHOO)
         symbol == "^TWII"                   -> listOf(SRC_TWSE, SRC_EM, SRC_YAHOO)  // 台交所官方实时优先
         TENCENT_HK_MAP.containsKey(symbol)  -> listOf(SRC_TENCENT, SRC_SINA, SRC_YAHOO)
@@ -2081,11 +2083,13 @@ object MarketDataService {
             }
         }
 
-        // 1.5 同花顺情绪指数：THS 自有板块指数，无新浪/东财/Yahoo 对应代码，独立源；收盘后仍返回当日终值
-        if (fetchIndexes.any { it.symbol == THS_SENTIMENT_SYMBOL }) {
-            val ths = fetchThsSentimentQuote(now)
+        // 1.5 同花顺自有指数：无新浪/东财/Yahoo 对应代码，独立源；收盘后仍返回当日终值
+        for (item in fetchIndexes) {
+            if (!isThsSymbol(item.symbol)) continue
+            val code = thsCodeOf(item.symbol) ?: continue
+            val ths = fetchThsQuote(code, now)?.let { it.price to it.changePercent }
             recordSourceResult(SRC_THS, ths != null)
-            ths?.let { quoteMap[THS_SENTIMENT_SYMBOL] = it; delayMap[THS_SENTIMENT_SYMBOL] = false }
+            ths?.let { quoteMap[item.symbol] = it; delayMap[item.symbol] = false }
         }
 
         // 1.6 台湾加权：台交所官方实时（约 5 秒延迟，大陆可直连）。东财批量滞后数分钟，
@@ -2151,7 +2155,7 @@ object MarketDataService {
 
         // 3. Yahoo 兜底（东财没有代码的指数 + 东财失败时的后备）——免费接口，约15分钟延迟，本身没必要跟着5秒刷新
         for (item in fetchIndexes) {
-            if (item.symbol == THS_SENTIMENT_SYMBOL) continue   // THS 自有代码，Yahoo 必然无此标的
+            if (isThsSymbol(item.symbol)) continue   // THS 自有代码，Yahoo 必然无此标的
             val sinaKey = SINA_SYMBOL_MAP[item.symbol]
             if (sinaKey != null && quoteMap.containsKey(sinaKey)) continue
             if (quoteMap.containsKey(item.symbol)) continue  // 新浪 b_ / 东财批量层已有值
@@ -2247,47 +2251,261 @@ object MarketDataService {
         return Math.abs(em.price - sinaPrice) <= sinaPrice * 0.03
     }
 
-    // ── 同花顺情绪指数 883404 ──────────────────────────────────────────
+    // ── 同花顺自有指数（{code}.THS）─────────────────────────────────────
     // THS 行情接口实测免鉴权（无需 Cookie / Hexin-V），实时快照在 15:00 收盘后仍返回当日终值。
-    // 字段：10=现价 6=昨收 199112=涨跌幅% 264648=涨跌额 updateTime=行情归属时刻。
-    private var thsSentimentCache: Pair<Double, Double>? = null
-    private var thsSentimentCacheAt = 0L
-    private val THS_QUOTE_FRESH_TTL = 10_000L
+    // realhead 字段：items.10=现价 items.6=昨收 items.199112=涨跌幅% items.264648=涨跌额
+    // items.name=名称 items.updateTime=行情时刻；无效代码返回 HTTP 404 空响应。
+    private data class ThsQuoteSnapshot(
+        val code: String, val name: String,
+        val price: Double, val prevClose: Double,
+        val change: Double, val changePercent: Double,
+        val updateTime: String
+    )
 
-    private fun fetchThsSentimentQuote(now: Long): Pair<Double, Double>? {
-        if (now - thsSentimentCacheAt < THS_QUOTE_FRESH_TTL) return thsSentimentCache
-        val raw = HttpUtil.get(THS_SENTIMENT_URL, referer = "https://q.10jqka.com.cn/",
-            label = "全球指数-同花顺情绪") ?: return thsSentimentCache
+    private val thsQuoteCache = java.util.concurrent.ConcurrentHashMap<String, Pair<ThsQuoteSnapshot, Long>>()
+    private val thsQuoteMissAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val thsThrottledUntil = java.util.concurrent.atomic.AtomicLong(0L)
+    private const val THS_QUOTE_FRESH_TTL = 10_000L
+    private const val THS_QUOTE_STALE_TTL = 600_000L
+    private const val THS_QUOTE_MISS_TTL  = 300_000L
+    private const val THS_THROTTLE_TTL   = 60_000L
+
+    /** 同花顺对高频请求会临时封禁 IP 并返回 403/429，命中后全局限流一段时间 */
+    fun isThsThrottled(now: Long = System.currentTimeMillis()): Boolean = now < thsThrottledUntil.get()
+
+    internal fun noteThsThrottled(now: Long = System.currentTimeMillis()) {
+        thsThrottledUntil.set(now + THS_THROTTLE_TTL)
+    }
+
+    private fun fetchThsQuote(code: String, now: Long,
+                              label: String = "同花顺指数-$code"): ThsQuoteSnapshot? {
+        val cached = thsQuoteCache[code]
+        if (cached != null && now - cached.second < THS_QUOTE_FRESH_TTL) return cached.first
+        val stale = cached?.first?.takeIf { now - cached.second < THS_QUOTE_STALE_TTL }
+        if (isThsThrottled(now)) return stale
+        if (now - (thsQuoteMissAt[code] ?: 0L) < THS_QUOTE_MISS_TTL) return stale
+        val (status, raw) = HttpUtil.getWithStatus("$THS_BASE/realhead/48_$code/last.js",
+            referer = THS_REFERER, label = label)
+        if (status == 403 || status == 429) {
+            noteThsThrottled(now)
+            return stale
+        }
+        if (status == 404 || status == 400) {
+            // 代码不存在：短期不再重复探测
+            thsQuoteMissAt[code] = now
+            return stale
+        }
+        if (status != 200 || raw.isNullOrBlank()) return stale
         val parsed = try {
             val items = JSONObject(thsJsonBody(raw)).optJSONObject("items")
             val price = items?.optString("10")?.toDoubleOrNull() ?: Double.NaN
-            val prev  = items?.optString("6")?.toDoubleOrNull() ?: Double.NaN
-            if (!price.isFinite() || !prev.isFinite() || price <= 0 || prev <= 0) null
-            else {
-                // 涨跌幅以涨跌额/昨收 为准，缺失时用昨收自算
-                val pct = items?.optString("199112")?.toDoubleOrNull()?.takeIf { it.isFinite() }
-                    ?: ((price - prev) / prev * 100)
-                price to pct
-            }
+            val prevRaw = items?.optString("6")?.toDoubleOrNull() ?: Double.NaN
+            val pctRaw = items?.optString("199112")?.toDoubleOrNull()
+            if (items != null && price.isFinite() && price > 0) {
+                val prev = if (prevRaw.isFinite() && prevRaw > 0) prevRaw
+                    else if (pctRaw != null && pctRaw.isFinite() && pctRaw > -100.0) price / (1 + pctRaw / 100.0)
+                    else price
+                val pct = if (pctRaw != null && pctRaw.isFinite()) pctRaw else (price - prev) / prev * 100
+                ThsQuoteSnapshot(
+                    code = code,
+                    name = items.optString("name").trim().ifBlank { code },
+                    price = price,
+                    prevClose = prev,
+                    change = price - prev,
+                    changePercent = pct,
+                    updateTime = items.optString("updateTime").trim()
+                )
+            } else null
         } catch (_: Exception) { null }
-        if (parsed != null) { thsSentimentCache = parsed; thsSentimentCacheAt = now }
-        // 旧值最多沿用 10 分钟（与 VIX 同口径）：再久宁可显示空值，也不展示冻结数据
-        return parsed ?: thsSentimentCache.takeIf { now - thsSentimentCacheAt < 600_000L }
+        if (parsed != null) {
+            thsQuoteCache[code] = parsed to now
+            thsQuoteMissAt.remove(code)
+            return parsed
+        }
+        return stale
     }
 
-    /** 股票页「同花顺情绪指数」快照：与全球面板共用缓存，涨跌幅换算昨收 */
-    private fun fetchThsSentimentStockQuote(): StockQuote? {
-        val (price, pct) = fetchThsSentimentQuote(System.currentTimeMillis()) ?: return null
-        val derivedPrev = if (pct <= -100.0) price else price / (1 + pct / 100.0)
-        val prev = if (derivedPrev.isFinite() && derivedPrev > 0) derivedPrev else price
+    /** 股票页同花顺指数快照：883404 沿用本地化名称，其余用接口返回名称 */
+    private fun fetchThsStockQuote(code: String, now: Long = System.currentTimeMillis()): StockQuote? {
+        val q = fetchThsQuote(code, now) ?: return null
+        val quoteMs = try {
+            if (q.updateTime.length >= 16)
+                LocalDateTime.parse(q.updateTime.take(16), DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                    .atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli()
+            else 0L
+        } catch (_: Exception) { 0L }
         return StockQuote(
-            symbol = THS_SENTIMENT_SYMBOL,
-            name = L10n.thsSentimentIndex,
-            price = price,
-            prevClose = prev,
-            change = price - prev,
-            changePercent = pct
+            symbol = thsSymbolOf(code),
+            name = if (code == "883404") L10n.thsSentimentIndex else q.name,
+            price = q.price,
+            prevClose = q.prevClose,
+            change = q.change,
+            changePercent = q.changePercent,
+            quoteTime = quoteMs
         )
+    }
+
+    // ── 同花顺指数名称目录（行业 881 / 概念 885·886 / 内置 883 特色指数）──
+    // 同花顺没有公开的全量搜索接口：行业页与概念页可抓静态列表（缓存 24 小时）；
+    // 概念页有约 90 个旧概念缺板块代码，命中时再抓一次详情页的 clid 解析并缓存。
+    // 所有 88xxxx 均可通过代码直查 realhead 命中（见 searchStocks），目录只负责名称搜索。
+    private data class ThsIndexEntry(val code: String, val name: String)
+    private data class ThsResolvedConcept(val cid: String, val code: String, val name: String)
+    private data class ThsPendingConcept(val cid: String, val name: String, val score: Int, val order: Int)
+    private data class ScoredThsIndex(val entry: ThsIndexEntry, val score: Int, val order: Int)
+    private class ThsDirectory(
+        val entries: List<ThsIndexEntry>,
+        val unresolved: List<Pair<String, String>>,   // cid to name
+        val expiresAt: Long
+    )
+
+    /** 883 特色指数无公开全量列表，内置常用条目 + 代码直查兜底覆盖其余 */
+    private val THS_SPECIAL_INDEXES = listOf(
+        ThsIndexEntry("883404", "同花顺情绪指数"),
+        ThsIndexEntry("883910", "同花顺热股"),
+        ThsIndexEntry("883957", "同花顺全A(沪深京)"),
+        ThsIndexEntry("883421", "同花顺全A(沪深)"),
+        ThsIndexEntry("883408", "近期新高"),
+        ThsIndexEntry("883417", "大盘股"),
+        ThsIndexEntry("883418", "微盘股"),
+        ThsIndexEntry("883900", "昨日涨停表现"),
+        ThsIndexEntry("883966", "机构月调研前十"),
+        ThsIndexEntry("883969", "融资盘高持仓"),
+    )
+
+    private const val THS_DIR_TTL = 24 * 60 * 60 * 1000L
+    private const val THS_DIR_RETRY_TTL = 10 * 60 * 1000L
+    private const val THS_CONCEPT_MISS_TTL = 60 * 60 * 1000L
+    private val thsDirLock = Any()
+    @Volatile private var thsDirectoryCache: ThsDirectory? = null
+    private val thsResolvedConcepts = java.util.concurrent.ConcurrentHashMap<String, ThsResolvedConcept>()
+    private val thsFailedConcepts = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun cleanThsName(raw: String): String =
+        raw.replace("&amp;", "&").replace("&nbsp;", " ").trim()
+
+    private fun thsDirectory(): ThsDirectory {
+        val now = System.currentTimeMillis()
+        thsDirectoryCache?.takeIf { now < it.expiresAt }?.let { return it }
+        synchronized(thsDirLock) {
+            val now2 = System.currentTimeMillis()
+            thsDirectoryCache?.takeIf { now2 < it.expiresAt }?.let { return it }
+            val entries = LinkedHashMap<String, String>()
+            THS_SPECIAL_INDEXES.forEach { entries.putIfAbsent(it.code, it.name) }
+            var complete = true
+
+            // 行业页与概念页并行抓取（各 10 秒超时），拿到后缓存整天
+            val hyF = java.util.concurrent.CompletableFuture.supplyAsync {
+                HttpUtil.getGbk("https://q.10jqka.com.cn/thshy/", THS_REFERER, "同花顺行业目录")
+            }
+            val gnF = java.util.concurrent.CompletableFuture.supplyAsync {
+                HttpUtil.getGbk("https://q.10jqka.com.cn/gn/", THS_REFERER, "同花顺概念目录")
+            }
+            val hy = try { hyF.get(13, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) { null }
+            val gn = try { gnF.get(13, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) { null }
+
+            if (hy != null) {
+                for (m in Regex("""thshy/detail/code/(\d{6})/"[^>]*>([^<]+)</a>""").findAll(hy)) {
+                    val name = cleanThsName(m.groupValues[2])
+                    if (name.isNotEmpty()) entries.putIfAbsent(m.groupValues[1], name)
+                }
+            } else complete = false
+
+            val unresolved = mutableListOf<Pair<String, String>>()
+            if (gn != null) {
+                val sectionCodes = HashMap<String, String>()
+                val secMatch = Regex("""id="gnSection"\s+value='([^']*)'""").find(gn)
+                if (secMatch != null) {
+                    try {
+                        val obj = JSONObject(secMatch.groupValues[1])
+                        for (key in obj.keys()) {
+                            val o = obj.optJSONObject(key) ?: continue
+                            val code = o.optString("platecode").trim()
+                            val cid  = o.optString("cid").trim()
+                            if (code.matches(Regex("""\d{6}"""))) {
+                                val name = cleanThsName(o.optString("platename"))
+                                if (name.isNotEmpty()) entries.putIfAbsent(code, name)
+                                if (cid.isNotEmpty()) sectionCodes[cid] = code
+                            }
+                        }
+                    } catch (_: Exception) { complete = false }
+                } else complete = false
+
+                val seenUnresolved = HashSet<String>()
+                for (m in Regex("""gn/detail/code/(\d+)/"[^>]*>([^<]+)</a>""").findAll(gn)) {
+                    val cid  = m.groupValues[1]
+                    val name = cleanThsName(m.groupValues[2])
+                    if (name.isEmpty()) continue
+                    val code = sectionCodes[cid]
+                    if (code != null) entries.putIfAbsent(code, name)
+                    else if (seenUnresolved.add(cid)) unresolved.add(cid to name)
+                }
+            } else complete = false
+
+            val dir = ThsDirectory(
+                entries = entries.map { ThsIndexEntry(it.key, it.value) },
+                unresolved = unresolved,
+                expiresAt = now2 + if (complete) THS_DIR_TTL else THS_DIR_RETRY_TTL
+            )
+            thsDirectoryCache = dir
+            return dir
+        }
+    }
+
+    /** 抓概念详情页解析板块代码（<input id="clid" value='885611'>）；网络失败不写负缓存 */
+    private fun resolveThsConceptCode(cid: String): String? {
+        thsResolvedConcepts[cid]?.let { return it.code }
+        val raw = HttpUtil.getGbk("https://q.10jqka.com.cn/gn/detail/code/$cid/",
+            THS_REFERER, "同花顺概念详情")
+        if (raw == null) return null
+        val code = Regex("""id=["']clid["'][^>]*value=['"]?(\d{6})""").find(raw)?.groupValues?.get(1)
+            ?: Regex("""<h3>[^<]*<span>(\d{6})</span></h3>""").find(raw)?.groupValues?.get(1)
+        if (code == null) {
+            thsFailedConcepts[cid] = System.currentTimeMillis()
+            return null
+        }
+        return code
+    }
+
+    /** 按名称/拼音首字母/代码匹配同花顺指数目录；缺代码的概念命中时按需解析（每次最多 3 个） */
+    private fun searchThsDirectory(keyword: String, limit: Int): List<ThsIndexEntry> {
+        // ".ths" 后缀是所有 THS 代码共有的，单独搜 "ths" 时不应把整个目录算作命中
+        val kw = keyword.trim()
+        if (kw.equals("ths", ignoreCase = true) || kw.equals(".ths", ignoreCase = true)) return emptyList()
+        val dir = thsDirectory()
+        val now = System.currentTimeMillis()
+        val merged = LinkedHashMap<String, String>()
+        dir.entries.forEach { merged.putIfAbsent(it.code, it.name) }
+        thsResolvedConcepts.values.forEach { merged.putIfAbsent(it.code, it.name) }
+
+        val scored = merged.entries.mapIndexedNotNull { idx, (code, name) ->
+            val s = scoreStockMatch(keyword, thsSymbolOf(code), name)
+            if (s > 0) ScoredThsIndex(ThsIndexEntry(code, name), s, idx) else null
+        }.toMutableList()
+
+        val pending = dir.unresolved.mapIndexedNotNull { idx, (cid, name) ->
+            if (thsResolvedConcepts.containsKey(cid)) return@mapIndexedNotNull null
+            if (now - (thsFailedConcepts[cid] ?: 0L) < THS_CONCEPT_MISS_TTL) return@mapIndexedNotNull null
+            val s = scoreStockMatch(keyword, "", name)
+            if (s >= 70) ThsPendingConcept(cid, name, s, idx) else null
+        }.sortedWith(compareByDescending<ThsPendingConcept> { it.score }.thenBy { it.order }).take(3)
+        for (p in pending) {
+            val code = resolveThsConceptCode(p.cid) ?: continue
+            thsResolvedConcepts[p.cid] = ThsResolvedConcept(p.cid, code, p.name)
+            val full = scoreStockMatch(keyword, thsSymbolOf(code), p.name)
+            scored.add(ScoredThsIndex(ThsIndexEntry(code, p.name), maxOf(p.score, full), Int.MAX_VALUE))
+        }
+        return scored.sortedWith(
+            compareByDescending<ScoredThsIndex> { it.score }.thenBy { it.order }
+        ).take(limit).map { it.entry }
+    }
+
+    private val RE_THS_CODE_QUERY = Regex("""(\d{6})(?:\.ths)?""", RegexOption.IGNORE_CASE)
+
+    /** 关键词为 88xxxx 或 88xxxx.THS 时返回同花顺指数代码 */
+    private fun parseThsCodeQuery(keyword: String): String? {
+        val code = RE_THS_CODE_QUERY.matchEntire(keyword.trim())?.groupValues?.get(1) ?: return null
+        return code.takeIf { it.startsWith("88") }
     }
 
     /** 同花顺 JSONP 包装：quotebridge_xxx({...}) */
@@ -3746,12 +3964,11 @@ object MarketDataService {
         return false
     }
 
-    /** 搜索词是否指向同花顺情绪指数：代码、简称、英文简称或"情绪"关键词 */
+    /** 搜索词是否明确指向同花顺情绪指数（883404）：代码、情绪关键词或英文简称 */
     private fun matchesThsSentiment(keyword: String): Boolean {
-        val k = keyword.trim().lowercase()
+        val k = normalizeMatchText(keyword)
         if (k.isEmpty()) return false
-        return k.contains("883404") || k.contains("ths") ||
-            k.contains("同花顺") || k.contains("情绪") || k.contains("sentiment")
+        return k.contains("883404") || k.contains("情绪") || k.contains("sentiment") || k == "ths"
     }
 
     /** 港股窝轮/牛熊证等衍生品名称特征（如「腾讯花旗五乙购A」「腾讯法兴七乙熊B」） */
@@ -3932,6 +4149,25 @@ object MarketDataService {
         if (matchesThsSentiment(keyword)) {
             results.add(StockSearchResult(THS_SENTIMENT_SYMBOL, L10n.thsSentimentIndex))
         }
+
+        // ── 0.5 同花顺自有指数：88xxxx 代码直查 + 名称目录（行业/概念/内置特色指数）──
+        try {
+            parseThsCodeQuery(keyword)?.let { code ->
+                fetchThsQuote(code, System.currentTimeMillis())?.let { q ->
+                    val name = if (code == "883404") L10n.thsSentimentIndex
+                        else q.name.ifBlank { THS_SPECIAL_INDEXES.firstOrNull { it.code == code }?.name ?: code }
+                    results.add(StockSearchResult(thsSymbolOf(code), name))
+                }
+            }
+            val kwForDir = keyword.trim().let { if (it.endsWith(".ths", ignoreCase = true)) it.dropLast(4) else it }
+            val textual = kwForDir.any { it.code in 0x4E00..0x9FFF || it in 'a'..'z' || it in 'A'..'Z' }
+            if (textual) {
+                searchThsDirectory(keyword, limit = 8).forEach { e ->
+                    results.add(StockSearchResult(thsSymbolOf(e.code),
+                        if (e.code == "883404") L10n.thsSentimentIndex else e.name))
+                }
+            }
+        } catch (_: Exception) {}
 
         // ── 1. 新浪搜索：A 股 + 港股（GBK 编码，速度最快）──
         try {

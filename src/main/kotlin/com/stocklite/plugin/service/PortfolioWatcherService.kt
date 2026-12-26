@@ -379,6 +379,8 @@ class PortfolioWatcherService : Disposable,
         val usOpen = MarketDataService.currentUsSession() != MarketDataService.UsSession.CLOSED
         for (sym in symbols) {
             when {
+                MarketDataService.isThsSymbol(sym) ->
+                    if (inCnActiveWindow()) return true
                 sym.startsWith("sh") || sym.startsWith("sz") || sym.startsWith("bj") ->
                     if (inCnActiveWindow()) return true
                 sym.startsWith("hk", ignoreCase = true) ->

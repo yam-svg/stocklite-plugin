@@ -104,9 +104,8 @@ object ChartDataService {
     // ── Public API ──────────────────────────────────────────────────────
 
     fun getStockIntraday(symbol: String, silent: Boolean = false): List<ChartPoint> {
-        // 同花顺情绪指数：股票页加入自选后与全球页共用 THS 分时源
-        if (symbol.equals(MarketDataService.THS_SENTIMENT_SYMBOL, ignoreCase = true))
-            return withApproxAvg(fetchThsSentimentIntraday())
+        // 同花顺自有指数：股票页加入自选后与全球页共用 THS 分时源
+        MarketDataService.thsCodeOf(symbol)?.let { return withApproxAvg(fetchThsIntraday(it)) }
         // 港股：hk07709 → 腾讯港股分时接口（新浪/Yahoo 均不支持港股 ETF 分时）
         if (symbol.startsWith("hk", ignoreCase = true)) {
             val hkCode = symbol.removePrefix("hk").removePrefix("HK")
@@ -135,9 +134,8 @@ object ChartDataService {
     }
 
     fun getGlobalIntraday(yahooSymbol: String): List<ChartPoint> {
-        // 同花顺情绪指数：THS 自有板块，只有同花顺分时源
-        if (yahooSymbol == MarketDataService.THS_SENTIMENT_SYMBOL)
-            return withApproxAvg(fetchThsSentimentIntraday())
+        // 同花顺自有指数：只有同花顺分时源
+        MarketDataService.thsCodeOf(yahooSymbol)?.let { return withApproxAvg(fetchThsIntraday(it)) }
         val sinaSymbol = CN_SINA_MAP[yahooSymbol]
         if (sinaSymbol != null) {
             val pts = fetchSinaKline(sinaSymbol, scale = 1, datalen = 600)
@@ -411,9 +409,10 @@ object ChartDataService {
      * @param count   数据点数量
      */
     fun getHistoryKLine(symbol: String, period: String, count: Int): List<ChartPoint> {
-        // 同花顺情绪指数：按年归档日线，周/月本地重采样
-        if (symbol == MarketDataService.THS_SENTIMENT_SYMBOL)
-            return resampleDaily(fetchThsSentimentDaily(), period, count)
+        // 同花顺自有指数：按年归档日线，周/月/季/年本地重采样
+        MarketDataService.thsCodeOf(symbol)?.let { code ->
+            return resampleDaily(fetchThsDaily(code, period, count), period, count)
+        }
         // 美股：日K 腾讯复权优先（雪球/东财/新浪降级），周/月/季/年本地重采样
         if (isStockSymbol(symbol) && stockMarketOf(symbol) == "US")
             return getUsStockHistoryKLine(symbol, period, count)
@@ -2192,20 +2191,26 @@ object ChartDataService {
         } catch (_: Exception) { emptyList() }
     }
 
-    // ── 同花顺情绪指数（883404）────────────────────────────────────────
+    // ── 同花顺自有指数（{code}.THS）────────────────────────────────────
     // THS 自有板块指数，接口免鉴权；JSONP 包装由 MarketDataService.thsJsonBody 拆掉。
     // 分时 data 行："HHMM,指数价,累计成交额,成分股均价,累计成交量"。
     // 第 4 列是成分股算术均价（约 12 元），与指数点位不同量纲，不能直接当均价线；
     // 均价线交给 withApproxAvg 用指数价按成交量增量加权重算。
 
-    private const val THS_SENTIMENT_BASE = "https://d.10jqka.com.cn/v6"
-    private const val THS_SENTIMENT_REFERER = "https://q.10jqka.com.cn/"
+    private const val THS_BASE = "https://d.10jqka.com.cn/v6"
+    private const val THS_REFERER = "https://q.10jqka.com.cn/"
 
-    private fun fetchThsSentimentIntraday(): List<ChartPoint> {
-        val raw = HttpUtil.get("$THS_SENTIMENT_BASE/time/48_883404/last.js",
-            referer = THS_SENTIMENT_REFERER, label = "情绪指数-分时") ?: return emptyList()
+    private fun fetchThsIntraday(code: String): List<ChartPoint> {
+        if (MarketDataService.isThsThrottled()) return emptyList()
+        val (status, raw) = HttpUtil.getWithStatus("$THS_BASE/time/48_$code/last.js",
+            referer = THS_REFERER, label = "同花顺指数-分时($code)")
+        if (status == 403 || status == 429) {
+            MarketDataService.noteThsThrottled()
+            return emptyList()
+        }
+        if (status != 200 || raw.isNullOrBlank()) return emptyList()
         return try {
-            val obj = JSONObject(MarketDataService.thsJsonBody(raw)).optJSONObject("48_883404")
+            val obj = JSONObject(MarketDataService.thsJsonBody(raw)).optJSONObject("48_$code")
                 ?: return emptyList()
             val zone = ZoneId.of("Asia/Shanghai")
             // 用响应自带日期而非本地今天：盘前/休市时接口回落的是上一交易日
@@ -2231,33 +2236,151 @@ object ChartDataService {
         } catch (_: Exception) { emptyList() }
     }
 
-    /** 日线按年归档（daily），合并自指数发布（2022-08-10）起的全部历史；单年失败跳过 */
-    private fun fetchThsSentimentDaily(): List<ChartPoint> {
+    // 日线按年归档：先读 last.js 元数据（start=最早日期、year=各年交易日数、data=最近约 140 日），
+    // 再按周期/数量从近年向前回溯。历史年份文件缓存后不重复请求；当年文件短缓存以反映当日新数据。
+    // last.js 自带的近 140 日作为兜底：年份文件被限流或个别失败时仍能画出近期 K 线。
+    private data class ThsLineMeta(
+        val startYear: Int,
+        val yearCounts: Map<Int, Int>,
+        val recentRows: List<ChartPoint> = emptyList()
+    )
+    private data class ThsYearRows(val rows: List<ChartPoint>, val at: Long)
+    private val thsLineMetaCache = java.util.concurrent.ConcurrentHashMap<String, Pair<ThsLineMeta, Long>>()
+    private val thsYearRowsCache = java.util.concurrent.ConcurrentHashMap<String, ThsYearRows>()
+    private const val THS_LINE_META_TTL = 24 * 60 * 60 * 1000L
+    private const val THS_YEAR_CURRENT_TTL = 60_000L
+    private const val THS_MAX_YEARS_PER_LOAD = 12
+
+    private fun parseThsDailyRows(data: String, zone: ZoneId): List<ChartPoint> {
+        val list = mutableListOf<ChartPoint>()
+        for (row in data.split(';')) {
+            val f = row.split(',')
+            if (f.size < 6 || f[0].length != 8) continue
+            val close = f[4].toDoubleOrNull()?.takeIf { it > 0 } ?: continue
+            val ts = try {
+                java.time.LocalDate.parse(f[0], java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+                    .atStartOfDay(zone).toInstant().epochSecond
+            } catch (_: Exception) { continue }
+            list.add(ChartPoint(
+                time = ts, value = close,
+                open = f[1].toDoubleOrNull() ?: Double.NaN,
+                high = f[2].toDoubleOrNull() ?: Double.NaN,
+                low  = f[3].toDoubleOrNull() ?: Double.NaN,
+                volume = f[5].toDoubleOrNull() ?: Double.NaN
+            ))
+        }
+        return list
+    }
+
+    private fun fetchThsLineMeta(code: String, now: Long): ThsLineMeta? {
+        val cached = thsLineMetaCache[code]
+        if (cached != null && now - cached.second < THS_LINE_META_TTL) return cached.first
+        if (MarketDataService.isThsThrottled(now)) return cached?.first
+        val (status, raw) = HttpUtil.getWithStatus("$THS_BASE/line/48_$code/01/last.js",
+            referer = THS_REFERER, label = "同花顺指数-日线元数据($code)")
+        if (status == 403 || status == 429) {
+            MarketDataService.noteThsThrottled(now)
+            return cached?.first
+        }
+        if (status != 200 || raw.isNullOrBlank()) return cached?.first
+        val meta = try {
+            val obj = JSONObject(MarketDataService.thsJsonBody(raw))
+            val startYear = obj.optString("start").take(4).toIntOrNull()
+            if (startYear == null || startYear !in 1990..2100) null else {
+                val yearCounts = HashMap<Int, Int>()
+                obj.optJSONObject("year")?.let { years ->
+                    for (k in years.keys()) {
+                        val y = k.toIntOrNull() ?: continue
+                        yearCounts[y] = years.optInt(k, 0)
+                    }
+                }
+                val zone = ZoneId.of("Asia/Shanghai")
+                ThsLineMeta(startYear, yearCounts, parseThsDailyRows(obj.optString("data"), zone))
+            }
+        } catch (_: Exception) { null }
+        if (meta != null) {
+            thsLineMetaCache[code] = meta to now
+            return meta
+        }
+        return cached?.first
+    }
+
+    /** 按周期与数量估算所需日线根数，避免为少量数据拉取全部年份文件 */
+    private fun thsDailyRowsNeeded(period: String, count: Int): Int {
+        val factor = when (period) {
+            "weekly" -> 5
+            "monthly" -> 22
+            "quarterly" -> 65
+            "yearly" -> 250
+            else -> 1
+        }
+        return (count.coerceAtLeast(1) * factor).coerceAtMost(12_000)
+    }
+
+    private fun fetchThsDaily(code: String, period: String, count: Int): List<ChartPoint> {
+        val now = System.currentTimeMillis()
         val zone = ZoneId.of("Asia/Shanghai")
         val thisYear = java.time.LocalDate.now(zone).year
-        val list = mutableListOf<ChartPoint>()
-        for (year in 2022..thisYear) {
-            val raw = HttpUtil.get("$THS_SENTIMENT_BASE/line/48_883404/01/$year.js",
-                referer = THS_SENTIMENT_REFERER, label = "情绪指数-日线") ?: continue
-            try {
-                val data = JSONObject(MarketDataService.thsJsonBody(raw)).optString("data")
-                for (row in data.split(';')) {
-                    val f = row.split(',')
-                    if (f.size < 6 || f[0].length != 8) continue
-                    val close = f[4].toDoubleOrNull()?.takeIf { it > 0 } ?: continue
-                    val ts = java.time.LocalDate.parse(f[0], java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
-                        .atStartOfDay(zone).toInstant().epochSecond
-                    list.add(ChartPoint(
-                        time = ts, value = close,
-                        open = f[1].toDoubleOrNull() ?: Double.NaN,
-                        high = f[2].toDoubleOrNull() ?: Double.NaN,
-                        low  = f[3].toDoubleOrNull() ?: Double.NaN,
-                        volume = f[5].toDoubleOrNull() ?: Double.NaN
-                    ))
+        val needRows = thsDailyRowsNeeded(period, count)
+        val meta = fetchThsLineMeta(code, now)
+
+        val yearsToFetch = mutableListOf<Int>()
+        if (meta != null) {
+            val counts = meta.yearCounts
+            var sum = 0
+            var y = thisYear
+            while (y >= meta.startYear && yearsToFetch.size < THS_MAX_YEARS_PER_LOAD) {
+                val n = if (counts.isEmpty()) 240 else (counts[y] ?: 0)
+                if (n > 0) {
+                    yearsToFetch.add(y)
+                    sum += n
+                    if (sum >= needRows) break
                 }
-            } catch (_: Exception) { /* 单年解析失败不影响其它年份 */ }
+                y--
+            }
+        } else {
+            // 元数据失败时退回最近 3 年，避免无界请求
+            for (y in thisYear downTo maxOf(1990, thisYear - 2)) yearsToFetch.add(y)
         }
-        return list.sortedBy { it.time }
+
+        val merged = ArrayList<ChartPoint>()
+        var failures = 0
+        for (year in yearsToFetch) {
+            val cacheKey = "$code:$year"
+            val cached = thsYearRowsCache[cacheKey]
+            if (cached != null && (year < thisYear || now - cached.at < THS_YEAR_CURRENT_TTL)) {
+                merged.addAll(cached.rows)
+                continue
+            }
+            if (MarketDataService.isThsThrottled(now)) {
+                if (cached != null) merged.addAll(cached.rows)
+                continue
+            }
+            val (status, raw) = HttpUtil.getWithStatus("$THS_BASE/line/48_$code/01/$year.js",
+                referer = THS_REFERER, label = "同花顺指数-日线($code/$year)")
+            if (status == 403 || status == 429) {
+                MarketDataService.noteThsThrottled(now)
+                if (cached != null) merged.addAll(cached.rows)
+                continue
+            }
+            if (status != 200 || raw.isNullOrBlank()) {
+                failures++
+                if (cached != null) merged.addAll(cached.rows)
+                if (failures >= 2) break
+                continue
+            }
+            failures = 0
+            val rows = try {
+                parseThsDailyRows(JSONObject(MarketDataService.thsJsonBody(raw)).optString("data"), zone)
+            } catch (_: Exception) { emptyList() }
+            if (rows.isNotEmpty()) {
+                if (thsYearRowsCache.size > 4000) thsYearRowsCache.clear()
+                thsYearRowsCache[cacheKey] = ThsYearRows(rows, now)
+                merged.addAll(rows)
+            } else if (cached != null) merged.addAll(cached.rows)
+        }
+        if (meta != null) merged.addAll(meta.recentRows)
+        return merged.distinctBy { it.time }.sortedBy { it.time }
     }
 
     // ── Fund NAV history（天天基金 pingzhongdata）─────────────────────────
