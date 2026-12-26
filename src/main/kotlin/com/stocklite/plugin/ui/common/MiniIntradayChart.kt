@@ -21,11 +21,15 @@ import javax.swing.UIManager
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/** 悬浮点：point 用于取值，clock 为已按竞价/常规轴格式化好的时间文本 */
+data class IntradayHover(val point: ChartPoint, val clock: String)
+
 /**
  * 行内分时图（Java2D，无 JCEF）：昨收对称轴、现价线、均价线、分钟量柱与十字光标。
  * 横轴按 240 个交易分钟压缩午休；数据为空时显示占位文案。
  * 零轴线（昨收 0% 基准）与详情大图同规则：仅在昨收有效且设置开启时以虚线突出显示；
  * 无昨收时退化为纯价格坐标且不显示 ±% 刻度，集合竞价轴沿用同一判定。
+ * 悬浮信息不画在图内（避免遮挡曲线），通过 [onHoverChanged] 交给外层头部展示。
  */
 class MiniIntradayChart : JComponent() {
 
@@ -33,6 +37,9 @@ class MiniIntradayChart : JComponent() {
     private var prevClose = 0.0
     private var emptyText: String? = null
     private var hoverPoint: ChartPoint? = null
+
+    /** 悬浮点变化回调；为 null 表示鼠标移出或数据清空 */
+    var onHoverChanged: ((IntradayHover?) -> Unit)? = null
     /** 竞价轴 9:15–9:25 的起止秒；为 0 时按 240 交易分钟绘制常规分时 */
     private var auctionStartSec = 0L
     private var auctionEndSec = 0L
@@ -51,7 +58,7 @@ class MiniIntradayChart : JComponent() {
         minimumSize = Dimension(220, 140)
         val mouse = object : MouseAdapter() {
             override fun mouseMoved(e: MouseEvent) = updateHover(e.x)
-            override fun mouseExited(e: MouseEvent) { hoverPoint = null; repaint() }
+            override fun mouseExited(e: MouseEvent) = clearHover()
         }
         addMouseMotionListener(mouse)
         addMouseListener(mouse)
@@ -68,7 +75,25 @@ class MiniIntradayChart : JComponent() {
         emptyText = placeholder
         this.auctionStartSec = auctionStartSec
         this.auctionEndSec = auctionEndSec
-        if (pts.isEmpty()) hoverPoint = null
+        if (pts.isEmpty()) {
+            clearHover()
+        } else hoverPoint?.let { old ->
+            // 盘中实时刷新会替换数据列表：按时间对齐到新点，保持悬浮态不闪烁
+            val next = pts.minByOrNull { abs(it.time - old.time) }
+            hoverPoint = next
+            notifyHover(next)
+        }
+        repaint()
+    }
+
+    private fun notifyHover(p: ChartPoint?) {
+        onHoverChanged?.invoke(p?.let { IntradayHover(it, axisLabel(axisMinute(it.time))) })
+    }
+
+    private fun clearHover() {
+        if (hoverPoint == null) return
+        hoverPoint = null
+        notifyHover(null)
         repaint()
     }
 
@@ -98,6 +123,7 @@ class MiniIntradayChart : JComponent() {
         val target = points.minByOrNull { abs(axisMinute(it.time) - minute) }
         if (target !== hoverPoint) {
             hoverPoint = target
+            notifyHover(target)
             repaint()
         }
     }
@@ -285,33 +311,10 @@ class MiniIntradayChart : JComponent() {
                 g2.drawLine(hx.toInt(), plotT, hx.toInt(), priceBottom + volH + 4)
                 g2.stroke = BasicStroke(1f)
                 g2.fillOval(hx.toInt() - 3, hy.toInt() - 3, 6, 6)
-                drawHoverBox(g2, hp, w, plotT)
             }
         } finally {
             g2.dispose()
         }
-    }
-
-    private fun drawHoverBox(g2: Graphics2D, p: ChartPoint, w: Int, top: Int) {
-        val minute = axisMinute(p.time)
-        val clock = axisLabel(minute)
-        // 无昨收基准时不显示涨跌幅：此时价格中点并非 0%，显示会误导
-        val pctTxt = if (hasBaseline())
-            "  ${String.format(java.util.Locale.ROOT, "%+.2f%%", (p.value - prevClose) / prevClose * 100)}"
-        else ""
-        val vol = if (p.hasVolume) "%.0f手".format(java.util.Locale.ROOT, p.volume / 100) else "--"
-        val avg = if (p.hasAvg) fmtPrice(p.avg) else "--"
-        val text = "$clock  ${fmtPrice(p.value)}$pctTxt  均$avg  量$vol"
-        val fm = g2.fontMetrics
-        val tw = fm.stringWidth(text) + 10
-        val th = fm.height + 6
-        val bx = (w - tw).coerceAtLeast(2)
-        g2.color = JBColor(Color(0xFFFFFF), Color(0x2B2D30))
-        g2.fillRoundRect(bx, top, tw, th, 4, 4)
-        g2.color = grid
-        g2.drawRoundRect(bx, top, tw, th, 4, 4)
-        g2.color = axisText
-        g2.drawString(text, bx + 5, top + fm.ascent + 3)
     }
 
     private fun drawPolyline(g2: Graphics2D, pts: List<Pair<Float, Float>>) {

@@ -6,6 +6,7 @@ import com.stocklite.plugin.service.MarketDataService
 import com.stocklite.plugin.state.StockQuote
 import com.stocklite.plugin.ui.common.BookCaptionView
 import com.stocklite.plugin.ui.common.Fmt
+import com.stocklite.plugin.ui.common.IntradayHover
 import com.stocklite.plugin.ui.common.MiniIntradayChart
 import com.stocklite.plugin.ui.common.OrderBookView
 import com.stocklite.plugin.ui.common.QuoteRenderer
@@ -64,6 +65,7 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
 
     private var quote: StockQuote? = null
     private var base: List<ChartPoint>? = null
+    private var hover: IntradayHover? = null
     private var baseFailed = false
     private var freqSec = 3
     private var paused = false
@@ -104,6 +106,10 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
         body.isOpaque = false
         body.add(chart, BorderLayout.CENTER)
         body.add(bookWrap, BorderLayout.EAST)
+        chart.onHoverChanged = { h ->
+            hover = h
+            refreshHeader()
+        }
 
         add(header, BorderLayout.NORTH)
         add(body, BorderLayout.CENTER)
@@ -192,7 +198,7 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
             book.setData(null, 0.0)
             return
         }
-        updateHeader(q)
+        refreshHeader()
         book.setData(q.book, q.prevClose)
 
         val prev = q.prevClose.takeIf { it > 0 }
@@ -300,16 +306,47 @@ class IntradayBookPanel : JPanel(BorderLayout()) {
         return true
     }
 
-    private fun updateHeader(q: StockQuote) {
-        priceLabel.text = if (q.price > 0) Fmt.price(q.price) else "--"
-        pctLabel.text = String.format(Locale.ROOT, "%+.2f%%", q.changePercent)
+    /** 头部随悬浮状态切换：有悬浮点显示悬浮点行情，鼠标移出恢复实时行情 */
+    private fun refreshHeader() {
+        val q = quote ?: return
+        val h = hover
+        if (h == null) updateHeader(q) else updateHoverHeader(h, q)
+    }
+
+    private fun updateHoverHeader(h: IntradayHover, q: StockQuote) {
+        val p = h.point
+        priceLabel.text = if (p.value > 0) Fmt.price(p.value) else "--"
+        val prev = baselinePrevClose(q)
+        val pct = if (prev > 0) (p.value - prev) / prev * 100 else null
+        pctLabel.text = if (pct != null) String.format(Locale.ROOT, "%+.2f%%", pct) else "--"
+        applyQuoteColor(pct)
+        val avg = if (p.hasAvg) Fmt.price(p.avg) else "--"
+        val vol = if (p.hasVolume) {
+            String.format(Locale.ROOT, "%.0f%s", p.volume / 100, if (L10n.isEn()) " lots" else "手")
+        } else "--"
+        infoLabel.text = "${L10n.chartAvg} $avg   ${L10n.detailVolShort} $vol"
+        timeLabel.text = h.clock
+    }
+
+    private fun baselinePrevClose(q: StockQuote): Double =
+        q.prevClose.takeIf { it > 0 }
+            ?: base?.firstOrNull()?.prec?.takeIf { it > 0 } ?: 0.0
+
+    private fun applyQuoteColor(pct: Double?) {
+        val scheme = com.stocklite.plugin.state.StockliteState.getInstance().colorScheme
         val color = when {
-            q.changePercent > 0 -> QuoteRenderer.positiveColor(com.stocklite.plugin.state.StockliteState.getInstance().colorScheme)
-            q.changePercent < 0 -> QuoteRenderer.negativeColor(com.stocklite.plugin.state.StockliteState.getInstance().colorScheme)
-            else -> null
+            pct == null || pct == 0.0 -> null
+            pct > 0 -> QuoteRenderer.positiveColor(scheme)
+            else -> QuoteRenderer.negativeColor(scheme)
         } ?: UIManager.getColor("Label.foreground")
         priceLabel.foreground = color
         pctLabel.foreground = color
+    }
+
+    private fun updateHeader(q: StockQuote) {
+        priceLabel.text = if (q.price > 0) Fmt.price(q.price) else "--"
+        pctLabel.text = String.format(Locale.ROOT, "%+.2f%%", q.changePercent)
+        applyQuoteColor(q.changePercent)
 
         val vol = fmtLots(q.volumeShares)
         val amt = fmtAmount(q.amountYuan)
