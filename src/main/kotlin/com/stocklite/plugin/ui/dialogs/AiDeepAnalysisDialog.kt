@@ -2,6 +2,8 @@ package com.stocklite.plugin.ui.dialogs
 
 import com.intellij.openapi.ui.DialogWrapper
 import com.stocklite.plugin.service.AiAnalysisService
+import com.stocklite.plugin.state.StockliteDataStore
+import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.AiChatPanel
 import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StealthName
@@ -31,6 +33,24 @@ class AiDeepAnalysisDialog(
         addActionListener { startAnalysis() }
     }
 
+    /** 深度思考开关：开启后展示 AI 推理过程（与设置页同一开关） */
+    private val deepThinkBtn = JToggleButton().apply {
+        isContentAreaFilled = false; isBorderPainted = false; isFocusPainted = false
+        cursor      = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+        font        = Font(Font.SANS_SERIF, Font.PLAIN, 11)
+        toolTipText = L10n.aiDeepThinkTip
+        isSelected  = StockliteState.getInstance().aiEnableDeepReasoning
+        text        = deepThinkLabel(isSelected)
+        addActionListener {
+            StockliteState.getInstance().aiEnableDeepReasoning = isSelected
+            text = deepThinkLabel(isSelected)
+            StockliteDataStore.getInstance().markDirty()
+        }
+    }
+
+    private fun deepThinkLabel(selected: Boolean) =
+        (if (selected) "☑ " else "☐ ") + L10n.aiDeepThink
+
     private val chatPanel = AiChatPanel(onAfterResponse = { balance ->
         balanceLabel.text = balance?.let { "  $it" } ?: ""
         reAnalyzeBtn.isEnabled = true
@@ -58,10 +78,11 @@ class AiDeepAnalysisDialog(
         (it as? DialogWrapper.CancelAction)?.putValue(Action.NAME, L10n.btnClose)
     })
 
-    /** 南部追加：重新分析按钮 + 余额标签 */
+    /** 南部追加：重新分析按钮 + 深度思考开关 + 余额标签 */
     override fun createSouthAdditionalPanel(): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
             add(reAnalyzeBtn)
+            add(deepThinkBtn)
             add(balanceLabel)
         }
 

@@ -837,6 +837,9 @@ object L10n {
     // ── AI 对话界面（流式 / 推理过程）──
     val aiYou             get() = s("你",                 "You")
     val aiAssistant       get() = s("StockLite AI",       "StockLite AI")
+    val aiDeepThink       get() = s("深度思考",           "Deep thinking")
+    val aiDeepThinkTip    get() = s("开启后展示 AI 的推理过程（更慢，消耗更多 Token）；也可在设置中调整",
+                                    "Show the AI reasoning trace (slower, more tokens); also configurable in Settings")
     val aiThinking        get() = s("思考过程",           "Reasoning")
     val aiThinkingLive    get() = s("正在思考…",          "Thinking…")
     fun aiThoughtFor(sec: Long) = s("已思考 ${sec} 秒",   "Thought for ${sec}s")

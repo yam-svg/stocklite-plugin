@@ -1,6 +1,7 @@
 package com.stocklite.plugin.ui
 
 import com.stocklite.plugin.service.AiAnalysisService
+import com.stocklite.plugin.state.StockliteDataStore
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.util.L10n
 import java.awt.*
@@ -60,6 +61,24 @@ class AiAnalysisPanel(
         toolTipText = L10n.aiRefresh
     }
 
+    /** 深度思考开关：开启后展示 AI 推理过程（与设置页同一开关，改动即时持久化） */
+    private val deepThinkBtn = JToggleButton().apply {
+        isContentAreaFilled = false; isBorderPainted = false; isFocusPainted = false
+        cursor      = Cursor(Cursor.HAND_CURSOR)
+        font        = font.deriveFont(Font.PLAIN, 10f)
+        toolTipText = L10n.aiDeepThinkTip
+        isSelected  = state.aiEnableDeepReasoning
+        text        = deepThinkLabel(isSelected)
+        addActionListener {
+            state.aiEnableDeepReasoning = isSelected
+            text = deepThinkLabel(isSelected)
+            StockliteDataStore.getInstance().markDirty()
+        }
+    }
+
+    private fun deepThinkLabel(selected: Boolean) =
+        (if (selected) "☑ " else "☐ ") + L10n.aiDeepThink
+
     // ── 对话面板 ──────────────────────────────────────────────────────
     private val chatPanel = AiChatPanel(onAfterResponse = { balance ->
         statusLabel.text  = "  ${LocalTime.now().format(TIME_FMT)}"
@@ -90,8 +109,11 @@ class AiAnalysisPanel(
         left.add(titleLabel)
         left.add(statusLabel)
         left.add(balanceLabel)
-        header.add(left,       BorderLayout.WEST)
-        header.add(refreshBtn, BorderLayout.EAST)
+        val right = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply { isOpaque = false }
+        right.add(deepThinkBtn)
+        right.add(refreshBtn)
+        header.add(left, BorderLayout.WEST)
+        header.add(right, BorderLayout.EAST)
 
         add(header,         BorderLayout.NORTH)
         add(contentWrapper, BorderLayout.CENTER)
@@ -126,6 +148,7 @@ class AiAnalysisPanel(
         val show = state.isAiAnalysisBarActive()
         if (!show) setExpanded(false)
         isVisible = show
+        syncDeepThink()
         (parent as? JComponent)?.revalidate()
         revalidate()
     }
@@ -144,10 +167,20 @@ class AiAnalysisPanel(
         (parent as? JComponent)?.revalidate()
     }
 
+    /** 面板内的深度思考开关与设置页保持同步（用户在设置里改过也能反映出来） */
+    private fun syncDeepThink() {
+        val on = state.aiEnableDeepReasoning
+        if (deepThinkBtn.isSelected != on) {
+            deepThinkBtn.isSelected = on
+            deepThinkBtn.text       = deepThinkLabel(on)
+        }
+    }
+
     private fun doAnalyze() {
         // 点击 ↻ 即自动展开对话区：提示（暂无数据/无 Key）、思考进度与回复
         // 都渲染在折叠容器内，不展开时用户看不到任何反馈，表现为“点了没反应”
         if (!isExpanded) toggle()
+        syncDeepThink()
         if (latestContext.isBlank()) {
             chatPanel.showHint(L10n.aiNoData); return
         }
