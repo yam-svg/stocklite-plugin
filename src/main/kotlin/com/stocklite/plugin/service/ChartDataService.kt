@@ -1462,6 +1462,8 @@ object ChartDataService {
         val url = "https://stock2.finance.sina.com.cn/futures/api/json.php/" +
             "InnerFuturesNewService.getFewMinLine?symbol=$contract&type=1"
         val raw = HttpUtil.get(url) ?: return emptyList()
+        // 生效源打点：连通性弹窗据此标"当前正在使用的源"
+        DataSourceHealthService.SourceUsage.record(DataSourceHealthService.Scopes.FUTURE_KLINE, "sinaKline")
         return try {
             val arr = JSONArray(raw)
             val today = todayKey()

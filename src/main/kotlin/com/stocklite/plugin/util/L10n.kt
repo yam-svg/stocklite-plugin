@@ -597,6 +597,11 @@ object L10n {
         "cboe"    -> "CBOE"
         "ths"     -> s("同花顺", "THS")
         "twse"    -> s("台交所", "TWSE")
+        "emF10"      -> s("东财F10", "EastMoney F10")
+        "sinaKline"  -> s("新浪K线", "Sina K-line")
+        "bitget"     -> "Bitget"
+        "gate"       -> "Gate.io"
+        "binance"    -> s("Binance镜像", "Binance mirror")
         else      -> key
     }
     val settingsUsMarketPanel get() = s("显示美股板块标签页（ETF板块涨跌幅，使用频率低可关闭）",
@@ -930,6 +935,69 @@ object L10n {
         "行情源链路：Bitget（主）→ Gate.io（备）→ data-api.binance.vision（兜底）。\n均为免费公开接口、无需注册；若全部不可达，通常是当前网络无法直连加密交易所，可配置 IDE HTTP 代理。",
         "Feed chain: Bitget (primary) → Gate.io (backup) → data-api.binance.vision (fallback).\nAll free public APIs, no sign-up. If all are unreachable, this network likely blocks exchange APIs; an IDE HTTP proxy may help."
     )
+
+    // ── 数据源连通性检测弹窗（工具窗口标题栏"数据源状态"图标） ──
+    val healthActionText   get() = s("数据源状态", "Data Source Status")
+    val healthActionDesc   get() = s("检测各标签页数据源是否可用", "Check data source connectivity per tab")
+    val healthDlgTitle     get() = s("数据源连通性检测", "Data Source Connectivity")
+    val healthBtnTest      get() = s("立即测试", "Test now")
+    val healthTesting      get() = s("正在测试全部数据源…", "Testing all sources…")
+    fun healthCheckedAt(t: String) = s("检测于 $t", "Checked at $t")
+    fun healthSummary(ok: Int, total: Int) = s("可用 $ok/$total", "$ok/$total available")
+    fun healthLatency(ms: Long) = if (ms > 0) "${ms}ms" else "—"
+    val healthColMark    get() = s("状态", "Status")
+    val healthColActive  get() = s("生效", "Active")
+    val healthColSource  get() = s("数据源", "Source")
+    val healthColScope   get() = s("服务范围", "Scope")
+    val healthColRole    get() = s("角色", "Role")
+    val healthColLatency get() = s("耗时", "Latency")
+    val healthColNote    get() = s("说明", "Note")
+    val healthOk         get() = s("● 可用", "● OK")
+    val healthNoData     get() = s("● 可达无数据", "● No data")
+    val healthNoDataNote get() = s("接口响应成功但内容为空（接口变更或被拦截）",
+                                   "Responded but empty (API changed or blocked)")
+    val healthDown       get() = s("● 不可达", "● Down")
+    val healthProbing    get() = s("… 检测中", "… Probing")
+    val healthActiveNow   get() = s("● 生效中", "● In use")
+    val healthActiveGuess get() = s("○ 预计生效", "○ Likely")
+    val healthRolePrimary  get() = s("主源", "Primary")
+    val healthRoleBackup   get() = s("备源", "Backup")
+    val healthRoleFallback get() = s("兜底", "Fallback")
+    val healthRoleOnly     get() = s("唯一源", "Only")
+    val healthHint get() = s(
+        "生效 = 当前取数实际用到的源；预计生效 = 暂无行情流量，按主备顺序推断",
+        "In use = source actually used now; Likely = inferred by priority (no recent traffic)"
+    )
+    fun healthScopeName(scope: String) = when (scope) {
+        "stock.cn"      -> s("A股实时", "A-shares")
+        "stock.hk"      -> s("港股实时", "HK stocks")
+        "stock.us"      -> s("美股实时", "US stocks")
+        "stock.ths"     -> s("同花顺指数", "THS indices")
+        "fund.nav"      -> s("基金净值", "Fund NAV")
+        "fund.official" -> s("官方净值增强", "Official NAV")
+        "future.rt"     -> s("期货实时", "Futures")
+        "future.kline"  -> s("期货K线", "Futures K-line")
+        "crypto.spot"   -> s("加密现货", "Crypto spot")
+        "global.index"  -> s("全球指数", "Global indices")
+        else            -> scope
+    }
+    /**
+     * 失败原因文案。
+     * @param kind [com.stocklite.plugin.util.HttpUtil.ProbeErrorKind] 的枚举名
+     * @param code HTTP 状态码，-1 表示没拿到响应
+     */
+    fun healthReason(kind: String, code: Int, detail: String?): String = when {
+        kind == "DNS"     -> s("域名解析失败", "DNS lookup failed")
+        kind == "TIMEOUT" -> s("连接超时", "Connection timed out")
+        kind == "SSL"     -> s("SSL 握手失败", "SSL handshake failed")
+        kind == "REFUSED" -> s("连接被拒绝", "Connection refused")
+        kind == "IO"      -> detail?.let { s("网络中断：$it", "Network error: $it") } ?: s("网络中断", "Network error")
+        kind == "OTHER"   -> detail?.let { s("请求异常：$it", "Request failed: $it") } ?: s("请求异常", "Request failed")
+        code == 403       -> s("HTTP 403（被拦截）", "HTTP 403 (blocked)")
+        code == 429       -> s("HTTP 429（限流）", "HTTP 429 (rate limited)")
+        code > 0          -> "HTTP $code"
+        else              -> s("无响应", "No response")
+    }
 
     // ── 批量导入股票 ──
     // 三市成交额悬浮对比

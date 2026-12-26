@@ -218,6 +218,76 @@ object HttpUtil {
         }
     }
 
+    /** 探测失败原因分类：连通性弹窗据此写清"为什么不通" */
+    enum class ProbeErrorKind { NONE, DNS, TIMEOUT, SSL, REFUSED, IO, OTHER }
+
+    /**
+     * 一次连通性探测的结果。
+     * @param code       HTTP 状态码；-1 表示连响应都没拿到（见 [errorKind]）
+     * @param elapsedMs  从发起到拿到响应/抛出异常的耗时
+     * @param message    异常摘要，UI 直接展示给用户
+     */
+    data class ProbeResult(
+        val code: Int,
+        val body: String?,
+        val errorKind: ProbeErrorKind,
+        val message: String?,
+        val elapsedMs: Long
+    ) {
+        val responded: Boolean get() = code > 0
+    }
+
+    /**
+     * 连通性探测专用 GET：与 [getWithStatus] 的区别是支持独立超时（弹窗里 13 个源并发探测，
+     * 沿用行情层 10 秒会让用户等太久）并把异常按类型分类，供 UI 区分 DNS 失败/超时/SSL 握手失败等。
+     * 判定"是否可达"由调用方决定（如 Yahoo 的 429 算可达、403 不算），这里只如实返回状态码。
+     */
+    fun probe(url: String, referer: String? = null, charset: String = "UTF-8",
+              timeoutMs: Int = 5_000, label: String? = null): ProbeResult {
+        val t0 = System.currentTimeMillis()
+        val result = try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("User-Agent", UA)
+            if (referer != null) conn.setRequestProperty("Referer", referer)
+            conn.setRequestProperty("Accept", "*/*")
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            val code = conn.responseCode
+            val body = if (code == 200) {
+                try { String(conn.inputStream.readBytes(), Charset.forName(charset)) } catch (_: Exception) { null }
+            } else null
+            conn.disconnect()
+            val elapsed = System.currentTimeMillis() - t0
+            ApiLogger.log(label ?: urlLabel(url), "PROBE", url, referer, null,
+                code in 200..299, code, elapsed, body)
+            ProbeResult(code, body, ProbeErrorKind.NONE, null, elapsed)
+        } catch (e: Exception) {
+            val kind = when (e) {
+                is java.net.UnknownHostException -> ProbeErrorKind.DNS
+                is java.net.SocketTimeoutException -> ProbeErrorKind.TIMEOUT
+                is javax.net.ssl.SSLException -> ProbeErrorKind.SSL
+                is java.net.ConnectException -> ProbeErrorKind.REFUSED
+                is java.io.IOException -> ProbeErrorKind.IO
+                else -> ProbeErrorKind.OTHER
+            }
+            val elapsed = System.currentTimeMillis() - t0
+            ApiLogger.log(label ?: urlLabel(url), "PROBE", url, referer, null,
+                false, -1, elapsed, e.message)
+            ProbeResult(-1, null, kind, e.message ?: e.javaClass.simpleName, elapsed)
+        }
+        // 东财在部分网络下 IPv4 握手后被重置、IPv6 正常；与 get() 保持同一兜底，
+        // 否则会出现"弹窗说东财不可达、面板却有数据"的矛盾结论
+        if (result.code < 0 && supportsIpv6Fallback(url)) {
+            val body = getViaIpv6(url, referer, charset, label, silent = false)
+            if (body != null) {
+                return ProbeResult(200, body, ProbeErrorKind.NONE, null,
+                    System.currentTimeMillis() - t0)
+            }
+        }
+        return result
+    }
+
     /** DELETE 请求（Supabase 等 REST 接口用），返回 Pair(statusCode, body)，网络异常时 -1 */
     fun delete(url: String, label: String? = null,
                headers: Map<String, String> = emptyMap(),

@@ -15,7 +15,9 @@ import com.stocklite.plugin.service.StealthTitleService
 import com.stocklite.plugin.settings.SettingsPreloader
 import com.stocklite.plugin.settings.StockliteConfigurable
 import com.stocklite.plugin.ui.StocklitePanel
+import com.stocklite.plugin.ui.dialogs.DataSourceHealthDialog
 import com.stocklite.plugin.ui.dialogs.OnboardingDialog
+import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.StealthName
 
 class StockliteToolWindowFactory : ToolWindowFactory {
@@ -45,6 +47,22 @@ class StockliteToolWindowFactory : ToolWindowFactory {
             }
             override fun actionPerformed(e: AnActionEvent) {
                 OnboardingDialog(project, panel, panel.currentComponent()).show()
+            }
+        }
+
+        // 数据源连通性检测：位于"指引"左侧，随时确认各页行情源在当前网络下是否可用
+        val healthAction = object : AnAction(
+            "Data Source Status",
+            "Check data source connectivity per tab",
+            AllIcons.General.InspectionsOK
+        ) {
+            override fun update(e: AnActionEvent) {
+                e.presentation.text = "${StealthName.pluginName()} ${L10n.healthActionText}"
+                e.presentation.description = L10n.healthActionDesc
+                e.presentation.isEnabled = true
+            }
+            override fun actionPerformed(e: AnActionEvent) {
+                DataSourceHealthDialog().show()
             }
         }
 
@@ -91,7 +109,8 @@ class StockliteToolWindowFactory : ToolWindowFactory {
             }
         }
 
-        (toolWindow as? ToolWindowEx)?.setTitleActions(listOf(guideAction, stealthAction, settingsAction))
+        (toolWindow as? ToolWindowEx)?.setTitleActions(
+            listOf(healthAction, guideAction, stealthAction, settingsAction))
 
         // 后台预热设置页类：用户点开工具窗口后很可能马上点齿轮，提前把冷加载的磁盘 I/O
         // 移出 EDT，避免首次打开设置时卡顿十余秒。幂等，失败无副作用。

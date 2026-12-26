@@ -5,7 +5,6 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.ui.SearchTextField
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.table.JBTable
-import com.intellij.ui.JBColor
 import com.stocklite.plugin.service.AiAnalysisService
 import com.stocklite.plugin.service.ChartDataService
 import com.stocklite.plugin.service.MarketDataService
@@ -13,6 +12,7 @@ import com.stocklite.plugin.service.MarketDataService.CryptoNetStatus
 import com.stocklite.plugin.state.*
 import com.stocklite.plugin.ui.common.QuoteColumnType
 import com.stocklite.plugin.ui.common.QuoteRenderer
+import com.stocklite.plugin.ui.common.UiTheme
 import com.stocklite.plugin.ui.common.centerTableHeader
 import com.stocklite.plugin.ui.common.viewColumn
 import com.stocklite.plugin.ui.dialogs.AddCryptoDialog
@@ -92,7 +92,8 @@ class CryptoPanel : JPanel(BorderLayout()),
     private var lastSource: String? = null
     private var lastFailCount = 0
 
-    private val colorDegraded = JBColor(Color(0xC8, 0x8A, 0x00), Color(0xE0, 0xA0, 0x30))
+    /** 降级/警告色：与数据源连通性弹窗共用同一份主题色 */
+    private val colorDegraded = UiTheme.WARN_FG
     private val statusDefaultForeground = statusLabel.foreground
 
     private lateinit var groupLbl:   JLabel

@@ -28,6 +28,8 @@ object UiTheme {
     val FG_OFF   = JBColor(Color(0xB0B4BC), Color(0x555568))
     /** 错误提示（原 #f38ba8） */
     val ERROR_FG = JBColor(Color(0xC62828), Color(0xF38BA8))
+    /** 警告/降级提示（备源生效、可达但无数据等中间态） */
+    val WARN_FG  = JBColor(Color(0xC88A00), Color(0xE0A030))
 
     fun isBright(): Boolean = JBColor.isBright()
 

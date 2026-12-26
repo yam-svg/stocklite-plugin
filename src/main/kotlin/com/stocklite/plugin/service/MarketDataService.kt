@@ -1,6 +1,7 @@
 package com.stocklite.plugin.service
 
 import com.github.promeg.pinyinhelper.Pinyin
+import com.stocklite.plugin.service.DataSourceHealthService.Scopes
 import com.stocklite.plugin.state.*
 import com.stocklite.plugin.util.HttpUtil
 import com.stocklite.plugin.util.L10n
@@ -691,6 +692,7 @@ object MarketDataService {
                 val code = thsCodeOf(sym) ?: continue
                 fetchThsStockQuote(code, now)?.let { q -> result[sym] = q.copy(symbol = sym) }
             }
+            if (result.keys.any { isThsSymbol(it) }) markSource(Scopes.STOCK_THS, "ths")
         }
 
         // A股集合竞价窗口（9:15–9:30）内优先腾讯竞价源，取不到的回退新浪
@@ -708,6 +710,7 @@ object MarketDataService {
                         "https://finance.sina.com.cn", label = "A股行情")
                     ?: HttpUtil.getGbk("http://hq.sinajs.cn/list=$list",
                         "http://finance.sina.com.cn", label = "A股行情") ?: continue
+                markSource(Scopes.STOCK_CN, "sina")
                 val re = Regex("""var hq_str_([^=]+)="([^"]+)"""")
                 for (m in re.findAll(raw)) {
                     val symbol = m.groupValues[1].trim()
@@ -726,11 +729,13 @@ object MarketDataService {
                 ?.let { parseTencentHkRow(sym, it) }
             if (q != null) result[sym] = q else hkMissing += sym
         }
+        if (result.keys.any { it.startsWith("hk") }) markSource(Scopes.STOCK_HK, "tencent")
         if (hkMissing.isNotEmpty()) {
             val raw = HttpUtil.getGbk(
                 "https://hq.sinajs.cn/list=${hkMissing.joinToString(",") { "rt_$it" }}",
                 "https://finance.sina.com.cn", label = "港股行情-新浪")
             if (raw != null) {
+                markSource(Scopes.STOCK_HK, "sina")
                 for (m in Regex("""var hq_str_rt_([^=]+)="([^"]*)"""").findAll(raw)) {
                     val sym = m.groupValues[1].trim()
                     parseSinaHkQuote(sym, m.groupValues[2].split(","))?.let { result[sym] = it }
@@ -742,6 +747,7 @@ object MarketDataService {
         // Yahoo 在大陆网络不可达，逐个请求还会把整批拖到超时，已移除。
         if (usShares.isNotEmpty()) {
             val snaps = fetchUsSnapshots(usShares)
+            if (snaps.isNotEmpty()) markSource(Scopes.STOCK_US, "tencent")
             for ((sym, s) in snaps) {
                 result[sym] = StockQuote(
                     symbol = sym, name = s.name,
@@ -753,7 +759,13 @@ object MarketDataService {
                 )
             }
             val missing = usShares.filter { it !in result }
-            if (missing.isNotEmpty()) result.putAll(fetchUsQuotesViaSina(missing))
+            if (missing.isNotEmpty()) {
+                val viaSina = fetchUsQuotesViaSina(missing)
+                if (viaSina.isNotEmpty()) {
+                    result.putAll(viaSina)
+                    markSource(Scopes.STOCK_US, "sina")
+                }
+            }
         }
 
         // 美股盘前/盘后延伸数据：Yahoo v8 chart 的 meta 从未提供 pre/postMarketPrice 字段
@@ -1595,12 +1607,15 @@ object MarketDataService {
         val results = mutableMapOf<String, FundQuote>()
 
         // ── 第一步：腾讯批量抓取（名称 + 单位净值 + 涨跌 + 净值日期，一次请求覆盖全部代码） ──
-        fetchFundsTencent(unique).forEach { (c, q) -> results[c] = q }
+        val tencentQuotes = fetchFundsTencent(unique)
+        if (tencentQuotes.isNotEmpty()) markSource(Scopes.FUND_NAV, "tencent")
+        tencentQuotes.forEach { (c, q) -> results[c] = q }
 
         // ── 第二步：F10 增强（东财历史净值 API 是官方涨跌权威来源，逐代码补全） ──
         //   合并原则：日期更新的数据胜出；F10 失败或日期滞后时不覆盖已有净值日期 ──
         for (code in unique) {
             val f10 = fetchF10Nav(code) ?: continue
+            markSource(Scopes.FUND_OFFICIAL, "emF10")
             val existing = results[code]
             if (existing == null) {
                 results[code] = buildOfficialQuote(code, "基金$code", f10)
@@ -1727,6 +1742,7 @@ object MarketDataService {
         val full = symbols.map { normFutureSymbol(it) }.distinct()
         val raw  = HttpUtil.getGbk("https://hq.sinajs.cn/list=${full.joinToString(",")}",
             "https://finance.sina.com.cn", label = "期货行情") ?: return emptyMap()
+        markSource(Scopes.FUTURE_RT, "sina")
 
         val result = mutableMapOf<String, FutureQuote>()
         val re = Regex("""var hq_str_([^=]+)="([^"]*)"""")
@@ -1931,42 +1947,56 @@ object MarketDataService {
     private val symbolQuoteTs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val symbolMissTs  = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /**
+     * 记录某个取数位置的当前生效源，供连通性弹窗标注"当前正在使用的源"。
+     * 只写不读、不参与任何取数判断，行情逻辑零影响。
+     */
+    private fun markSource(scope: String, sourceId: String) =
+        DataSourceHealthService.SourceUsage.record(scope, sourceId)
+
     /** 真实流量回报源成败；连续 2 次网络失败才拉黑，防单点抖动（push2 随机断连是常态） */
     private fun recordSourceResult(src: String, ok: Boolean) {
         val now = System.currentTimeMillis()
         if (ok) {
             srcFailStreak[src] = 0; srcOkTs[src] = now; srcDownUntil.remove(src)
+            // 连通性弹窗据此标"生效中"（真实流量确认，比探测推断更可信）
+            DataSourceHealthService.SourceUsage.record(DataSourceHealthService.Scopes.GLOBAL_INDEX, src)
         } else if ((srcFailStreak.merge(src, 1) { a, b -> a + b } ?: 1) >= 2) {
             srcDownUntil[src] = now + SRC_DOWN_BACKOFF
         }
     }
 
-    private fun probeSource(src: String): Boolean = when (src) {
-        SRC_TENCENT -> HttpUtil.getGbk("https://qt.gtimg.cn/q=r_hkHSI", "https://gu.qq.com", label = "源探测-腾讯") != null
-        SRC_SINA    -> HttpUtil.getGbk("http://hq.sinajs.cn/list=sh000001", "https://finance.sina.com.cn", label = "源探测-新浪") != null
+    /**
+     * 全球指数各源的探测端点与判定口径。连通性弹窗（[DataSourceHealthService]）与本文件的
+     * [probeSource] 共用这一份定义，避免两处各维护一套 URL / 阈值导致结论不一致。
+     */
+    internal fun globalProbeTargets(): Map<String, DataSourceHealthService.ProbeTarget> = mapOf(
+        SRC_TENCENT to DataSourceHealthService.ProbeTarget(
+            "https://qt.gtimg.cn/q=r_hkHSI", "https://gu.qq.com", "GBK",
+            dataMarker = "v_r_hkHSI"),
+        SRC_SINA to DataSourceHealthService.ProbeTarget(
+            "http://hq.sinajs.cn/list=sh000001", "https://finance.sina.com.cn", "GBK",
+            dataMarker = "hq_str_sh000001"),
         // push2 随机断连是常态，探测给两次机会，避免把可用源误判不可达
-        SRC_EM -> {
-            val url = "https://push2.eastmoney.com/api/qt/ulist.np/get?secids=100.FTSE&fields=f1,f2,f12&ut=$EM_UT"
-            HttpUtil.get(url, referer = "https://quote.eastmoney.com/", label = "源探测-东财")
-                ?: HttpUtil.get(url, referer = "https://quote.eastmoney.com/", label = "源探测-东财2") != null
-        }
+        SRC_EM to DataSourceHealthService.ProbeTarget(
+            "https://push2.eastmoney.com/api/qt/ulist.np/get?secids=100.FTSE&fields=f1,f2,f12&ut=$EM_UT",
+            "https://quote.eastmoney.com/", attempts = 2, dataMarker = "\"data\""),
         // 403 是大陆被阻断的典型响应；429 表示可达但限流。判定口径与行情层一致：
         // 只有拿到 HTTP 响应（非 5xx）才算可达，403/4xx 与面板一样判不可达。
-        SRC_YAHOO -> {
-            val (code, _) = HttpUtil.getWithStatus(
-                "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?interval=1m&range=1d",
-                label = "源探测-Yahoo")
-            code in 200..399 || code == 429
-        }
-        SRC_CBOE -> {
-            val (code, _) = HttpUtil.getWithStatus(CBOE_VIX_URL, label = "源探测-CBOE")
-            code in 200..399 || code == 429
-        }
-        SRC_THS -> HttpUtil.get(THS_SENTIMENT_URL, referer = "https://q.10jqka.com.cn/",
-            label = "源探测-同花顺") != null
-        SRC_TWSE -> HttpUtil.get(TWSE_TAIEX_URL, referer = TWSE_REFERER, label = "源探测-台交所")
-            ?.contains("\"rtcode\":\"0000\"") == true
-        else -> true
+        SRC_YAHOO to DataSourceHealthService.ProbeTarget(
+            "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?interval=1m&range=1d",
+            judge = DataSourceHealthService.Judge.ALLOW_429, dataMarker = "\"chart\""),
+        SRC_CBOE to DataSourceHealthService.ProbeTarget(
+            CBOE_VIX_URL, judge = DataSourceHealthService.Judge.ALLOW_429, dataMarker = "_VIX"),
+        SRC_THS to DataSourceHealthService.ProbeTarget(THS_SENTIMENT_URL, THS_REFERER),
+        SRC_TWSE to DataSourceHealthService.ProbeTarget(
+            TWSE_TAIEX_URL, TWSE_REFERER, judge = DataSourceHealthService.Judge.TWSE_RTCODE)
+    )
+
+    private fun probeSource(src: String): Boolean {
+        val target = globalProbeTargets()[src] ?: return true
+        // 沿用原 10 秒超时：热路径上的探测宁可慢一点，也不能把可用但响应慢的源误判拉黑
+        return DataSourceHealthService.accepts(target, DataSourceHealthService.probeOnce(target, 10_000))
     }
 
     private val srcProbeLock = Any()
@@ -4838,6 +4868,13 @@ object MarketDataService {
             quotes.isEmpty() -> CryptoNetStatus.OFFLINE
             usedFallback     -> CryptoNetStatus.DEGRADED
             else             -> CryptoNetStatus.CONNECTED
+        }
+        // 生效源打点：连通性弹窗据此标"当前正在使用的源"（与面板徽章显示同一个源）
+        val usedId = when (lastWorkingSource) {
+            "Bitget" -> "bitget"; "Gate.io" -> "gate"; "Binance镜像" -> "binance"; else -> null
+        }
+        if (usedId != null) {
+            DataSourceHealthService.SourceUsage.record(DataSourceHealthService.Scopes.CRYPTO_SPOT, usedId)
         }
         return CryptoQuoteBatch(quotes, status, lastWorkingSource)
     }
