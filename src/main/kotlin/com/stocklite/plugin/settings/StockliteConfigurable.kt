@@ -891,6 +891,7 @@ class StockliteConfigurable : Configurable {
         panel.add(JPanel(), gbc)
 
         chatPanelCheckBox.addActionListener { onChatCheckToggled() }
+        fundPanelCheckBox.addActionListener { updateFundNavAlertState() }
         ChatService.addConfigListener(chatConfigListener)
         // 打开设置时后台刷新远程开关，失败保持上次已知状态（离线也能看到正确置灰）
         ChatService.refreshConfigAsync()
@@ -935,6 +936,14 @@ class StockliteConfigurable : Configurable {
                 chatCheckReverting = false
             }
         }
+    }
+
+    /** 基金标签页隐藏时不发送净值通知：对应通知开关置灰并保留原勾选，重新显示后恢复 */
+    private fun updateFundNavAlertState() {
+        val fundVisible = fundPanelCheckBox.isSelected
+        fundNavAlertCheckBox.isEnabled = fundVisible
+        fundNavAlertCheckBox.toolTipText =
+            if (fundVisible) null else L10n.settingsFundNavAlertDisabledTip
     }
 
     /** 远程关闭时置灰并附带原因；恢复后重新可用，保留用户原有勾选 */
@@ -1338,6 +1347,7 @@ class StockliteConfigurable : Configurable {
         applyChatRemoteState()
         alertsCheckBox.isSelected       = state.enablePriceAlerts
         fundNavAlertCheckBox.isSelected = state.enableFundNavAlert
+        updateFundNavAlertState()
         portfolioBarCheckBox.isSelected = state.enablePortfolioStatusBar
         pendingCarouselRows.clear()
         state.statusBarCarouselItems.forEach { item ->

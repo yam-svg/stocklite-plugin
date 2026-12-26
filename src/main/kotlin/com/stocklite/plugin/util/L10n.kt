@@ -368,6 +368,9 @@ object L10n {
         )
     }
     val settingsFundNavAlert    get() = s("基金净值更新时通知", "Notify when fund NAV is published")
+    val settingsFundNavAlertDisabledTip get() = s(
+        "基金标签页隐藏时不发送净值通知", "Not notified while the Funds tab is hidden"
+    )
     val settingsPortfolioBar   get() = s("在 IDE 状态栏显示持仓盈亏（需有持仓股票）", "Show portfolio P&L in IDE status bar (requires stock holdings)")
     // 状态栏轮播
     val menuStatusBarCarousel  get() = s("在状态栏轮播", "Show in Status Bar Carousel")

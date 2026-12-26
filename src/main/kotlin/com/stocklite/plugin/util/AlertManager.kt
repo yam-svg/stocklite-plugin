@@ -25,7 +25,8 @@ object AlertManager {
      * @param changePct  官方涨跌幅（%）
      */
     fun notifyFundNavUpdate(name: String, changePct: Double) {
-        if (!StockliteState.getInstance().enableFundNavAlert) return
+        val state = StockliteState.getInstance()
+        if (!state.enableFundNavAlert || !state.enableFundPanel) return
         val msg = L10n.dlgFundNavAlertMsg(StealthName.display(name), changePct)
         try {
             NotificationGroupManager.getInstance()

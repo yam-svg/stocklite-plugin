@@ -10,7 +10,7 @@ import javax.swing.Timer
 /**
  * 基金净值后台监听服务。
  * 作为 ApplicationService 在 IDE 启动时自动注册，全程后台轮询，
- * 不依赖 FundPanel 是否打开，净值更新时主动推送 IDE 气泡通知。
+ * 净值更新时主动推送 IDE 气泡通知；基金标签页隐藏或通知开关关闭时跳过轮询。
  *
  * 去重策略：用 "code:navDate" 组合键记录已通知集合，
  * 同一基金同一净值日期无论 date 字段如何在不同 poll 之间变动，
@@ -39,7 +39,8 @@ class FundNavWatcherService : Disposable {
 
     private fun doPoll() {
         val state = StockliteState.getInstance()
-        if (!state.enableFundNavAlert) {
+        // 基金标签页隐藏时不再轮询，避免隐藏后仍弹净值通知
+        if (!state.enableFundNavAlert || !state.enableFundPanel) {
             scheduleNext(); return
         }
         val funds = state.funds.toList().ifEmpty { scheduleNext(); return }
