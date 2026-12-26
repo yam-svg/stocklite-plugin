@@ -51,6 +51,9 @@ class InlineChartPanel : JPanel(BorderLayout()) {
     private var chartBrowser: CefChartBrowser? = null
     private var loadId = 0
 
+    /** 可见性变化回调：showChart/showPnlChart 显示时传 true，close 时传 false。供外部（如底部图表面板）联动 */
+    var onVisibilityChanged: ((Boolean) -> Unit)? = null
+
     // Current chart state for reload-on-period-change
     private var currentName      = ""
     private var currentSymbol    = ""
@@ -271,6 +274,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
         preferredSize = Dimension(0, PANEL_HEIGHT)
         isVisible = true
+        onVisibilityChanged?.invoke(true)
         revalidate(); repaint()
         (parent as? JComponent)?.revalidate()
         loadCurrentPeriod()
@@ -309,6 +313,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
 
         preferredSize = Dimension(0, PANEL_HEIGHT)
         isVisible = true
+        onVisibilityChanged?.invoke(true)
         revalidate(); repaint()
         (parent as? JComponent)?.revalidate()
 
@@ -328,6 +333,7 @@ class InlineChartPanel : JPanel(BorderLayout()) {
         stopLiveRefresh()
         loadId++
         isVisible = false
+        onVisibilityChanged?.invoke(false)
         preferredSize = Dimension(0, 0)
         revalidate(); repaint()
         (parent as? JComponent)?.revalidate()

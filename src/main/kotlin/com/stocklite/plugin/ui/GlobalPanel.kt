@@ -45,6 +45,16 @@ class GlobalPanel : JPanel(BorderLayout()),
 
     private val chartPanel = InlineChartPanel()
     private val aiPanel    = AiAnalysisPanel(AiAnalysisService.promptForGlobal)
+    /**
+     * 底部图表面板：图表显示时在底部独占 280px（内容区自动压缩让出空间），
+     * 关闭时高度归零。不使用叠层+浮层——CEF 是重量级组件，叠在 JLayeredPane 里
+     * 会与表头/列表发生 HW/LW 层叠冲突，被动刷新后会盖住内容。
+     */
+    private val chartSlot = JPanel(BorderLayout()).apply {
+        isVisible = false
+        border = BorderFactory.createMatteBorder(1, 0, 0, 0, UiTheme.BORDER)
+        add(chartPanel, BorderLayout.CENTER)
+    }
 
     private val MIN_INTERVAL_MS  = 5_000
     private val MAX_INTERVAL_MS  = 60_000
@@ -520,18 +530,21 @@ class GlobalPanel : JPanel(BorderLayout()),
         topSection.add(buildMarketTabs(), BorderLayout.SOUTH)
 
         buildBreadthPanel()
-        val belowTable = JPanel(BorderLayout())
-        belowTable.add(breadthPanel, BorderLayout.NORTH)
-        belowTable.add(chartPanel,   BorderLayout.CENTER)
 
         // 内容自上而下排列：表格按内容高度（行多时压缩滚动），大盘概览紧随其下，多余空白留在面板底部
         centerStack.add(delayNoticeLabel)
         centerStack.add(tableScroll)
-        centerStack.add(belowTable)
+        centerStack.add(breadthPanel)
 
         val mainWrapper = JPanel(BorderLayout())
         mainWrapper.add(centerStack, BorderLayout.CENTER)
-        mainWrapper.add(aiPanel,     BorderLayout.SOUTH)
+
+        // 底部区域自上而下：图表（可收起）→ AI 栏。图表显示时占走 280px，
+        // 上方内容区随之压缩，因此图表始终完整可见且不会遮挡列表。
+        val bottomStack = JPanel(BorderLayout())
+        bottomStack.add(chartSlot, BorderLayout.CENTER)
+        bottomStack.add(aiPanel,   BorderLayout.SOUTH)
+        mainWrapper.add(bottomStack, BorderLayout.SOUTH)
 
         add(topSection,  BorderLayout.NORTH)
         add(mainWrapper, BorderLayout.CENTER)
@@ -543,6 +556,13 @@ class GlobalPanel : JPanel(BorderLayout()),
         })
 
         refreshBtn.addActionListener { fetchAsync() }
+
+        // 图表显隐联动底部面板：showChart() 显示时在底部展开，close()（图表右上角 X）时收起。
+        // 用显式回调而非 ComponentListener——组件未 showing 时 ComponentEvent 不会派发，不可靠。
+        chartPanel.onVisibilityChanged = { shown ->
+            chartSlot.isVisible = shown
+            mainWrapper.revalidate(); mainWrapper.repaint()
+        }
     }
 
     /** 按市场快捷筛选的 tab 栏，"全部" + 各市场代码（如 CN/HK/US），默认选中"全部" */
