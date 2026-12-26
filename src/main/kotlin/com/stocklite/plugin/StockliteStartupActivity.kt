@@ -36,6 +36,9 @@ class StockliteStartupActivity : StartupActivity.DumbAware {
         app.getService(BreadthWatcherService::class.java)
         app.getService(ForecastWatcherService::class.java)
 
+        // 聊天室本版本一次性自动开启：仅首次迁移置位，之后保持用户在设置中的选择
+        autoEnableChatTabOnce()
+
         // 自定义插件名：实例化服务注册监听，并把本次打开的窗口标题切到持久化的显示名
         app.getService(StealthTitleService::class.java).applyTo(project)
 
@@ -56,6 +59,24 @@ class StockliteStartupActivity : StartupActivity.DumbAware {
         // 设置页类预热：避开 IDE 启动 I/O 高峰后在后台加载，确保用户首次打开
         // 设置（无论从齿轮还是 IDE 设置入口）时 EDT 不再承担冷加载的磁盘开销。
         SettingsPreloader.scheduleAsync(delayMs = 12_000)
+    }
+
+    private fun autoEnableChatTabOnce() {
+        val state = StockliteState.getInstance()
+        if (state.chatAutoEnabledOnce) return
+        val changed = state.mutation {
+            if (state.chatAutoEnabledOnce) return@mutation false
+            state.chatAutoEnabledOnce = true
+            val wasEnabled = state.enableChatPanel
+            state.enableChatPanel = true
+            !wasEnabled
+        }
+        if (changed) {
+            // 状态事务在启动线程执行，标签页同步需要回到 EDT
+            ApplicationManager.getApplication().invokeLater {
+                state.notifyFeatureToggleChanged()
+            }
+        }
     }
 
     private fun showOnboardingHintOnceForNewUsers() {

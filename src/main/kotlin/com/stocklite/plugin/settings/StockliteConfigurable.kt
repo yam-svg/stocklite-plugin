@@ -194,7 +194,7 @@ class StockliteConfigurable : Configurable {
     private val ipoPanelCheckBox        = JBCheckBox(L10n.settingsIpoPanel)
     private val usMarketPanelCheckBox   = JBCheckBox(L10n.settingsUsMarketPanel)
     private val apiLogPanelCheckBox     = JBCheckBox(L10n.settingsApiLogPanel)
-    // 聊天室：默认关闭；开启前弹协议，远程关闭时置灰并显示原因
+    // 聊天室：开启前弹协议，远程关闭时置灰并显示原因
     private val chatPanelCheckBox       = JBCheckBox(L10n.settingsChatPanel)
     private val chatRemoteHint          = JLabel().apply {
         font = font.deriveFont(font.size - 1f)
@@ -609,7 +609,7 @@ class StockliteConfigurable : Configurable {
         row = cbRow(ipoPanelCheckBox, row)
         row = cbRow(usMarketPanelCheckBox, row)
         row = cbRow(apiLogPanelCheckBox, row)
-        // 聊天室（默认关闭）：勾选时先弹协议；远程关闭时置灰并在下方说明原因
+        // 聊天室：勾选时先弹协议；远程关闭时置灰并在下方说明原因
         row = cbRow(chatPanelCheckBox, row)
         gbc.gridy = row; gbc.insets = Insets(0, 44, 2, 8)
         panel.add(chatRemoteHint, gbc); row++
