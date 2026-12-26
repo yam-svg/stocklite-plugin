@@ -4366,8 +4366,8 @@ object MarketDataService {
         val doneCounter = java.util.concurrent.atomic.AtomicInteger(0)
         fun bump() { progress?.invoke(doneCounter.incrementAndGet(), tokens.size) }
 
-        // ── 1. 带代码条目：批量行情确认 ──
-        val codeTokens = tokens.withIndex().filter { it.value.code != null }
+        // ── 1. 带代码条目（非截图）：批量行情确认 ──
+        val codeTokens = tokens.withIndex().filter { it.value.code != null && !it.value.fromScreenshot }
         if (codeTokens.isNotEmpty()) {
             val quotes = getStockQuotes(codeTokens.map { it.value.code!! }.distinct())
             val quoteByLower = quotes.entries.associate { it.key.lowercase() to it.value }
@@ -4387,8 +4387,30 @@ object MarketDataService {
             }
         }
 
-        // ── 2. 仅名称条目：3 并发搜索完全同名结果 ──
-        val nameTokens = tokens.withIndex().filter { it.value.code == null && !it.value.name.isNullOrBlank() }
+        // ── 1.5 截图导入条目：合并代码行情与名称搜索候选，优先 A 股，并用识别出的现价校正 ──
+        val screenshotTokens = tokens.withIndex().filter { it.value.fromScreenshot }
+        if (screenshotTokens.isNotEmpty()) {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+            try {
+                val futures = screenshotTokens.map { (_, tok) ->
+                    pool.submit<ImportCandidate> {
+                        val cand = resolveScreenshotCandidate(tok, existingLower)
+                        bump()
+                        cand
+                    }
+                }
+                futures.forEachIndexed { i, f ->
+                    results[screenshotTokens[i].index] = try { f.get() } catch (_: Exception) {
+                        ImportCandidate(screenshotTokens[i].value.raw, "", screenshotTokens[i].value.name ?: "", ImportStatus.NOT_FOUND)
+                    }
+                }
+            } finally { pool.shutdown() }
+        }
+
+        // ── 2. 仅名称条目（非截图）：3 并发搜索并做相关性匹配 ──
+        val nameTokens = tokens.withIndex().filter {
+            !it.value.fromScreenshot && it.value.code == null && !it.value.name.isNullOrBlank()
+        }
         if (nameTokens.isNotEmpty()) {
             val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
             try {
@@ -4405,6 +4427,14 @@ object MarketDataService {
                     }
                 }
             } finally { pool.shutdown() }
+        }
+
+        // ── 2.5 截图导入：把识别出的持仓数量/成本附加到校验结果上 ──
+        for (i in tokens.indices) {
+            val tok = tokens[i]
+            if (!tok.fromScreenshot) continue
+            val c = results[i] ?: continue
+            results[i] = c.copy(suggestedQty = tok.quantity, suggestedCost = tok.costPrice, fromScreenshot = true)
         }
 
         // ── 3. 解析后 symbol 仍重复的条目：保留第一条，其余标 EXISTS ──
@@ -4433,6 +4463,134 @@ object MarketDataService {
         }
 
         return results.mapNotNull { it }
+    }
+
+    private val A_SHARE_CODE_RE = Regex("""^(sh|sz|bj)\d{6}$""", RegexOption.IGNORE_CASE)
+    private const val SCREENSHOT_A_SHARE_BONUS = 35
+    private const val SCREENSHOT_NEAR_TOP_MARGIN = 10
+
+    private fun isAShareSymbol(symbol: String): Boolean = A_SHARE_CODE_RE.matches(symbol.trim())
+
+    private data class ScreenshotMatch(val result: StockSearchResult, val score: Int, val order: Int)
+
+    /**
+     * 截图导入专用解析：
+     * - 候选池来自代码对应行情 + 名称搜索结果；
+     * - A 股优先：A 股代码直接信任；名称命中的 A 股候选加权；非 A 股代码不压过名称命中的 A 股；
+     * - 最高分附近仍有多个候选时，用截图识别出的现价与接口行情现价比较，选价格最接近者。
+     */
+    private fun resolveScreenshotCandidate(
+        tok: com.stocklite.plugin.util.ParsedStockToken,
+        existingSymbolsLower: Set<String>
+    ): ImportCandidate {
+        val rawName = tok.name?.trim()?.takeIf { it.isNotEmpty() }
+        val code = tok.code?.trim()?.takeIf { it.isNotEmpty() }
+
+        val candidates = LinkedHashMap<String, StockSearchResult>()
+        fun addCandidate(symbol: String, name: String) {
+            if (symbol.isBlank() || isThsSymbol(symbol)) return
+            val key = symbol.lowercase()
+            val existing = candidates[key]
+            if (existing == null) {
+                candidates[key] = StockSearchResult(symbol, name)
+            } else if (isNameBad(existing.name, existing.symbol) && !isNameBad(name, symbol)) {
+                candidates[key] = StockSearchResult(symbol, name)
+            }
+        }
+
+        if (code != null) {
+            val quotes = try { getStockQuotes(listOf(code)) } catch (_: Exception) { emptyMap() }
+            val q = quotes[code] ?: quotes.entries.firstOrNull { it.key.equals(code, ignoreCase = true) }?.value
+            if (q != null) addCandidate(code, q.name)
+        }
+        if (rawName != null) {
+            val found = try { searchStocks(rawName) } catch (_: Exception) { emptyList() }
+            found.forEach { addCandidate(it.symbol, it.name) }
+        }
+        if (candidates.isEmpty()) {
+            return ImportCandidate(tok.raw, "", rawName ?: code ?: "", ImportStatus.NOT_FOUND)
+        }
+
+        val matches = ArrayList<ScreenshotMatch>()
+        candidates.values.forEachIndexed { idx, r ->
+            val isA = isAShareSymbol(r.symbol)
+            val nameScore = if (rawName != null) scoreStockSearchResult(rawName, r) else 0
+            val codeExact = code != null && r.symbol.equals(code, ignoreCase = true)
+            var score = if (nameScore >= 55) nameScore else 0
+            if (codeExact) {
+                // 截图显示 A 股代码时以代码为准；非 A 股代码与名称命中的 A 股放在同一梯队比较
+                score = maxOf(score, if (isA) 160 else 120)
+            }
+            if (score <= 0) return@forEachIndexed
+            if (isA && !codeExact && nameScore > 0) score += SCREENSHOT_A_SHARE_BONUS
+            matches.add(ScreenshotMatch(r, score, idx))
+        }
+        if (matches.isEmpty()) {
+            return ImportCandidate(tok.raw, "", rawName ?: code ?: "", ImportStatus.NOT_FOUND)
+        }
+
+        val sorted = matches.sortedWith(
+            compareByDescending<ScreenshotMatch> { it.score }.thenBy { it.order }
+        )
+        val topScore = sorted.first().score
+        val nearTop = sorted.filter { it.score >= topScore - SCREENSHOT_NEAR_TOP_MARGIN }.take(15)
+
+        var pick: StockSearchResult? = null
+        var pickedPrice = 0.0
+        var alternates = emptyList<String>()
+        var unresolvedTie = false
+        val snapshotPrice = tok.currentPrice?.takeIf { it.isFinite() && it > 0 }
+
+        if (nearTop.size == 1) {
+            pick = nearTop.first().result
+        } else {
+            if (snapshotPrice != null) {
+                val symbols = nearTop.map { it.result.symbol }.distinct()
+                val quotes = try { getStockQuotes(symbols) } catch (_: Exception) { emptyMap() }
+                val quoteByLower = quotes.entries.associate { it.key.lowercase() to it.value }
+                val withPrice = nearTop.mapNotNull { m ->
+                    val q = quoteByLower[m.result.symbol.lowercase()] ?: quotes[m.result.symbol]
+                    val p = q?.price?.takeIf { it.isFinite() && it > 0 } ?: return@mapNotNull null
+                    val dist = kotlin.math.abs(p - snapshotPrice) / kotlin.math.max(p, snapshotPrice)
+                    Triple(m, p, dist)
+                }
+                if (withPrice.isNotEmpty()) {
+                    val minDist = withPrice.minOf { it.third }
+                    val winners = withPrice.filter { it.third <= minDist + 1e-9 }
+                    val best = winners.first().first.result
+                    pick = best
+                    pickedPrice = winners.first().second
+                    if (winners.size > 1) {
+                        unresolvedTie = true
+                        alternates = winners.drop(1).map { it.first.result.symbol }
+                            .filter { !it.equals(best.symbol, ignoreCase = true) }
+                            .distinctBy { it.lowercase() }
+                            .take(5)
+                    }
+                }
+            }
+            if (pick == null) {
+                // 无现价或行情价不可用：回退到基础分；基础分并列最高时保留多候选标记
+                val topGroup = sorted.filter { it.score == topScore }
+                val best = topGroup.first().result
+                pick = best
+                if (topGroup.size > 1) {
+                    unresolvedTie = true
+                    alternates = topGroup.drop(1).map { it.result.symbol }
+                        .filter { !it.equals(best.symbol, ignoreCase = true) }
+                        .distinctBy { it.lowercase() }
+                        .take(5)
+                }
+            }
+        }
+
+        val chosen = pick!!
+        val status = when {
+            chosen.symbol.lowercase() in existingSymbolsLower -> ImportStatus.EXISTS
+            unresolvedTie -> ImportStatus.AMBIGUOUS
+            else -> ImportStatus.OK
+        }
+        return ImportCandidate(tok.raw, chosen.symbol, chosen.name, status, price = pickedPrice, alternates = alternates)
     }
 
     /** 仅名称条目 → 搜索结果中相关性最高者；多个不同代码并列最佳 → AMBIGUOUS */

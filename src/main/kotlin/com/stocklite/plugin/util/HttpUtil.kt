@@ -146,10 +146,10 @@ object HttpUtil {
              label: String? = null, headers: Map<String, String> = emptyMap(),
              silent: Boolean = false): Pair<Int, String?> {
         val t0 = System.currentTimeMillis()
-        // Authorization header 中的 Bearer token 脱敏：只保留前8位
-        val sanitizedReqBody = if (authHeader != null)
+        // Authorization header 中的 Bearer token 脱敏：只保留前8位；请求体里的图片 base64 也省略，避免日志刷屏
+        val sanitizedReqBody = (if (authHeader != null)
             json.replace(Regex("\"(sk-[A-Za-z0-9]{4})[A-Za-z0-9]+\""), "\"$1…\"")
-        else json
+        else json).replace(Regex("data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+"), "data:image/…;base64,<omitted>")
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.requestMethod = "POST"

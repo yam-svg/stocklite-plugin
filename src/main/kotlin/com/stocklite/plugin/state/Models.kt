@@ -543,7 +543,10 @@ data class ImportCandidate(
     val status: ImportStatus,
     val price: Double = 0.0,         // 现价，用于默认成本回填
     val alternates: List<String> = emptyList(),  // AMBIGUOUS 时的其他候选代码
-    val nameCorrected: Boolean = false           // 解析出的名称与行情规范名不一致，已按行情修正
+    val nameCorrected: Boolean = false,          // 解析出的名称与行情规范名不一致，已按行情修正
+    val suggestedQty: Double? = null,            // 截图识别出的持仓数量（仅截图导入）
+    val suggestedCost: Double? = null,           // 截图识别出的持仓成本（仅截图导入）
+    val fromScreenshot: Boolean = false          // 来源是否为截图识别
 )
 
 /**

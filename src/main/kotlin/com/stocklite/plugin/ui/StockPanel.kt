@@ -995,25 +995,7 @@ class StockPanel : JPanel(BorderLayout()),
             }.show()
         }
 
-        batchBtn.addActionListener {
-            val defaultGid = currentGroupId.takeIf { !isSystemGroup(it) }
-                ?: state.stockGroups.firstOrNull()?.id ?: ""
-            BatchImportStockDialog(
-                groups          = state.stockGroups,
-                defaultGroupId  = defaultGid,
-                existingSymbols = state.stocks.map { it.symbol }.toSet()
-            ) { items ->
-                // 整批合并为一次落盘，避免逐条写共享文件
-                state.mutation {
-                    items.forEach {
-                        val gids = listOf(it.groupId).filter { gid -> gid.isNotBlank() }
-                        state.createStock(it.symbol, it.name, gids, it.cost, it.qty)
-                    }
-                    state.notifyDataChanged()
-                }
-                loadRows(); fetchQuotesAsync()
-            }.show()
-        }
+        batchBtn.addActionListener { openBatchImport() }
 
         upBtn.addActionListener   { moveRow(-1) }
         downBtn.addActionListener { moveRow(+1) }
@@ -1030,6 +1012,40 @@ class StockPanel : JPanel(BorderLayout()),
             deleteBtn.text      = L10n.btnDeleteSelected(count)
             toolbar.revalidate(); toolbar.repaint()
         }
+    }
+
+    private fun openBatchImport() {
+        val defaultGid = currentGroupId.takeIf { !isSystemGroup(it) }
+            ?: state.stockGroups.firstOrNull()?.id ?: ""
+        BatchImportStockDialog(
+            groups          = state.stockGroups,
+            defaultGroupId  = defaultGid,
+            existingSymbols = state.stocks.map { it.symbol }.toSet(),
+            onImport = { items ->
+                // 整批合并为一次落盘，避免逐条写共享文件
+                state.mutation {
+                    items.forEach {
+                        val gids = listOf(it.groupId).filter { gid -> gid.isNotBlank() }
+                        state.createStock(it.symbol, it.name, gids, it.cost, it.qty)
+                    }
+                    state.notifyDataChanged()
+                }
+                loadRows(); fetchQuotesAsync()
+            },
+            onOverwrite = { items ->
+                // 截图覆盖已有持仓：保留原有分组与交易记录逻辑，走 updateStock 自动生成加仓/减仓/成本调整记录
+                state.mutation {
+                    items.forEach { item ->
+                        val existing = state.stocks.find { it.symbol.equals(item.symbol, ignoreCase = true) }
+                        if (existing != null) {
+                            state.updateStock(existing.id, item.cost, item.qty, existing.memberGroupIds())
+                        }
+                    }
+                    state.notifyDataChanged()
+                }
+                loadRows(); fetchQuotesAsync()
+            }
+        ).show()
     }
 
     private fun updateFilter() {

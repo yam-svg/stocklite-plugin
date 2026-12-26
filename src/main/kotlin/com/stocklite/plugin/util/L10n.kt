@@ -956,15 +956,41 @@ object L10n {
     val biPasteHint        get() = s("粘贴股票文本（代码 / 名称 / 名称+代码，支持简称与拼音首字母，覆盖 A 股、港股、美股；支持换行、逗号、顿号、分号、空格分隔；全大写视为美股代码）：",
                                      "Paste stock text (code / name / name+code, supports abbreviations and pinyin initials for CN/HK/US stocks; separated by newlines, commas, semicolons or spaces; ALL-CAPS tokens are treated as US tickers):")
     val biParse            get() = s("解析并校验", "Parse & Validate")
+    val biShotPick         get() = s("选择截图", "Choose Image")
+    val biShotPaste        get() = s("粘贴截图", "Paste Image")
+    val biShotPickTip      get() = s("从本地选择券商持仓截图（请确保截图包含股票名称、代码、持仓数量、现价与成本价；支持 PNG / JPG / GIF / WebP / BMP）",
+                                     "Choose a broker holdings screenshot (make sure it shows stock name, code, quantity, current price and cost price; PNG / JPG / GIF / WebP / BMP)")
+    val biShotPasteTip     get() = s("识别剪贴板中的券商持仓截图（请确保截图包含股票名称、代码、持仓数量、现价与成本价；也可在粘贴框内按 Ctrl+V）",
+                                     "Recognize a broker holdings screenshot from the clipboard (make sure it shows stock name, code, quantity, current price and cost price; or press Ctrl+V in the paste box)")
+    val biShotNoApiKeyTip  get() = s("未配置 DeepSeek API Key，截图识别不可用。请在 Settings → Tools → StockLite → AI 分析 中填写 DeepSeek API Key。",
+                                     "DeepSeek API Key is not configured, so screenshot import is unavailable. Set it in Settings → Tools → StockLite → AI Analysis.")
+    val biShotClipboardEmpty get() = s("剪贴板中没有图片，请先截图或点击「选择截图」。",
+                                       "No image in the clipboard. Take a screenshot first or click \"Choose Image\".")
+    val biShotBadImage     get() = s("图片无法读取或格式不受支持（支持 PNG / JPG / GIF / WebP / BMP）。",
+                                     "Unable to read the image or unsupported format (PNG / JPG / GIF / WebP / BMP).")
+    val biShotRecognizing  get() = s("正在识别截图中的持仓…", "Recognizing holdings from screenshot…")
+    fun biShotRecognized(n: Int) = s("识别到 $n 只", "Recognized $n stock(s)")
+    val biShotEmpty        get() = s("未在截图中识别到股票持仓，请确认截图内容。",
+                                     "No stock holdings recognized in the screenshot.")
+    val biOverwriteSummary get() = s("将覆盖", "to overwrite")
+    fun biOverwriteConfirm(count: Int, names: String) = s(
+        "以下 $count 只股票已存在，导入将覆盖其持仓成本和数量：\n$names\n是否覆盖？",
+        "$count stock(s) already exist. Importing will overwrite their cost and quantity:\n$names\nOverwrite?"
+    )
+    val biBtnOverwrite     get() = s("覆盖", "Overwrite")
+    val biBtnSkipExists    get() = s("跳过", "Skip")
+    val biBtnCancel        get() = s("取消", "Cancel")
+    fun biAddedOverwritten(added: Int, overwritten: Int) = s("成功添加 $added 只，覆盖 $overwritten 只", "Imported $added, overwritten $overwritten")
     val biSelectAllValid   get() = s("全选有效", "Select Valid")
     val biClearAll         get() = s("全不选", "Clear")
     val biAssignChecked    get() = s("将勾选行分配到:", "Assign checked rows to:")
     val biResolving        get() = s("校验中", "Validating")
     val biParsedNoResult   get() = s("未能从文本中解析出股票，请检查内容格式。", "No stocks parsed from the text. Please check the format.")
     val biTooMany          get() = s("解析条目超过上限，仅校验前 {0} 条。", "Too many entries; only the first {0} were validated.")
+    val biResolveFailed    get() = s("校验失败，请检查网络后重试。", "Validation failed. Please check your network and try again.")
     val biCheckedSummary   get() = s("可添加", "importable")
     val biSelectedSummary  get() = s("已勾选", "selected")
-    val biNothingChecked   get() = s("请至少勾选一只「可添加」的股票", "Please check at least one importable stock")
+    val biNothingChecked   get() = s("请至少勾选一只可导入的股票", "Please check at least one importable stock")
     val biBadNumber        get() = s("「{0}」的成本价或数量格式不正确", "Invalid cost/quantity for {0}")
     val biAdded            get() = s("成功添加 {0} 只", "Imported {0} stock(s)")
     val biColCheck         get() = s("选择", "Add")
@@ -973,6 +999,8 @@ object L10n {
     val biStOk             get() = s("可添加", "OK")
     val biStNotFound       get() = s("未找到", "Not found")
     val biStExists         get() = s("已存在", "Added")
+    val biStExistsOverwrite get() = s("已存在（导入时覆盖）", "Exists (overwrite on import)")
+    val biStOverwritten    get() = s("已覆盖", "Overwritten")
     val biStAmbiguous      get() = s("重名，已取第一个", "Duplicate name, first used")
     val biStNameCorrected  get() = s("名称已按行情修正", "Name corrected")
     val biTipAmbiguous     get() = s("其他同名代码: ", "Other symbols with same name: ")
