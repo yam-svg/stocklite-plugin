@@ -132,6 +132,36 @@ object HttpUtil {
         return sb.toString()
     }
 
+    /** GET 原始字节（聊天图片等二进制资源）；非 200 或网络失败返回 null */
+    fun getBytes(url: String, timeoutMs: Int = 10_000, label: String? = null,
+                 headers: Map<String, String> = emptyMap(), silent: Boolean = true): ByteArray? {
+        val t0 = System.currentTimeMillis()
+        return try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("User-Agent", UA)
+            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+            conn.setRequestProperty("Accept", "*/*")
+            conn.connectTimeout = TIMEOUT
+            conn.readTimeout = timeoutMs
+            val code = conn.responseCode
+            val bytes = if (code == 200) conn.inputStream.use { it.readBytes() } else null
+            conn.disconnect()
+            if (!silent) {
+                ApiLogger.log(label ?: urlLabel(url), "GET", url, null, null,
+                    code == 200, code, System.currentTimeMillis() - t0,
+                    if (bytes != null) "<${bytes.size} bytes>" else null)
+            }
+            bytes
+        } catch (e: Exception) {
+            if (!silent) {
+                ApiLogger.log(label ?: urlLabel(url), "GET", url, null, null,
+                    false, -1, System.currentTimeMillis() - t0, e.message)
+            }
+            null
+        }
+    }
+
     /** 读取 GBK 编码响应（新浪 API 专用） */
     fun getGbk(url: String, referer: String? = null, label: String? = null,
                silent: Boolean = false): String? =

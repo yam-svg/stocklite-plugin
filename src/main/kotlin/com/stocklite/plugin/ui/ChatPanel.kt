@@ -8,8 +8,13 @@ import com.stocklite.plugin.service.ChatMessageWatcher
 import com.stocklite.plugin.service.ChatService
 import com.stocklite.plugin.state.StockliteState
 import com.stocklite.plugin.ui.common.ChatAvatar
+import com.stocklite.plugin.ui.common.ChatEmoji
+import com.stocklite.plugin.ui.common.ChatImageCodec
+import com.stocklite.plugin.ui.common.ChatImageStore
+import com.stocklite.plugin.ui.common.ChatMessageView
 import com.stocklite.plugin.ui.dialogs.ChatAgreementDialog
 import com.stocklite.plugin.util.L10n
+import java.awt.AWTEvent
 import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.CardLayout
@@ -21,37 +26,40 @@ import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
+import java.awt.GridLayout
+import java.awt.Insets
+import java.awt.Rectangle
 import java.awt.RenderingHints
+import java.awt.Toolkit
+import java.awt.event.AWTEventListener
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.HierarchyEvent
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
+import java.awt.event.MouseEvent
 import java.awt.geom.RoundRectangle2D
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Collections
 import java.util.UUID
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JLabel
+import javax.swing.JLayeredPane
 import javax.swing.JPanel
-import javax.swing.JTextArea
 import javax.swing.ScrollPaneConstants
 import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
 import javax.swing.Timer
-import javax.swing.event.DocumentEvent
-import javax.swing.event.DocumentListener
-import javax.swing.text.AbstractDocument
-import javax.swing.text.AttributeSet
-import javax.swing.text.DocumentFilter
+import javax.swing.UIManager
 
 /**
- * 聊天室面板：公共纯文本聊天。
+ * 聊天室面板：公共聊天（文字 / 内置表情 / 图片 / @ 提及）。
  *
  * 视觉结构：顶部身份栏、浅色消息区（日期分隔 + 分组气泡）、圆角输入卡片。
  * - 对方消息靠左、自己靠右，头像由服务端种子确定性生成；连续同一人 5 分钟内合并头像与昵称。
@@ -69,6 +77,8 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         const val POLL_MS = 5_000
         const val SNAPSHOT_LIMIT = 50
         const val GROUP_MS = 5 * 60_000L
+        /** 撤回时限：与服务端 RECALL_WINDOW_SEC 保持一致，最终以服务端校验为准 */
+        const val RECALL_WINDOW_MS = 120_000L
 
         val PANEL_BG      = JBColor(Color(0xFFFFFF), Color(0x1E1F22))
         val LIST_BG       = JBColor(Color(0xF6F7F9), Color(0x1B1C1E))
@@ -189,7 +199,27 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
     }
 
     // ── 输入区 ──
-    private val input = ChatInput()
+    private val input = ChatInputPane(
+        onSendRequest = { sendMessage() },
+        onContentChanged = { updateInputState() },
+        mentionCandidates = { mentionCandidates() },
+        onMentionQuery = { loadMembersAsync() },
+        onNotice = { msg -> setStatus(msg, true) }
+    )
+    private val emojiBtn = JButton(ChatEmoji.icon("😀", JBUI.scale(20))).apply {
+        isContentAreaFilled = false
+        isBorderPainted = false
+        isFocusPainted = false
+        isOpaque = false
+        margin = Insets(0, 0, 0, 0)
+        border = JBUI.Borders.empty(0)
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        preferredSize = JBUI.size(26, 26)
+        minimumSize = preferredSize
+        maximumSize = preferredSize
+        toolTipText = L10n.chatEmojiButton
+        accessibleContext.accessibleName = L10n.chatEmojiButton
+    }
     private val sendBtn = AccentButton(L10n.btnSend).apply {
         preferredSize = JBUI.size(68, 30)
         font = font.deriveFont(font.size - 0.5f)
@@ -219,7 +249,22 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
 
     // ── 卡片：正常聊天 / 协议或暂停拦截 ──
     private val cards = JPanel(CardLayout()).apply { isOpaque = false }
-    private val chatCard = JPanel(BorderLayout()).apply { background = LIST_BG }
+    private val chatContent = JPanel(BorderLayout()).apply { background = LIST_BG }
+    private val chatCard = object : JLayeredPane() {
+        init {
+            isOpaque = true
+            background = LIST_BG
+            add(chatContent)
+            setLayer(chatContent, JLayeredPane.DEFAULT_LAYER)
+        }
+
+        override fun doLayout() {
+            chatContent.setBounds(0, 0, width, height)
+            positionEmojiPicker()
+        }
+
+        override fun getPreferredSize(): Dimension = chatContent.preferredSize
+    }
     private val blockedCard = JPanel(BorderLayout())
     private val blockedMsg = JLabel("", SwingConstants.CENTER).apply {
         font = font.deriveFont(font.size + 0.5f)
@@ -256,13 +301,23 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
     private var viewActive = false
     /** 网络超时重试沿用同一 client_msg_id，避免"其实已入库"时重复发言 */
     private var retryMsgId: String? = null
-    private var retryMsgText: String? = null
+    private var retrySignature: String? = null
+
+    /** @ 候选：本地见过的发言人 + 服务端最近活跃成员 */
+    private val knownUsers: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet<String>())
+    private var membersLoadedAt = 0L
+    private var membersLoading = false
+    private var emojiPanel: JPanel? = null
+    private var emojiOutsideListener: AWTEventListener? = null
+    /** 正在撤回的消息 id，防止重复点击 */
+    private val recallingIds = HashSet<String>()
 
     private val uiTimer = Timer(500) { updateInputState() }
     private val pollTimer = Timer(POLL_MS) { pollNow() }
 
     private val configListener: () -> Unit = {
         maxLen = ChatService.maxLen()
+        input.maxLen = maxLen
         updateInputState()
         applyActive()
     }
@@ -289,6 +344,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         ChatService.addConfigListener(configListener)
 
         maxLen = ChatService.maxLen()
+        input.maxLen = maxLen
         updateProfileUi()
         updateTexts()
         updateInputState()
@@ -338,11 +394,16 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
             viewport.isOpaque = false
             viewport.background = CARD_BG
             horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
-            preferredSize = Dimension(JBUI.scale(120), JBUI.scale(62))
+            verticalScrollBar.unitIncrement = JBUI.scale(16)
+            preferredSize = Dimension(JBUI.scale(120), JBUI.scale(86))
         }
         val footer = JPanel(BorderLayout()).apply {
             isOpaque = false
-            add(countLabel, BorderLayout.WEST)
+            add(JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
+                isOpaque = false
+                add(emojiBtn)
+                add(countLabel)
+            }, BorderLayout.WEST)
             add(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(10), 0)).apply {
                 isOpaque = false
                 add(sendHint)
@@ -360,9 +421,9 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
             add(inputCard, BorderLayout.CENTER)
         }
 
-        chatCard.add(loadEarlierBar, BorderLayout.NORTH)
-        chatCard.add(scroll, BorderLayout.CENTER)
-        chatCard.add(south, BorderLayout.SOUTH)
+        chatContent.add(loadEarlierBar, BorderLayout.NORTH)
+        chatContent.add(scroll, BorderLayout.CENTER)
+        chatContent.add(south, BorderLayout.SOUTH)
     }
 
     private fun buildBlockedCard() {
@@ -386,41 +447,16 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
     // ── 交互 ──
 
     private fun installInputBehavior() {
-        (input.document as AbstractDocument).documentFilter = object : DocumentFilter() {
-            override fun insertString(fb: FilterBypass, offset: Int, string: String?, attrs: AttributeSet?) {
-                val s = string ?: return
-                val room = maxLen - fb.document.length
-                if (room <= 0) return
-                super.insertString(fb, offset, if (s.length <= room) s else s.substring(0, room), attrs)
-            }
-
-            override fun replace(fb: FilterBypass, offset: Int, length: Int, string: String?, attrs: AttributeSet?) {
-                val s = string ?: ""
-                val room = maxLen - (fb.document.length - length)
-                if (room <= 0) {
-                    if (length > 0) super.replace(fb, offset, length, "", attrs)
-                    return
-                }
-                super.replace(fb, offset, length, if (s.length <= room) s else s.substring(0, room), attrs)
-            }
-        }
-        input.document.addDocumentListener(object : DocumentListener {
-            override fun insertUpdate(e: DocumentEvent) = updateInputState()
-            override fun removeUpdate(e: DocumentEvent) = updateInputState()
-            override fun changedUpdate(e: DocumentEvent) = updateInputState()
-        })
-        input.addKeyListener(object : KeyAdapter() {
-            override fun keyPressed(e: KeyEvent) {
-                if (e.keyCode == KeyEvent.VK_ENTER && !e.isShiftDown) {
-                    e.consume()
-                    sendMessage()
-                }
-            }
-        })
         sendBtn.addActionListener { sendMessage() }
         refreshBtn.addActionListener { refreshNow() }
         newMsgBtn.addActionListener { scrollToBottom() }
         loadEarlierBtn.addActionListener { loadEarlier() }
+        emojiBtn.addActionListener { showEmojiPicker() }
+        input.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                if (e.keyCode == KeyEvent.VK_ESCAPE) hideEmojiPicker()
+            }
+        })
     }
 
     private fun installScrollBehavior() {
@@ -496,12 +532,14 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
             uiTimer.start()
             pollTimer.start()
             ensureProfileAsync()
+            loadMembersAsync(force = true)
             pollNow()
         }
         if (newlyShown) scrollToBottom()
     }
 
     private fun stopRunning() {
+        hideEmojiPicker()
         running = false
         polling = false
         uiTimer.stop()
@@ -544,6 +582,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         headerName.text = state.chatUsername.ifBlank { L10n.chatLoading }
         val seed = state.chatAvatarSeed.ifBlank { ChatService.deviceId() }
         headerAvatar.icon = ChatAvatar.icon(seed, JBUI.scale(32))
+        input.myUsername = state.chatUsername
     }
 
     private fun updateTexts() {
@@ -551,6 +590,9 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         emptyTitle.text = L10n.chatEmpty
         emptySub.text = L10n.chatEmptyHint
         sendBtn.text = L10n.btnSend
+        emojiBtn.toolTipText = L10n.chatEmojiButton
+        emojiBtn.accessibleContext.accessibleName = L10n.chatEmojiButton
+        input.toolTipText = L10n.chatPasteHint
         refreshBtn.text = L10n.chatRefresh
         sendHint.text = L10n.chatSendHint
         newMsgBtn.text = L10n.chatNewMessages
@@ -564,17 +606,18 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         val muted = ban != null
         if (input.isEnabled == muted) input.isEnabled = !muted
         if (input.isEditable == muted) input.isEditable = !muted
+        emojiBtn.isEnabled = !muted
+        if (muted) hideEmojiPicker()
         val remain = ChatService.secondsUntilSend()
         input.placeholder = when {
             muted -> L10n.chatMutedPlaceholder
             remain > 0 -> L10n.chatCountdown(remain)
             else -> L10n.chatPlaceholder
         }
-        input.repaint()
-        val len = input.text.codePointCount(0, input.text.length)
+        val len = input.visibleLength()
         countLabel.text = L10n.chatCharCount(len, maxLen)
         sendBtn.isEnabled = running && profileReady && !sending && !muted &&
-            remain == 0 && input.text.isNotBlank() && ChatService.isRemoteEnabled()
+            remain == 0 && input.hasContent() && ChatService.isRemoteEnabled()
     }
 
     /** 空闲态状态栏：禁言时持续展示原因，否则清空 */
@@ -647,6 +690,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
     }
 
     private fun mergeMessages(incoming: List<ChatService.ChatMessage>) {
+        rememberUsers(incoming)
         val incomingIds = HashSet<String>(incoming.size)
         for (m in incoming) if (m.id.isNotBlank()) incomingIds.add(m.id)
         val oldest = incoming.minOfOrNull { it.createdAt } ?: Long.MAX_VALUE
@@ -669,20 +713,61 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         }
         localSentAt.entries.removeIf { now - it.value >= 20_000 }
         var added = 0
+        var changed = 0
         for (m in incoming) {
             if (m.id.isBlank()) continue
-            if (messages.put(m.id, m) == null) added++
+            val prev = messages[m.id]
+            // 撤回不可逆：list 快照走 Nginx 5 秒缓存，撤回后短时间内仍会拿到旧数据；
+            // 已确认撤回的消息不允许被缓存里的可见版本覆盖，否则消息会“回溯”闪回
+            if (prev != null && prev.recalled && !m.recalled) {
+                localSentAt.remove(m.id)
+                continue
+            }
+            val old = messages.put(m.id, m)
+            if (old == null) added++
+            else if (old.recalled != m.recalled || old.content != m.content ||
+                old.images != m.images || old.username != m.username) changed++
             localSentAt.remove(m.id)
         }
         if (incoming.size < SNAPSHOT_LIMIT) historyExhausted = true
         if (added > 0 && bubbles.isNotEmpty() && !isAtBottom()) pendingNew = true
-        if (added > 0 || removed > 0 || bubbles.isEmpty()) renderMessages()
+        if (added > 0 || removed > 0 || changed > 0 || bubbles.isEmpty()) renderMessages()
         updateHistoryButton()
     }
 
+    private fun rememberUsers(list: Collection<ChatService.ChatMessage>) {
+        for (m in list) if (m.username.isNotBlank()) knownUsers.add(m.username)
+    }
+
+    private fun mentionCandidates(): List<String> = synchronized(knownUsers) { knownUsers.toList() }
+
+    private fun loadMembersAsync(force: Boolean = false) {
+        if (membersLoading) return
+        val now = System.currentTimeMillis()
+        if (!force && now - membersLoadedAt < 30_000L) return
+        if (!ChatService.isAvailable()) return
+        membersLoading = true
+        membersLoadedAt = now
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val names = runCatching { ChatService.fetchUsers() }.getOrNull()
+            ApplicationManager.getApplication().invokeLater {
+                membersLoading = false
+                if (names != null) {
+                    for (name in names) if (name.isNotBlank()) knownUsers.add(name)
+                }
+            }
+        }
+    }
+
     private fun sendMessage() {
-        val text = input.text.trim()
-        if (text.isEmpty() || sending || !profileReady) return
+        val composed = input.compose()
+        val text = composed.content
+        val images = composed.images
+        if ((text.isEmpty() && images.isEmpty()) || sending || !profileReady) return
+        if (composed.textLength > maxLen) {
+            setStatus(L10n.chatTooLong, true)
+            return
+        }
         if (ChatService.currentBan() != null) {
             updateInputState()
             return
@@ -693,39 +778,137 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         setStatus(L10n.chatSending)
         updateInputState()
 
-        val clientMsgId = if (retryMsgText == text) {
+        val signature = "$text\u0001" + images.joinToString(",") {
+            Integer.toHexString(System.identityHashCode(it))
+        }
+        val clientMsgId = if (signature == retrySignature) {
             retryMsgId ?: UUID.randomUUID().toString()
         } else UUID.randomUUID().toString()
         retryMsgId = clientMsgId
-        retryMsgText = text
+        retrySignature = signature
 
         ApplicationManager.getApplication().executeOnPooledThread {
-            var result = runCatching { ChatService.send(text, clientMsgId) }
-                .getOrElse { ChatService.SendResult.Failed(-1, it.message) }
-            // 服务端身份被清理时自动重建一次，避免用户手动重开
-            if (result === ChatService.SendResult.NoProfile) {
-                ChatService.ensureProfile(force = true)
-                result = runCatching { ChatService.send(text, clientMsgId) }
-                    .getOrElse { ChatService.SendResult.Failed(-1, it.message) }
+            var uploadError: String? = null
+            var uploadedIds = ArrayList<String>(images.size)
+
+            fun uploadAll(): Boolean {
+                uploadError = null
+                uploadedIds = ArrayList(images.size)
+                // 同一个 PendingImage 可能在输入框出现多份（用户复制粘贴同一张图），
+                // 每个出现位置都要独立上传拿到不同图片 id；只有首次出现可复用已上传缓存，
+                // 否则 image_ids 会出现重复 id 被服务端拒绝（422 invalid_image）
+                val occurrences = java.util.IdentityHashMap<PendingImage, Int>()
+                for (img in images) {
+                    val occurrence = (occurrences[img] ?: 0) + 1
+                    occurrences[img] = occurrence
+                    val cached = if (occurrence == 1) img.uploaded else null
+                    if (cached != null) {
+                        uploadedIds.add(cached.id)
+                        continue
+                    }
+                    val prepared = runCatching { ChatImageCodec.prepare(img.image) }.getOrNull()
+                    if (prepared == null) {
+                        uploadError = L10n.chatImageRejected
+                        return false
+                    }
+                    var up = runCatching {
+                        ChatService.uploadImage(prepared.bytes, prepared.mime, prepared.width, prepared.height)
+                    }.getOrElse { ChatService.UploadResult.Failed(-1) }
+                    if (up is ChatService.UploadResult.NoProfile) {
+                        ChatService.ensureProfile(force = true)
+                        up = runCatching {
+                            ChatService.uploadImage(prepared.bytes, prepared.mime, prepared.width, prepared.height)
+                        }.getOrElse { ChatService.UploadResult.Failed(-1) }
+                    }
+                    when (up) {
+                        is ChatService.UploadResult.Ok -> {
+                            img.uploaded = up.image
+                            uploadedIds.add(up.image.id)
+                        }
+                        else -> {
+                            uploadError = uploadErrorMessage(up)
+                            return false
+                        }
+                    }
+                }
+                return true
             }
+
+            fun sendOnce(): ChatService.SendResult {
+                var r = runCatching {
+                    ChatService.send(text, clientMsgId, uploadedIds)
+                }.getOrElse { ChatService.SendResult.Failed(-1, it.message) }
+                // 服务端身份被清理时自动重建一次，避免用户手动重开
+                if (r === ChatService.SendResult.NoProfile) {
+                    ChatService.ensureProfile(force = true)
+                    r = runCatching {
+                        ChatService.send(text, clientMsgId, uploadedIds)
+                    }.getOrElse { ChatService.SendResult.Failed(-1, it.message) }
+                }
+                return r
+            }
+
+            var result: ChatService.SendResult? = null
+            if (uploadAll()) {
+                result = sendOnce()
+                // 服务端判定附件无效时，丢弃本地缓存的图片 id 重新上传并重发一次，
+                // 避免上次残留的旧 id 让后续重试一直失败
+                val rejected = result as? ChatService.SendResult.Rejected
+                if (rejected?.code == "invalid_image" && images.isNotEmpty()) {
+                    images.forEach { it.uploaded = null }
+                    if (uploadAll()) result = sendOnce()
+                }
+            }
+
             val finalResult = result
+            val finalError = uploadError
             ApplicationManager.getApplication().invokeLater {
                 sending = false
-                handleSendResult(finalResult, text)
+                if (finalResult == null) {
+                    setStatus(finalError ?: L10n.chatImageUploadFailed, true)
+                } else {
+                    handleSendResult(finalResult, text, images)
+                }
                 updateInputState()
             }
         }
     }
 
-    private fun handleSendResult(r: ChatService.SendResult, sentText: String) {
+    private fun uploadErrorMessage(r: ChatService.UploadResult): String = when (r) {
+        is ChatService.UploadResult.Rejected -> when (r.code) {
+            "too_many_images" -> L10n.chatImageDailyLimit
+            "image_too_large" -> L10n.chatImageTooLarge
+            "invalid_image", "empty" -> L10n.chatImageRejected
+            else -> L10n.chatImageUploadFailed
+        }
+        is ChatService.UploadResult.Banned -> L10n.chatBannedReason(r.reason)
+        else -> L10n.chatImageUploadFailed
+    }
+
+    private fun sameImages(a: List<PendingImage>, b: List<PendingImage>): Boolean {
+        if (a.size != b.size) return false
+        for (i in a.indices) if (a[i] !== b[i]) return false
+        return true
+    }
+
+    private fun handleSendResult(r: ChatService.SendResult, sentText: String, sentImages: List<PendingImage>) {
         when (r) {
             is ChatService.SendResult.Ok -> {
                 // 发送期间用户可能已经改了草稿，只清空与本次发送一致的内容
-                if (input.text.trim() == sentText) input.text = ""
+                val current = input.compose()
+                if (current.content == sentText.trim() && sameImages(current.images, sentImages)) {
+                    input.clearAll()
+                }
                 retryMsgId = null
-                retryMsgText = null
+                retrySignature = null
                 updateIdleStatus()
+                // 把自己刚上传的图片放入缓存，发送成功后立即显示
+                r.message.images.forEachIndexed { idx, img ->
+                    val pending = sentImages.getOrNull(idx) ?: return@forEachIndexed
+                    if (pending.uploaded?.id == img.id) ChatImageStore.put(img.id, pending.image)
+                }
                 messages[r.message.id] = r.message
+                rememberUsers(listOf(r.message))
                 localSentAt[r.message.id] = System.currentTimeMillis()
                 ChatMessageWatcher.markSeen(listOf(r.message))
                 pendingNew = false
@@ -737,19 +920,23 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                 setStatus(L10n.chatRateLimited(r.retryAfterSec), true)
             }
             is ChatService.SendResult.Banned -> {
-                retryMsgId = null; retryMsgText = null
+                retryMsgId = null; retrySignature = null
                 setStatus(L10n.chatBannedReason(r.reason), true)
             }
             is ChatService.SendResult.Disabled -> {
-                retryMsgId = null; retryMsgText = null
+                retryMsgId = null; retrySignature = null
                 stopRunning()
                 showBlocked(L10n.settingsChatPausedReason(r.reason), null, null)
             }
             is ChatService.SendResult.Rejected -> {
-                retryMsgId = null; retryMsgText = null
+                retryMsgId = null; retrySignature = null
+                // 图片 id 被服务端拒绝时清空缓存，下次点击发送会重新上传
+                if (r.code == "invalid_image") sentImages.forEach { it.uploaded = null }
                 setStatus(when (r.code) {
                     "blocked"  -> L10n.chatContentBlocked
                     "too_long" -> L10n.chatTooLong
+                    "too_many_images" -> L10n.chatTooManyImages
+                    "invalid_image" -> L10n.chatImageRejected
                     else       -> L10n.chatSendFailed
                 }, true)
             }
@@ -760,6 +947,38 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
             }
             is ChatService.SendResult.Failed -> {
                 setStatus(L10n.chatSendFailed, true)
+            }
+        }
+    }
+
+    /** 撤回自己发送的消息：服务端校验 2 分钟时限，成功后原地替换为撤回提示 */
+    private fun recallMessage(message: ChatService.ChatMessage) {
+        if (message.recalled || message.id.isBlank()) return
+        if (recallingIds.contains(message.id)) return
+        if (message.createdAt > 0 && System.currentTimeMillis() - message.createdAt > RECALL_WINDOW_MS) {
+            setStatus(L10n.chatRecallExpired, true)
+            return
+        }
+        recallingIds.add(message.id)
+        setStatus(L10n.chatRecalling)
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val result = runCatching { ChatService.recallMessage(message.id) }
+                .getOrElse { ChatService.RecallResult.Failed(-1) }
+            ApplicationManager.getApplication().invokeLater {
+                recallingIds.remove(message.id)
+                when (result) {
+                    is ChatService.RecallResult.Ok -> {
+                        messages[result.message.id] = result.message
+                        renderMessages()
+                        setStatus(L10n.chatRecallDone)
+                    }
+                    ChatService.RecallResult.Expired -> setStatus(L10n.chatRecallExpired, true)
+                    ChatService.RecallResult.NotFound -> {
+                        setStatus(L10n.chatRecallFailed, true)
+                        pollNow(fresh = true)
+                    }
+                    is ChatService.RecallResult.Failed -> setStatus(L10n.chatRecallFailed, true)
+                }
             }
         }
     }
@@ -782,6 +1001,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                     list == null -> setStatus(L10n.chatLoadFailed, true)
                     list.isEmpty() -> historyExhausted = true
                     else -> {
+                        rememberUsers(list)
                         list.forEach { messages.putIfAbsent(it.id, it) }
                         renderMessages()
                     }
@@ -821,6 +1041,14 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                     listPanel.add(DayRow(day))
                 }
                 val mine = myName.isNotBlank() && m.username == myName
+                if (m.recalled) {
+                    // 撤回消息：不显示头像/气泡，在原位置居中展示浅色提示，同时打断连续分组
+                    prev = null
+                    listPanel.add(RecallRow(
+                        if (mine) L10n.chatRecallMine else L10n.chatRecallOther(m.username)
+                    ))
+                    continue
+                }
                 val grouped = prev != null &&
                     prev.username == m.username &&
                     m.createdAt - prev.createdAt in 1..GROUP_MS
@@ -829,7 +1057,10 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                     avatarSeed = m.avatarSeed.ifBlank { m.username },
                     showAvatar = !grouped,
                     showMeta = !grouped,
-                    initialMaxWidth = width
+                    initialMaxWidth = width,
+                    myUsername = myName,
+                    onCopied = { setStatus(L10n.chatCopied) },
+                    onRecall = if (mine) ({ recallMessage(m) }) else null
                 )
                 bubbles.add(row)
                 listPanel.add(row)
@@ -889,6 +1120,123 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         loadEarlierBtn.text = if (loadingHistory) L10n.chatLoading else L10n.chatLoadEarlier
     }
 
+    // ── 表情 ──
+
+    private fun showEmojiPicker() {
+        if (!input.isEditable) return
+        val panel = emojiPanel ?: buildEmojiPanel().also {
+            emojiPanel = it
+            chatCard.add(it)
+            chatCard.setLayer(it, JLayeredPane.POPUP_LAYER)
+        }
+        if (panel.isVisible) {
+            hideEmojiPicker()
+            return
+        }
+        panel.isVisible = true
+        positionEmojiPicker()
+        panel.revalidate()
+        panel.repaint()
+        installEmojiOutsideListener()
+    }
+
+    private fun hideEmojiPicker() {
+        val panel = emojiPanel ?: return
+        if (!panel.isVisible) return
+        panel.isVisible = false
+        uninstallEmojiOutsideListener()
+        chatCard.repaint()
+        input.requestFocusInWindow()
+    }
+
+    /**
+     * 表情面板直接浮在聊天卡片上层（与输入框同一窗口），
+     * 这样滚轮、点击和键盘焦点都不受弹出窗口影响。
+     */
+    private fun positionEmojiPicker() {
+        val panel = emojiPanel ?: return
+        if (chatCard.width <= 0 || chatCard.height <= 0) return
+        val pref = panel.preferredSize
+        val w = pref.width
+        val h = pref.height
+        val margin = JBUI.scale(8)
+        val p = SwingUtilities.convertPoint(emojiBtn, 0, 0, chatCard)
+        val x = p.x.coerceIn(margin, (chatCard.width - w - margin).coerceAtLeast(margin))
+        val y = (p.y - h - JBUI.scale(4)).coerceAtLeast(margin)
+        panel.bounds = Rectangle(x, y, w, h)
+    }
+
+    private fun buildEmojiPanel(): JPanel {
+        val cols = 9
+        val grid = JPanel(GridLayout(0, cols, JBUI.scale(2), JBUI.scale(2))).apply {
+            isOpaque = false
+            border = JBUI.Borders.empty(JBUI.scale(6))
+        }
+        val cell = JBUI.scale(26)
+        for (emoji in ChatEmoji.list) {
+            val btn = JButton(ChatEmoji.icon(emoji, JBUI.scale(22))).apply {
+                preferredSize = JBUI.size(cell, cell)
+                minimumSize = preferredSize
+                maximumSize = preferredSize
+                isContentAreaFilled = false
+                isBorderPainted = false
+                isFocusPainted = false
+                isFocusable = false
+                isOpaque = false
+                margin = Insets(0, 0, 0, 0)
+                border = BorderFactory.createEmptyBorder()
+                cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                toolTipText = emoji
+                addActionListener { input.insertEmoji(emoji) }
+            }
+            grid.add(btn)
+        }
+        val rows = minOf(8, (ChatEmoji.list.size + cols - 1) / cols)
+        val scroll = JBScrollPane(grid).apply {
+            border = BorderFactory.createEmptyBorder()
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+            verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = JBUI.scale(26)
+            preferredSize = Dimension(JBUI.scale(cols * (26 + 2) + 16), JBUI.scale(rows * (26 + 2) + 14))
+            viewport.background = CARD_BG
+        }
+        return JPanel(BorderLayout()).apply {
+            isOpaque = true
+            isVisible = false
+            background = CARD_BG
+            border = BorderFactory.createLineBorder(INPUT_BORDER, 1)
+            add(scroll, BorderLayout.CENTER)
+        }
+    }
+
+    private fun installEmojiOutsideListener() {
+        if (emojiOutsideListener != null) return
+        val listener = AWTEventListener { ev ->
+            if (ev !is MouseEvent || ev.id != MouseEvent.MOUSE_PRESSED) return@AWTEventListener
+            val panel = emojiPanel ?: return@AWTEventListener
+            if (!panel.isVisible) return@AWTEventListener
+            val src = ev.component ?: return@AWTEventListener
+            if (SwingUtilities.isDescendingFrom(src, panel)) return@AWTEventListener
+            if (SwingUtilities.isDescendingFrom(src, emojiBtn)) return@AWTEventListener
+            hideEmojiPicker()
+        }
+        emojiOutsideListener = listener
+        try {
+            Toolkit.getDefaultToolkit().addAWTEventListener(listener, AWTEvent.MOUSE_EVENT_MASK)
+        } catch (_: Exception) {
+            emojiOutsideListener = null
+        }
+    }
+
+    private fun uninstallEmojiOutsideListener() {
+        val listener = emojiOutsideListener ?: return
+        emojiOutsideListener = null
+        try {
+            Toolkit.getDefaultToolkit().removeAWTEventListener(listener)
+        } catch (_: Exception) {
+        }
+    }
+
     // ── 语言 ──
 
     override fun onLanguageChanged() {
@@ -899,41 +1247,10 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
 
     fun dispose() {
         stopRunning()
+        hideEmojiPicker()
+        uninstallEmojiOutsideListener()
         state.removeLanguageListener(this)
         ChatService.removeConfigListener(configListener)
-    }
-
-    // ── 输入框（空文本时绘制占位/倒计时） ──
-
-    private class ChatInput : JTextArea(3, 24) {
-        var placeholder: String = ""
-
-        init {
-            lineWrap = true
-            wrapStyleWord = true
-            font = font.deriveFont(font.size + 1f)
-            foreground = TEXT_FG
-            caretColor = TEXT_FG
-            background = CARD_BG
-            border = BorderFactory.createEmptyBorder(
-                JBUI.scale(2), JBUI.scale(2), JBUI.scale(2), JBUI.scale(2))
-        }
-
-        override fun paintComponent(g: Graphics) {
-            super.paintComponent(g)
-            if (text.isEmpty() && placeholder.isNotEmpty()) {
-                val g2 = g.create() as Graphics2D
-                try {
-                    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                    g2.color = HINT_FG
-                    g2.font = font
-                    val fm = g2.fontMetrics
-                    g2.drawString(placeholder, insets.left + JBUI.scale(6), insets.top + fm.ascent + JBUI.scale(2))
-                } finally {
-                    g2.dispose()
-                }
-            }
-        }
     }
 
     // ── 单条消息 ──
@@ -944,13 +1261,25 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         avatarSeed: String,
         showAvatar: Boolean,
         showMeta: Boolean,
-        initialMaxWidth: Int
+        initialMaxWidth: Int,
+        myUsername: String,
+        private val onCopied: () -> Unit,
+        private val onRecall: (() -> Unit)? = null
     ) : JPanel(BorderLayout()) {
 
-        private val textLabel = JLabel().apply {
-            foreground = if (mine) MINE_FG else TEXT_FG
-            verticalAlignment = SwingConstants.TOP
-        }
+        private val baseFont: Font = UIManager.getFont("Label.font") ?: Font("SansSerif", Font.PLAIN, 13)
+        private val contentView = ChatMessageView(
+            content = message.content,
+            images = message.images,
+            myUsername = myUsername,
+            mine = mine,
+            maxWidth = textLimit(initialMaxWidth),
+            baseFont = baseFont,
+            onResize = { onContentResized() },
+            onCopied = onCopied,
+            recallDeadline = if (onRecall != null) message.createdAt + RECALL_WINDOW_MS else 0L,
+            onRecall = onRecall
+        )
         private val bubble = BubblePanel(mine)
         private var maxWidth = initialMaxWidth
 
@@ -978,7 +1307,7 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                     val label = if (mine) formatTime(message.createdAt)
                                 else "${message.username} · ${formatTime(message.createdAt)}"
                     add(JLabel(label).apply {
-                        font = font.deriveFont(font.size - 2f)
+                        font = baseFont.deriveFont(baseFont.size - 2f)
                         foreground = HINT_FG
                         alignmentX = if (mine) Component.RIGHT_ALIGNMENT else Component.LEFT_ALIGNMENT
                     })
@@ -996,18 +1325,19 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                     JBUI.Borders.empty(JBUI.scale(5), JBUI.scale(10))
                 )
             }
-            bubble.add(textLabel, BorderLayout.CENTER)
+            bubble.add(contentView, BorderLayout.CENTER)
 
-            // 整行只占内容宽度并贴左/贴右，气泡随文本自然收缩
+            // 整行只占内容宽度并贴左/贴右，气泡随内容自然收缩
             val side = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
                 isOpaque = false
                 if (mine) { add(content, BorderLayout.CENTER); add(avatar, BorderLayout.EAST) }
                 else { add(avatar, BorderLayout.WEST); add(content, BorderLayout.CENTER) }
             }
             add(side, if (mine) BorderLayout.EAST else BorderLayout.WEST)
-
-            applyText()
         }
+
+        private fun textLimit(px: Int): Int =
+            (px - JBUI.scale(32 + 8) - JBUI.scale(22)).coerceAtLeast(JBUI.scale(96))
 
         /** 整行铺满列表宽度供左右对齐，但高度锁死为首选高度，避免 BoxLayout 纵向拉伸 */
         override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
@@ -1015,54 +1345,22 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         fun setMaxWidth(px: Int) {
             if (px == maxWidth) return
             maxWidth = px
-            applyText()
+            contentView.setMaxWidth(textLimit(px))
             revalidate()
             repaint()
         }
 
-        /**
-         * 按文本实际宽度决定是否换行：短消息自然包裹（不拉满整行），
-         * 超过上限才固定宽度换行，与微信气泡一致。
-         * 中文不能依赖 HTML 的 width 断行（Swing 会按整段不可断词撑开），
-         * 这里用 FontMetrics 逐字测量后插入 <br>。
-         */
-        private fun applyText() {
-            val fm = textLabel.getFontMetrics(textLabel.font)
-            val textMax = (maxWidth - JBUI.scale(32 + 8) - JBUI.scale(22))
-                .coerceAtLeast(JBUI.scale(96))
-            textLabel.text = "<html>${wrapHtml(message.content, fm, textMax)}</html>"
-        }
-
-        private fun wrapHtml(text: String, fm: java.awt.FontMetrics, maxPx: Int): String {
-            val sb = StringBuilder(text.length + 16)
-            val paragraphs = text.split('\n')
-            paragraphs.forEachIndexed { pi, para ->
-                if (pi > 0) sb.append("<br>")
-                if (para.isEmpty()) return@forEachIndexed
-                var start = 0
-                while (start < para.length) {
-                    var end = start
-                    var lastSpace = -1
-                    var width = 0
-                    while (end < para.length) {
-                        val cp = para.codePointAt(end)
-                        val next = end + Character.charCount(cp)
-                        val w = fm.stringWidth(para.substring(end, next))
-                        if (width + w > maxPx && end > start) break
-                        width += w
-                        if (cp == ' '.code) lastSpace = end
-                        end = next
-                        if (width > maxPx) break
-                    }
-                    // 英文尽量在空格处断行，避免把单词拦腰截断
-                    var cut = end
-                    if (cut < para.length && lastSpace > start && end - lastSpace <= 12) cut = lastSpace + 1
-                    sb.append(escapeHtml(para.substring(start, cut)))
-                    start = cut
-                    if (start < para.length) sb.append("<br>")
+        /** 图片异步加载完成后内容高度变化，通知列表重新布局 */
+        private fun onContentResized() {
+            SwingUtilities.invokeLater {
+                revalidate()
+                var p = parent
+                repeat(3) {
+                    p?.revalidate()
+                    p = p?.parent
                 }
+                repaint()
             }
-            return sb.toString()
         }
     }
 
@@ -1127,6 +1425,21 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
             alignmentX = Component.LEFT_ALIGNMENT
             border = JBUI.Borders.empty(JBUI.scale(5), 0)
             add(DayLabel(text))
+        }
+
+        override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
+    }
+
+    /** 撤回提示行：整行居中浅色小字，占据原消息位置 */
+    private class RecallRow(text: String) : JPanel(FlowLayout(FlowLayout.CENTER, 0, 0)) {
+        init {
+            isOpaque = false
+            alignmentX = Component.LEFT_ALIGNMENT
+            border = JBUI.Borders.empty(JBUI.scale(3), 0)
+            add(JLabel(text).apply {
+                font = font.deriveFont(font.size - 2f)
+                foreground = HINT_FG
+            })
         }
 
         override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)

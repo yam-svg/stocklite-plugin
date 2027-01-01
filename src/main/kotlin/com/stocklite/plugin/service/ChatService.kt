@@ -7,6 +7,7 @@ import com.stocklite.plugin.util.L10n
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.Base64
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -51,7 +52,17 @@ object ChatService {
         val username: String,
         val avatarSeed: String,
         val content: String,
-        val createdAt: Long
+        val createdAt: Long,
+        /** 消息附带图片：按 content 中 [图片] 占位标记出现顺序一一对应 */
+        val images: List<ChatImage> = emptyList(),
+        /** 已被发送者撤回：正文与图片不再下发，仅保留发送时间、用户名用于原地展示撤回提示 */
+        val recalled: Boolean = false
+    )
+
+    data class ChatImage(
+        val id: String,
+        val width: Int,
+        val height: Int
     )
 
     data class Snapshot(val config: ChatConfig, val messages: List<ChatMessage>)
@@ -68,6 +79,24 @@ object ChatService {
         object NoProfile : SendResult()
         data class Rejected(val code: String) : SendResult()
         data class Failed(val code: Int, val detail: String?) : SendResult()
+    }
+
+    sealed class RecallResult {
+        data class Ok(val message: ChatMessage) : RecallResult()
+        /** 超过 2 分钟撤回时限 */
+        object Expired : RecallResult()
+        /** 消息不存在或不是自己发出的 */
+        object NotFound : RecallResult()
+        data class Failed(val code: Int) : RecallResult()
+    }
+
+    sealed class UploadResult {
+        data class Ok(val image: ChatImage) : UploadResult()
+        data class Banned(val reason: String) : UploadResult()
+        data class Disabled(val reason: String) : UploadResult()
+        object NoProfile : UploadResult()
+        data class Rejected(val code: String) : UploadResult()
+        data class Failed(val code: Int) : UploadResult()
     }
 
     @Volatile private var cachedConfig: ChatConfig? = null
@@ -183,8 +212,8 @@ object ChatService {
     // ── 读取 ──
 
     /**
-     * 拉取固定快照（最近 50 条 + 当前配置）；服务端 5 秒 CDN 缓存。
-     * [fresh] 用于手动刷新：带时间戳参数绕过 CDN，立即读到后台刚隐藏/新增的消息。
+     * 拉取固定快照（最近 50 条 + 当前配置）；服务自建后实时读取，无缓存。
+     * [fresh] 保留时间戳参数，兼容旧部署的缓存穿透语义。
      */
     fun fetchSnapshot(fresh: Boolean = false): Snapshot? {
         val base = baseUrl() ?: return null
@@ -247,12 +276,19 @@ object ChatService {
 
     // ── 发送 ──
 
-    fun send(content: String, clientMsgId: String = UUID.randomUUID().toString()): SendResult {
+    fun send(
+        content: String,
+        clientMsgId: String = UUID.randomUUID().toString(),
+        imageIds: List<String> = emptyList()
+    ): SendResult {
         val base = baseUrl() ?: return SendResult.Failed(-1, null)
-        val payload = JSONObject()
+        val json = JSONObject()
             .put("content", content)
             .put("client_msg_id", clientMsgId)
-            .toString()
+        if (imageIds.isNotEmpty()) {
+            json.put("image_ids", JSONArray().also { arr -> imageIds.forEach { arr.put(it) } })
+        }
+        val payload = json.toString()
         val (code, body) = HttpUtil.post(
             "$base$CHAT_PATH/send", payload, timeoutMs = 15_000,
             label = "chat-send", headers = authHeaders()
@@ -294,6 +330,112 @@ object ChatService {
             code == 400 && obj?.optString("error") == "no_profile" -> SendResult.NoProfile
             code == 422 -> SendResult.Rejected(obj?.optString("error") ?: "")
             else -> SendResult.Failed(code, body)
+        }
+    }
+
+    /**
+     * 撤回自己发出的消息（服务端限制发送后 2 分钟内）。
+     * 成功后返回服务端确认的撤回占位消息，客户端用它原地替换。
+     */
+    fun recallMessage(id: String): RecallResult {
+        val base = baseUrl() ?: return RecallResult.Failed(-1)
+        val payload = JSONObject().put("id", id).toString()
+        val (code, body) = HttpUtil.post(
+            "$base$CHAT_PATH/recall", payload, timeoutMs = 15_000,
+            label = "chat-recall", headers = authHeaders()
+        )
+        val obj = try {
+            if (body.isNullOrBlank()) null else JSONObject(body)
+        } catch (_: Exception) {
+            null
+        }
+        return when {
+            code in 200..299 -> {
+                val msg = obj?.optJSONObject("message")?.let { parseMessage(it) }
+                if (msg != null) RecallResult.Ok(msg) else RecallResult.Failed(code)
+            }
+            code == 422 && obj?.optString("error") == "expired" -> RecallResult.Expired
+            code == 404 -> RecallResult.NotFound
+            else -> RecallResult.Failed(code)
+        }
+    }
+
+    /**
+     * 上传聊天图片（PNG / JPEG，≤512KB），返回服务端图片 id。
+     * 上传成功后再随消息发送 image_ids；旧版服务端无此接口，会返回 Failed(404)。
+     */
+    fun uploadImage(bytes: ByteArray, mime: String, width: Int, height: Int): UploadResult {
+        val base = baseUrl() ?: return UploadResult.Failed(-1)
+        val payload = JSONObject()
+            .put("data", Base64.getEncoder().encodeToString(bytes))
+            .put("mime", mime)
+            .put("width", width)
+            .put("height", height)
+            .toString()
+        val (code, body) = HttpUtil.post(
+            "$base$CHAT_PATH/image", payload, timeoutMs = 20_000,
+            label = "chat-image-upload", headers = authHeaders(), silent = true
+        )
+        if (code !in 200..299) {
+            // 上传失败才记录到 API 日志，便于排查格式/大小/限流问题（成功不刷日志）
+            runCatching {
+                ApiLogger.log("chat-image-upload", "POST", "$base$CHAT_PATH/image", null, null,
+                    false, code, 0, body)
+            }
+        }
+        val obj = try {
+            if (body.isNullOrBlank()) null else JSONObject(body)
+        } catch (_: Exception) {
+            null
+        }
+        return when {
+            code in 200..299 -> {
+                val img = obj?.optJSONObject("image")
+                val id = img?.optString("id").orEmpty()
+                if (id.isBlank()) UploadResult.Failed(code)
+                else UploadResult.Ok(
+                    ChatImage(id, img?.optInt("width", width) ?: width, img?.optInt("height", height) ?: height)
+                )
+            }
+            code == 403 -> when (obj?.optString("error")) {
+                "chat_disabled" -> UploadResult.Disabled(obj.optString("reason") ?: "")
+                "banned" -> UploadResult.Banned(obj.optString("reason") ?: "")
+                else -> UploadResult.Failed(code)
+            }
+            code == 400 && obj?.optString("error") == "no_profile" -> UploadResult.NoProfile
+            code == 422 -> UploadResult.Rejected(obj?.optString("error") ?: "")
+            code == 429 -> UploadResult.Rejected("too_many_images")
+            else -> UploadResult.Failed(code)
+        }
+    }
+
+    /** 下载聊天图片原始字节；失败返回 null */
+    fun fetchImageBytes(id: String): ByteArray? {
+        val base = baseUrl() ?: return null
+        return HttpUtil.getBytes(
+            "$base$CHAT_PATH/image?id=${URLEncoder.encode(id, "UTF-8")}",
+            timeoutMs = 15_000, label = "chat-image", headers = authHeaders(), silent = true
+        )
+    }
+
+    /** 最近 7 天活跃成员用户名（@ 候选用）；失败返回 null，调用方可退回本地已知用户名 */
+    fun fetchUsers(): List<String>? {
+        val base = baseUrl() ?: return null
+        val (code, body) = HttpUtil.getWithStatus(
+            "$base$CHAT_PATH/users", label = "chat-users",
+            headers = authHeaders(), silent = true
+        )
+        if (code != 200 || body.isNullOrBlank()) return null
+        return try {
+            val arr = JSONObject(body).optJSONArray("users") ?: return emptyList()
+            val out = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val name = arr.optString(i).trim()
+                if (name.isNotEmpty()) out.add(name)
+            }
+            out
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -355,8 +497,22 @@ object ChatService {
         username = o.optString("username").ifBlank { L10n.chatFallbackName },
         avatarSeed = o.optString("avatar_seed"),
         content = o.optString("content"),
-        createdAt = parseTime(o.optString("created_at"))
+        createdAt = parseTime(o.optString("created_at")),
+        recalled = o.optBoolean("recalled", false),
+        images = if (o.optBoolean("recalled", false)) emptyList() else parseImages(o.optJSONArray("images"))
     )
+
+    private fun parseImages(arr: JSONArray?): List<ChatImage> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<ChatImage>(arr.length())
+        for (i in 0 until arr.length()) {
+            val img = arr.optJSONObject(i) ?: continue
+            val id = img.optString("id")
+            if (id.isBlank()) continue
+            out.add(ChatImage(id, img.optInt("width", 0), img.optInt("height", 0)))
+        }
+        return out
+    }
 
     private fun parseTime(raw: String): Long = try {
         OffsetDateTime.parse(raw).toInstant().toEpochMilli()

@@ -9,6 +9,10 @@ object L10n {
 
     private fun s(zh: String, en: String) = if (isEn()) en else zh
 
+    /** 当前是否 macOS：仅用于展示平台相关快捷键文案 */
+    private fun isMac(): Boolean =
+        System.getProperty("os.name").orEmpty().lowercase().contains("mac")
+
     val tabUsMarket     get() = s("美股板块", "US Sectors")
     val tabApiLog       get() = s("日志", "Logs")
     val tabStock       get() = s("股票", "Stocks")
@@ -1287,8 +1291,8 @@ object L10n {
     // ── 聊天室 ──
     val tabChat          get() = s("聊天", "Chat")
     val settingsChatPanel get() = s(
-        "显示聊天标签页（纯文本公共聊天；开启前需阅读并同意协议）",
-        "Show Chat tab (plain-text public chat; agreement required)")
+        "显示聊天标签页（公共聊天，支持文字、表情与图片；开启前需阅读并同意协议）",
+        "Show Chat tab (public chat with text, emoji and images; agreement required)")
     val settingsChatMessageNotify get() = s(
         "有聊天新消息时闪烁工具窗口图标提醒（类似 QQ，需保持聊天标签页开启）",
         "Flash the tool window icon for new chat messages (QQ-style; requires the Chat tab)")
@@ -1312,13 +1316,36 @@ object L10n {
         else s("你已被限制发言：$reason", "You are restricted from posting: $reason")
     val chatPlaceholder  get() = s("说点什么…", "Type a message…")
     val chatSendHint     get() = s("Enter 发送 · Shift+Enter 换行", "Enter to send · Shift+Enter for new line")
+    val chatEmojiButton  get() = s("表情", "Emoji")
+    val chatPasteHint    get() = if (isMac())
+        s("支持 ⌘V 粘贴截图或图片", "⌘V to paste screenshots or images")
+    else
+        s("支持 Ctrl+V 粘贴截图或图片", "Ctrl+V to paste screenshots or images")
+    val chatTooManyImages get() = s("单条消息最多发送 9 张图片", "Up to 9 images per message")
+    val chatImageUploadFailed get() = s("图片发送失败，请重试", "Failed to send image, please retry")
+    val chatImageTooLarge get() = s("图片过大，请换一张", "Image too large, please try another")
+    val chatImageRejected get() = s("图片格式不支持或内容异常", "Unsupported image or invalid content")
+    val chatImageDailyLimit get() = s("今日图片发送数量已达上限", "Daily image upload limit reached")
+    val chatImageLoading get() = s("图片加载中…", "Loading image…")
+    val chatImageFailed  get() = s("图片加载失败，点击重试", "Image failed to load — click to retry")
+    val chatCopy         get() = s("复制", "Copy")
+    val chatCopyAll      get() = s("复制整条消息", "Copy whole message")
+    val chatCopied       get() = s("已复制到剪贴板", "Copied to clipboard")
+    val chatRecall       get() = s("撤回", "Recall")
+    val chatRecalling    get() = s("正在撤回…", "Recalling…")
+    val chatRecallDone   get() = s("已撤回", "Message recalled")
+    val chatRecallMine   get() = s("你撤回了一条消息", "You recalled a message")
+    fun chatRecallOther(name: String) = s("${name} 撤回了一条消息", "$name recalled a message")
+    val chatRecallExpired get() = s("超过 2 分钟，无法撤回", "Can't recall after 2 minutes")
+    val chatRecallFailed get() = s("撤回失败，请稍后重试", "Failed to recall, please retry")
+    val chatMentionEmpty get() = s("暂无可提及的用户", "No users to mention")
     fun chatCountdown(sec: Int) = s("请稍候，${sec}s 后可发送", "Wait ${sec}s before sending")
     fun chatCharCount(cur: Int, max: Int) = "$cur/$max"
     val chatNewMessages  get() = s("有新消息 ↓", "New messages ↓")
     val chatLoadEarlier  get() = s("加载更早的消息", "Load earlier messages")
     val chatFallbackName get() = s("用户", "User")
-    val chatHeaderSubtitle get() = s("公共聊天 · 仅文本", "Public chat · text only")
-    val chatEmptyHint    get() = s("规则很简单：友善、纯文本、注意间隔", "Keep it friendly, text-only, and spaced out")
+    val chatHeaderSubtitle get() = s("公共聊天 · 文字 / 表情 / 图片", "Public chat · text, emoji & images")
+    val chatEmptyHint    get() = s("规则很简单：友善、注意间隔，支持粘贴图片和 @ 他人", "Keep it friendly, spaced out, paste images and @ mention others")
     val chatToday        get() = s("今天", "Today")
     val chatYesterday    get() = s("昨天", "Yesterday")
     val chatNoticeTitle  get() = s("聊天室使用协议与风险提示", "Chat Usage Agreement & Risk Notice")
@@ -1334,9 +1361,9 @@ object L10n {
     val chatNoticeVersionLabel get() = s("协议版本", "Agreement version")
     val chatNoticeText get() = s(
         """
-        聊天室为公共交流区，仅支持纯文本，请遵守以下约定：
+        聊天室为公共交流区，支持文字、表情与图片，请遵守以下约定：
         1. 禁止发布任何荐股、代客理财、代操盘、带单、收益承诺等内容；
-        2. 禁止拉群、添加微信/QQ/公众号，禁止发布二维码或任何站外联系方式；
+        2. 禁止拉群、添加微信/QQ/公众号，禁止发布二维码、任何站外联系方式或违规图片；
         3. 禁止发布广告、诈骗、违法、色情、暴力、侮辱诽谤及他人隐私信息；
         4. 聊天室内容由用户发布，不代表插件作者观点，不构成任何投资建议；
         5. 违规内容将被删除，相关身份可能被禁言或封禁；
@@ -1344,9 +1371,9 @@ object L10n {
         7. 两次发言之间至少间隔 5 秒，请勿刷屏。
         """.trimIndent(),
         """
-        This chat is a public channel for plain text only. By continuing you agree:
+        This chat is a public channel supporting text, emoji and images. By continuing you agree:
         1. No stock recommendations, paid portfolio management, trade calls, or profit promises;
-        2. No group invites, WeChat/QQ/official-account IDs, QR codes, or off-platform contacts;
+        2. No group invites, WeChat/QQ/official-account IDs, QR codes, off-platform contacts, or inappropriate images;
         3. No ads, fraud, illegal, sexual, violent, defamatory, or private content;
         4. Messages are posted by users and do not represent the developer, nor constitute investment advice;
         5. Violating messages will be removed and the identity may be muted or banned;
