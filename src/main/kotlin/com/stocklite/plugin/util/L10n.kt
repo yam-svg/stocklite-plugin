@@ -38,6 +38,25 @@ object L10n {
     val sectorNoMatch  get() = s("无匹配板块", "No matching sectors")
     val sectorRefreshing get() = s("更新中…", "refreshing…")
     val sectorFallbackSource get() = s("腾讯备源", "Tencent fallback")
+    /** 缓存兜底与失败诊断（状态栏 / 空态 tooltip） */
+    fun sectorCachedRetrying(hhmm: String) =
+        s("展示缓存 $hhmm · 重试中", "Showing cache $hhmm · retrying")
+    val sectorCachedTip get() = s("本轮两源均未返回新数据，当前展示上次成功获取的缓存；点击刷新可立即重试",
+        "Both sources failed this round; showing the last cached data. Click Refresh to retry now")
+    val sectorProxyHint get() = s("可配置 IDE HTTP 代理后重试", "Try configuring an IDE HTTP proxy")
+    val sectorFailureTip get() = s("若持续失败，请检查网络或在 Settings → Appearance & Behavior → System Settings → HTTP Proxy 配置代理；详情见「日志」标签页",
+        "If this persists, check your network or configure an IDE HTTP proxy (Settings → Appearance & Behavior → System Settings → HTTP Proxy); see the Logs tab for details")
+    val sectorCoolingDown get() = s("冷却中", "cooling down")
+    fun sectorErrorReason(em: String, tx: String) =
+        s("东财：$em；腾讯：$tx", "EM: $em; Tencent: $tx")
+    fun sectorErrorKind(kind: String) = when (kind) {
+        "DNS"     -> s("域名解析失败", "DNS failure")
+        "TIMEOUT" -> s("超时", "timeout")
+        "SSL"     -> s("SSL 握手失败", "SSL failure")
+        "REFUSED" -> s("连接被拒", "connection refused")
+        "IO"      -> s("网络中断", "I/O error")
+        else      -> s("请求失败", "request failed")
+    }
     // 板块成分股明细（点击上涨/下跌家数展开）
     val sectorMemberLoading get() = s("成分股加载中…", "Loading constituents…")
     val sectorMemberFailed get() = s("成分股获取失败", "Failed to load constituents")
@@ -1006,6 +1025,7 @@ object L10n {
         "future.kline"  -> s("期货K线", "Futures K-line")
         "crypto.spot"   -> s("加密现货", "Crypto spot")
         "global.index"  -> s("全球指数", "Global indices")
+        "sector.list"   -> s("板块行情", "Sector list")
         else            -> scope
     }
     /**

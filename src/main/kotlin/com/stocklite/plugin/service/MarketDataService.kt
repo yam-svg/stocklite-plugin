@@ -3041,6 +3041,43 @@ object MarketDataService {
 
     // ── A股板块行情（行业/概念/地域全量列表，东财 clist 主源 + 腾讯板块排行备源） ──
 
+    private const val EM_SECTOR_LIST_API = "https://push2.eastmoney.com/api/qt/clist/get"
+    private const val TX_SECTOR_LIST_API = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/pt/getRank"
+    private const val EM_SECTOR_FIELDS = "f2,f3,f8,f12,f14,f62,f104,f105,f128,f136,f140,f141"
+    private const val EM_SECTOR_PAGE_SIZE = 100
+    private const val TX_SECTOR_PAGE_SIZE = 200
+
+    private fun emSectorListUrl(fsT: Int, page: Int) =
+        "$EM_SECTOR_LIST_API?pn=$page&pz=$EM_SECTOR_PAGE_SIZE&po=1&np=1&fltt=2&invt=2" +
+            "&fid=f3&fs=m:90+t:$fsT&fields=$EM_SECTOR_FIELDS"
+
+    private fun txSectorBoardType(fsT: Int): String? = when (fsT) {
+        1 -> "dy"
+        2 -> "hy2"
+        3 -> "gn"
+        else -> null
+    }
+
+    private fun txSectorListUrl(fsT: Int, offset: Int): String? =
+        txSectorBoardType(fsT)?.let {
+            "$TX_SECTOR_LIST_API?board_type=$it&sort_type=price&direct=down" +
+                "&offset=$offset&count=$TX_SECTOR_PAGE_SIZE"
+        }
+
+    /**
+     * 板块列表两源的探测端点，供连通性弹窗复用：与真实取数同一 URL / Referer / 数据判定，
+     * 以东财行业 (t:2) / 腾讯细分行业 (hy2) 首屏为代表。
+     */
+    internal fun sectorProbeTargets(): Map<String, DataSourceHealthService.ProbeTarget> = mapOf(
+        "em" to DataSourceHealthService.ProbeTarget(
+            emSectorListUrl(2, 1), referer = "https://data.eastmoney.com/",
+            dataMarker = "\"diff\":[", attempts = 2
+        ),
+        "tencent" to DataSourceHealthService.ProbeTarget(
+            txSectorListUrl(2, 0) ?: "", dataMarker = "\"rank_list\":[", attempts = 2
+        )
+    )
+
     /** 板块数据源：东财 BK 代码与详情页，腾讯备源在部分网络下东财 clist 被整段拒答时启用 */
     enum class SectorSource { EM, TX }
 
@@ -3077,9 +3114,27 @@ object MarketDataService {
         3 to StaleCache<List<AStockSector>>(sectorListTtl.first, sectorListTtl.second)
     )
 
-    /** 东财板块整段失败后的冷却期：期间直接走腾讯备源，避免每轮刷新都空等重试 */
-    private const val EM_SECTOR_COOLDOWN_MS = 10 * 60_000L
+    /** 板块列表专用短超时（与连通性探测同 5s）：避免两源全失败时单轮等待超过面板 60s 刷新周期 */
+    private const val SECTOR_LIST_TIMEOUT_MS = 5_000
+    /** 东财超过该时长仍未返回时补发腾讯并发竞速；东财正常更快，故常规情况不会额外请求腾讯 */
+    private const val SECTOR_TX_RACE_DELAY_MS = 1_500L
+    /** 东财连续失败的动态退避阶梯，成功清零 */
+    private val EM_SECTOR_BACKOFF_MS = longArrayOf(30_000L, 60_000L, 120_000L, 300_000L)
+    /** 两源全失败时只保留极短冷却，保证下轮定时/手动刷新能尽快双源重试 */
+    private const val EM_SECTOR_ALL_FAIL_RETRY_MS = 3_000L
     @Volatile private var emSectorRetryAt = 0L
+    @Volatile private var emSectorFailStreak = 0
+    /** 最近一轮取数失败摘要（含两源错误分类），供界面 tooltip 排查 */
+    @Volatile private var lastSectorFailureReason: String? = null
+
+    /** 板块取数结果：区分「新数据」「失败沿用缓存」与「彻底无数据」 */
+    data class SectorQuoteResult(
+        val list: List<AStockSector>?,
+        val cached: Boolean = false,
+        /** 缓存最后一次成功获取的时间戳（毫秒），仅 cached=true 时有效 */
+        val cachedAt: Long = 0L,
+        val failureReason: String? = null
+    )
 
     /** 已缓存的板块列表（不论新鲜度，不触发网络）。用于切换分类时立即出旧数据 */
     fun getSectorQuotesCached(fsT: Int): List<AStockSector>? = sectorListCaches[fsT]?.peek()
@@ -3089,22 +3144,113 @@ object MarketDataService {
      * @param force 用户手动刷新：忽略新鲜度强制重取
      */
     fun getSectorQuotes(fsT: Int, force: Boolean = false): List<AStockSector>? =
-        sectorListCaches[fsT]?.getOrFetch(force) { fetchSectorList(fsT) }
+        getSectorQuotesResult(fsT, force).list
 
-    /** 东财失败（整段拒答）时冷却期内直接走腾讯，其余情况以东财为主 */
-    private fun fetchSectorList(fsT: Int): List<AStockSector>? {
+    /** 与 [getSectorQuotes] 同源，但额外返回缓存/失败诊断信息供面板区分展示 */
+    fun getSectorQuotesResult(fsT: Int, force: Boolean = false): SectorQuoteResult {
+        val cache = sectorListCaches[fsT] ?: return SectorQuoteResult(null)
+        val old = cache.peek()
+        val list = cache.getOrFetch(force) { fetchSectorList(fsT) }
+        // StaleCache 失败时返回原引用；成功时 fetch 返回新建列表，用引用相等即可判断是否沿用旧值
+        val cached = list != null && old != null && list === old
+        return SectorQuoteResult(
+            list = list,
+            cached = cached,
+            cachedAt = if (cached) cache.lastSuccessTime else 0L,
+            failureReason = if (cached || list == null) lastSectorFailureReason else null
+        )
+    }
+
+    /** 东财连续失败次数 → 退避时长（30s → 60s → 120s → 300s 封顶） */
+    internal fun sectorEmBackoffMs(failStreak: Int): Long =
+        EM_SECTOR_BACKOFF_MS[(failStreak - 1).coerceIn(0, EM_SECTOR_BACKOFF_MS.lastIndex)]
+
+    private fun sectorErrorLabel(kind: HttpUtil.ProbeErrorKind): String =
+        L10n.sectorErrorKind(if (kind == HttpUtil.ProbeErrorKind.NONE) "OTHER" else kind.name)
+
+    /** 某源胜出：清零失败原因并打点实际生效源 */
+    private fun completeSectorFetch(source: String, list: List<AStockSector>, emConfirmedFailed: Boolean): List<AStockSector> {
         val now = System.currentTimeMillis()
-        if (now >= emSectorRetryAt) {
-            val em = fetchEastmoneySectorList(fsT)
-            if (em != null) {
-                emSectorRetryAt = 0
-                return em
-            }
-            // 线程中断（插件卸载/面板销毁）不算接口故障，不触发冷却
-            if (Thread.currentThread().isInterrupted) return null
-            emSectorRetryAt = now + EM_SECTOR_COOLDOWN_MS
+        if (source == "em") {
+            emSectorRetryAt = 0
+            emSectorFailStreak = 0
+        } else {
+            // 东财明确失败才计入连续失败阶梯；仅是慢于腾讯则短冷却，不误伤退避计数
+            emSectorFailStreak = if (emConfirmedFailed) emSectorFailStreak + 1 else 0
+            emSectorRetryAt = now + if (emConfirmedFailed)
+                sectorEmBackoffMs(emSectorFailStreak) else EM_SECTOR_BACKOFF_MS.first()
         }
-        return fetchTencentSectorList(fsT)
+        lastSectorFailureReason = null
+        markSource(Scopes.SECTOR_LIST, source)
+        return list
+    }
+
+    /** 两源均无有效结果：记录原因并缩短东财冷却，下轮双源一并重试 */
+    private fun failSectorFetch(emReason: String, txReason: String): List<AStockSector>? {
+        if (Thread.currentThread().isInterrupted) return null
+        emSectorFailStreak++
+        emSectorRetryAt = System.currentTimeMillis() + EM_SECTOR_ALL_FAIL_RETRY_MS
+        lastSectorFailureReason = L10n.sectorErrorReason(emReason, txReason)
+        return null
+    }
+
+    /**
+     * 板块全量行情取数：东财为主源，腾讯为备源/竞速源。
+     * 东财冷却期内直走腾讯；否则并发竞速——东财优先，超过 1.5s 未返回即补发腾讯，
+     * 谁先返回有效列表用谁并取消在途另一路；两源全失败时缩短冷却以便下轮恢复。
+     */
+    private fun fetchSectorList(fsT: Int): List<AStockSector>? {
+        if (System.currentTimeMillis() < emSectorRetryAt) {
+            val txKind = java.util.concurrent.atomic.AtomicReference(HttpUtil.ProbeErrorKind.NONE)
+            val tx = fetchTencentSectorList(fsT, onFail = { txKind.set(it) })
+            if (tx != null) return completeSectorFetch("tencent", tx, emConfirmedFailed = false)
+            return failSectorFetch(L10n.sectorCoolingDown, sectorErrorLabel(txKind.get()))
+        }
+
+        val emOk = java.util.concurrent.atomic.AtomicBoolean(false)
+        val emKind = java.util.concurrent.atomic.AtomicReference(HttpUtil.ProbeErrorKind.NONE)
+        val txKind = java.util.concurrent.atomic.AtomicReference(HttpUtil.ProbeErrorKind.NONE)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+            Thread(r, "stocklite-sector-race").apply { isDaemon = true }
+        }
+        val emTask = pool.submit<List<AStockSector>?> {
+            fetchEastmoneySectorList(fsT, onFail = { emKind.set(it) }).also { if (it != null) emOk.set(true) }
+        }
+        val txTask = pool.submit<List<AStockSector>?> {
+            try { Thread.sleep(SECTOR_TX_RACE_DELAY_MS) } catch (_: InterruptedException) { return@submit null }
+            if (emOk.get()) return@submit null
+            fetchTencentSectorList(fsT, onFail = { txKind.set(it) })
+        }
+        try {
+            var emList: List<AStockSector>? = null
+            var txList: List<AStockSector>? = null
+            while (true) {
+                if (emList == null && emTask.isDone) emList = runCatching { emTask.get() }.getOrNull()
+                if (txList == null && txTask.isDone) txList = runCatching { txTask.get() }.getOrNull()
+                when {
+                    emList != null -> {
+                        txTask.cancel(true)
+                        return completeSectorFetch("em", emList, emConfirmedFailed = false)
+                    }
+                    txList != null -> {
+                        emTask.cancel(true)
+                        val emFailed = emTask.isDone
+                        return completeSectorFetch("tencent", txList, emConfirmedFailed = emFailed)
+                    }
+                    emTask.isDone && txTask.isDone -> break
+                    else -> Thread.sleep(100)
+                }
+            }
+            return failSectorFetch(sectorErrorLabel(emKind.get()), sectorErrorLabel(txKind.get()))
+        } catch (e: InterruptedException) {
+            // 插件卸载/面板销毁：不当作接口故障，不触发冷却
+            Thread.currentThread().interrupt()
+            return null
+        } finally {
+            emTask.cancel(true)
+            txTask.cancel(true)
+            pool.shutdownNow()
+        }
     }
 
     /**
@@ -3113,17 +3259,20 @@ object MarketDataService {
      * 首屏页拿到 total 后，其余页并发抓取（3 路），每页失败间隔 0.8 秒重试一次。
      * 中途断连时返回已取到的部分——接口按涨跌幅降序返回，已取部分即板块榜头部。
      */
-    private fun fetchEastmoneySectorList(fsT: Int): List<AStockSector>? {
-        val fields = "f2,f3,f8,f12,f14,f62,f104,f105,f128,f136,f140,f141"
-        val pageSize = 100
+    private fun fetchEastmoneySectorList(
+        fsT: Int,
+        onFail: ((HttpUtil.ProbeErrorKind) -> Unit)? = null
+    ): List<AStockSector>? {
+        val pageSize = EM_SECTOR_PAGE_SIZE
 
         fun fetchPage(page: Int): JSONObject? {
-            val url = "https://push2.eastmoney.com/api/qt/clist/get" +
-                "?pn=$page&pz=$pageSize&po=1&np=1&fltt=2&invt=2&fid=f3&fs=m:90+t:$fsT&fields=$fields"
-            var raw = HttpUtil.get(url, referer = "https://data.eastmoney.com/", label = "板块行情")
+            val url = emSectorListUrl(fsT, page)
+            var raw = HttpUtil.get(url, referer = "https://data.eastmoney.com/",
+                label = "板块行情", timeoutMs = SECTOR_LIST_TIMEOUT_MS)
             if (raw == null) {
-                if (runCatching { Thread.sleep(800) }.isFailure) return null
-                raw = HttpUtil.get(url, referer = "https://data.eastmoney.com/", label = "板块行情")
+                if (runCatching { Thread.sleep(500) }.isFailure) return null
+                raw = HttpUtil.get(url, referer = "https://data.eastmoney.com/",
+                    label = "板块行情", timeoutMs = SECTOR_LIST_TIMEOUT_MS, onFail = onFail)
             }
             return try { raw?.let { JSONObject(it).optJSONObject("data") } } catch (_: Exception) { null }
         }
@@ -3143,7 +3292,7 @@ object MarketDataService {
                     p to pool.submit<JSONObject?> { fetchPage(p) }
                 }
                 for ((_, f) in futures) {
-                    runCatching { f.get(20, java.util.concurrent.TimeUnit.SECONDS) }
+                    runCatching { f.get(25, java.util.concurrent.TimeUnit.SECONDS) }
                         .getOrNull()?.let { pages.add(it) }
                 }
             } finally {
@@ -3184,25 +3333,22 @@ object MarketDataService {
      * 字段：zxj 点位、zdf 涨跌幅、hsl 换手率、zljlr 主力净流入(万元)、
      *       zgb "上涨家数/总家数"、lzg 领涨股。
      */
-    private fun fetchTencentSectorList(fsT: Int): List<AStockSector>? {
-        val boardType = when (fsT) {
-            1 -> "dy"
-            2 -> "hy2"
-            3 -> "gn"
-            else -> return null
-        }
-        val pageSize = 200
+    private fun fetchTencentSectorList(
+        fsT: Int,
+        onFail: ((HttpUtil.ProbeErrorKind) -> Unit)? = null
+    ): List<AStockSector>? {
+        val pageSize = TX_SECTOR_PAGE_SIZE
         val result = ArrayList<AStockSector>()
         var total = Int.MAX_VALUE
         var offset = 0
         var failed = 0
         while (result.size < total && offset < 2000) {
-            val url = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/pt/getRank" +
-                "?board_type=$boardType&sort_type=price&direct=down&offset=$offset&count=$pageSize"
-            var raw = HttpUtil.get(url, label = "板块行情(腾讯)")
+            val url = txSectorListUrl(fsT, offset) ?: return null
+            var raw = HttpUtil.get(url, label = "板块行情(腾讯)", timeoutMs = SECTOR_LIST_TIMEOUT_MS)
             if (raw == null) {
-                if (runCatching { Thread.sleep(300) }.isFailure) break
-                raw = HttpUtil.get(url, label = "板块行情(腾讯)")
+                if (runCatching { Thread.sleep(200) }.isFailure) break
+                raw = HttpUtil.get(url, label = "板块行情(腾讯)",
+                    timeoutMs = SECTOR_LIST_TIMEOUT_MS, onFail = onFail)
             }
             val data = try { raw?.let { JSONObject(it).optJSONObject("data") } } catch (_: Exception) { null }
             val arr = data?.optJSONArray("rank_list")

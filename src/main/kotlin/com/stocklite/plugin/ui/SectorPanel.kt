@@ -29,8 +29,10 @@ import java.awt.datatransfer.StringSelection
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseMotionAdapter
+import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JComboBox
@@ -69,6 +71,14 @@ class SectorPanel : JPanel(BorderLayout()),
     private var pendingFetch = false
     private var pendingForce = false
     private var lastLoadFailed = false
+    /** 本轮两源均未取到新数据，但 StaleCache 仍有旧值撑住界面 */
+    private var cachedRetrying = false
+    private var cachedAtText: String? = null
+    private var lastFailureReason: String? = null
+    /** 手动刷新节流：连点不额外冲击可能已被限流的上游 */
+    private val manualRefreshMinIntervalMs = 3_000L
+    private var lastForceFetchAt = 0L
+    private val hhmmFormatter = DateTimeFormatter.ofPattern("HH:mm")
     private var panelActive = true
     private var refreshTimer: Timer? = null
     /** 当前表格展示的分类（categoryTs 值）：切换分类时不能继续展示旧分类数据 */
@@ -276,7 +286,7 @@ class SectorPanel : JPanel(BorderLayout()),
         state.addLanguageListener(this)
         state.addFeatureToggleListener(this)
 
-        refreshBtn = JButton(L10n.btnRefresh).apply { addActionListener { fetchAsync(force = true) } }
+        refreshBtn = JButton(L10n.btnRefresh).apply { addActionListener { requestManualRefresh() } }
         filterLabel = JLabel(L10n.sectorFilterHint).apply { font = font.deriveFont(11f) }
         categoryCombo.addActionListener {
             if (!updatingCombo && categoryCombo.selectedIndex >= 0) {
@@ -526,6 +536,14 @@ class SectorPanel : JPanel(BorderLayout()),
         }
     }
 
+    /** 刷新按钮入口：3 秒内连点不重复触发请求，避免加重上游限流 */
+    private fun requestManualRefresh() {
+        val now = System.currentTimeMillis()
+        if (now - lastForceFetchAt < manualRefreshMinIntervalMs) return
+        lastForceFetchAt = now
+        fetchAsync(force = true)
+    }
+
     fun fetchAsync(force: Boolean = false) {
         if (!panelActive) return
         if (fetching) {
@@ -537,11 +555,14 @@ class SectorPanel : JPanel(BorderLayout()),
         val seq = ++reqSeq
         fetching = true
         lastLoadFailed = false
+        cachedRetrying = false
+        cachedAtText = null
+        lastFailureReason = null
         // 切换分类：先把新分类的缓存（若有）铺上，旧分类数据不能继续挂在表里
         showCachedOrClear(fsT)
         renderStatus(refreshing = true)
         ApplicationManager.getApplication().executeOnPooledThread {
-            val list = MarketDataService.getSectorQuotes(fsT, force)
+            val result = MarketDataService.getSectorQuotesResult(fsT, force)
             SwingUtilities.invokeLater {
                 if (seq != reqSeq) {
                     // 已被更新的请求取代：不落结果，把在途标记交还给排队的那次
@@ -552,7 +573,7 @@ class SectorPanel : JPanel(BorderLayout()),
                     return@invokeLater
                 }
                 fetching = false
-                applyResult(fsT, list)
+                applyResult(fsT, result)
                 if (pendingFetch) {
                     pendingFetch = false
                     val f = pendingForce
@@ -574,8 +595,14 @@ class SectorPanel : JPanel(BorderLayout()),
         rebuildRows()
     }
 
-    private fun applyResult(fsT: Int, list: List<AStockSector>?) {
+    private fun applyResult(fsT: Int, result: MarketDataService.SectorQuoteResult) {
+        val list = result.list
         lastLoadFailed = list == null
+        cachedRetrying = result.cached
+        lastFailureReason = result.failureReason
+        cachedAtText = if (result.cached && result.cachedAt > 0)
+            Instant.ofEpochMilli(result.cachedAt).atZone(shZone).toLocalTime().format(hhmmFormatter)
+        else null
         if (list == null) {
             renderStatus(refreshing = false, failed = true)
         } else {
@@ -604,6 +631,11 @@ class SectorPanel : JPanel(BorderLayout()),
 
     private fun renderStatus(refreshing: Boolean, failed: Boolean = false) {
         when {
+            failed && cachedRetrying -> {
+                // 有缓存兜底：明确告知展示的是旧值而非实时数据
+                statusLabel.text = L10n.sectorCachedRetrying(cachedAtText ?: "--:--")
+                statusLabel.foreground = UiTheme.DIM_FG
+            }
             failed -> {
                 statusLabel.text = L10n.sectorLoadFailed
                 statusLabel.foreground = QuoteRenderer.negativeColor(state.colorScheme) ?: Color(0xE53935)
@@ -616,6 +648,13 @@ class SectorPanel : JPanel(BorderLayout()),
                 statusLabel.text = lastSummary ?: "--"
                 statusLabel.foreground = UiTheme.DIM_FG
             }
+        }
+        statusLabel.toolTipText = if (refreshing || (!failed && !cachedRetrying)) null else {
+            val tips = if (cachedRetrying)
+                listOf(L10n.sectorCachedTip, lastFailureReason)
+            else
+                listOf(lastFailureReason, L10n.sectorFailureTip)
+            tips.filterNotNull().filter { it.isNotEmpty() }.joinToString("\n")
         }
     }
 
@@ -631,7 +670,7 @@ class SectorPanel : JPanel(BorderLayout()),
         if (rows.isNotEmpty()) return
         table.emptyText.text = when {
             fetching              -> L10n.sectorLoading
-            lastLoadFailed        -> L10n.sectorLoadFailed
+            lastLoadFailed        -> "${L10n.sectorLoadFailed} · ${L10n.sectorProxyHint}"
             allSectors.isNotEmpty() -> L10n.sectorNoMatch
             else                  -> L10n.sectorEmpty
         }
@@ -726,7 +765,7 @@ class SectorPanel : JPanel(BorderLayout()),
         // 状态栏文案含语言相关部分，切换语言后按当前数据重算
         val time = lastUpdatedAt
         if (time != null && allSectors.isNotEmpty()) lastSummary = buildSummary(allSectors, time)
-        renderStatus(refreshing = fetching, failed = !fetching && lastLoadFailed)
+        renderStatus(refreshing = fetching, failed = !fetching && (lastLoadFailed || cachedRetrying))
         refreshEmptyText()
         revalidate(); repaint()
     }

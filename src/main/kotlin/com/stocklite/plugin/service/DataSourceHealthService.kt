@@ -24,10 +24,10 @@ object DataSourceHealthService {
     /** 真实成功信号的有效期：超过此时长没有行情流量，只能按探测结果推断"预计生效" */
     private const val USAGE_FRESH_MS = 300_000L
 
-    /** 并发上限：全局去重后约 19 个端点，一次并发跑完，不让用户等第二轮 */
-    private const val MAX_PARALLEL = 20
+    /** 并发上限：全局去重后约 21 个端点，一次并发跑完，不让用户等第二轮 */
+    private const val MAX_PARALLEL = 24
 
-    enum class Market { STOCK, FUND, FUTURE, CRYPTO, GLOBAL }
+    enum class Market { STOCK, FUND, FUTURE, CRYPTO, GLOBAL, SECTOR }
 
     /** 源在取数链里的位置，决定"预计生效"的推断顺序 */
     enum class Role { PRIMARY, BACKUP, FALLBACK, ONLY }
@@ -74,6 +74,7 @@ object DataSourceHealthService {
         const val FUTURE_KLINE   = "future.kline"
         const val CRYPTO_SPOT    = "crypto.spot"
         const val GLOBAL_INDEX   = "global.index"
+        const val SECTOR_LIST    = "sector.list"
     }
 
     /** @param id 与 L10n.netSourceName 的 key 对应 */
@@ -176,8 +177,11 @@ object DataSourceHealthService {
      */
     private fun defs(): List<SourceDef> {
         val global = MarketDataService.globalProbeTargets()
+        val sector = MarketDataService.sectorProbeTargets()
         fun g(id: String, role: Role) = SourceDef(id, Market.GLOBAL, Scopes.GLOBAL_INDEX, role,
             global[id] ?: ProbeTarget(""))
+        fun sec(id: String, role: Role) = SourceDef(id, Market.SECTOR, Scopes.SECTOR_LIST, role,
+            sector[id] ?: ProbeTarget(""))
 
         return buildList {
             // 股票：A股新浪主源、腾讯备源；港股/美股腾讯主源、新浪备源；同花顺自有指数单源
@@ -210,6 +214,10 @@ object DataSourceHealthService {
             add(g(MarketDataService.SRC_THS,     Role.PRIMARY))
             add(g(MarketDataService.SRC_TWSE,    Role.PRIMARY))
             add(g(MarketDataService.SRC_YAHOO,   Role.FALLBACK))
+
+            // 板块：东财 clist 主源，整段失败冷却 10 分钟后切腾讯板块排行备源
+            add(sec("em",      Role.PRIMARY))
+            add(sec("tencent", Role.BACKUP))
         }
     }
 

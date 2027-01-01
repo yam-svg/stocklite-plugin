@@ -18,16 +18,34 @@ object HttpUtil {
     private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     private const val TIMEOUT = 10_000
 
+    /** 失败原因分类回调：仅在整次 get（含 IPv6 兜底）彻底失败时回调一次，供调用方展示诊断信息 */
     fun get(url: String, referer: String? = null, charset: String = "UTF-8",
-            label: String? = null, silent: Boolean = false): String? {
-        val body = getHttp(url, referer, charset, label, silent)
+            label: String? = null, silent: Boolean = false, timeoutMs: Int = TIMEOUT,
+            onFail: ((ProbeErrorKind) -> Unit)? = null): String? {
+        var reported = false
+        val onFailOnce: (ProbeErrorKind) -> Unit = { kind ->
+            if (onFail != null && !reported) { reported = true; onFail(kind) }
+        }
+        val body = getHttp(url, referer, charset, label, silent, timeoutMs, onFailOnce)
         if (body != null) return body
         // 东财在部分网络下 IPv4 握手后被重置，而 IPv6 正常；Java 默认优先 IPv4，故失败后改走 IPv6 直连
-        return if (supportsIpv6Fallback(url)) getViaIpv6(url, referer, charset, label, silent) else null
+        val v6 = if (supportsIpv6Fallback(url)) getViaIpv6(url, referer, charset, label, silent, timeoutMs, onFailOnce) else null
+        if (v6 == null && onFail != null && !reported) onFail(ProbeErrorKind.OTHER)
+        return v6
+    }
+
+    private fun classifyError(e: Exception): ProbeErrorKind = when (e) {
+        is java.net.UnknownHostException -> ProbeErrorKind.DNS
+        is java.net.SocketTimeoutException -> ProbeErrorKind.TIMEOUT
+        is javax.net.ssl.SSLException -> ProbeErrorKind.SSL
+        is java.net.ConnectException -> ProbeErrorKind.REFUSED
+        is java.io.IOException -> ProbeErrorKind.IO
+        else -> ProbeErrorKind.OTHER
     }
 
     private fun getHttp(url: String, referer: String?, charset: String, label: String?,
-                        silent: Boolean): String? {
+                        silent: Boolean, timeoutMs: Int,
+                        onFail: ((ProbeErrorKind) -> Unit)?): String? {
         val t0 = System.currentTimeMillis()
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection
@@ -35,8 +53,8 @@ object HttpUtil {
             conn.setRequestProperty("User-Agent", UA)
             if (referer != null) conn.setRequestProperty("Referer", referer)
             conn.setRequestProperty("Accept", "*/*")
-            conn.connectTimeout = TIMEOUT
-            conn.readTimeout = TIMEOUT
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
             val code = conn.responseCode
             val body = if (code == 200) String(conn.inputStream.readBytes(), Charset.forName(charset)) else null
             conn.disconnect()
@@ -44,12 +62,15 @@ object HttpUtil {
                 ApiLogger.log(label ?: urlLabel(url), "GET", url, referer, null,
                     code == 200, code, System.currentTimeMillis() - t0, body)
             }
+            if (body == null && onFail != null && !supportsIpv6Fallback(url)) onFail(ProbeErrorKind.OTHER)
             body
         } catch (e: Exception) {
             if (!silent) {
                 ApiLogger.log(label ?: urlLabel(url), "GET", url, referer, null,
                     false, -1, System.currentTimeMillis() - t0, e.message)
             }
+            // 东财还有 IPv6 兜底，等兜底也失败再报告，避免 IPv6 成功时误报
+            if (onFail != null && !supportsIpv6Fallback(url)) onFail(classifyError(e))
             null
         }
     }
@@ -63,7 +84,8 @@ object HttpUtil {
      * HttpURLConnection 无法指定地址族，Java 优先取 IPv4 地址，这里绕过它。
      */
     private fun getViaIpv6(url: String, referer: String?, charset: String, label: String?,
-                           silent: Boolean): String? {
+                           silent: Boolean, timeoutMs: Int,
+                           onFail: ((ProbeErrorKind) -> Unit)?): String? {
         val t0 = System.currentTimeMillis()
         var socket: SSLSocket? = null
         return try {
@@ -79,8 +101,8 @@ object HttpUtil {
                 serverNames = listOf<SNIServerName>(SNIHostName(host))
                 endpointIdentificationAlgorithm = "HTTPS"
             }
-            s.connect(InetSocketAddress(addr, port), TIMEOUT)
-            s.soTimeout = TIMEOUT
+            s.connect(InetSocketAddress(addr, port), timeoutMs)
+            s.soTimeout = timeoutMs
             s.startHandshake()
             val req = buildString {
                 append("GET $path HTTP/1.1\r\n")
@@ -110,6 +132,7 @@ object HttpUtil {
                 ApiLogger.log(label ?: urlLabel(url), "GET(IPv6)", url, referer, null,
                     false, -1, System.currentTimeMillis() - t0, e.message)
             }
+            onFail?.invoke(classifyError(e))
             null
         } finally {
             try { socket?.close() } catch (_: Exception) { }
@@ -349,14 +372,7 @@ object HttpUtil {
                 code in 200..299, code, elapsed, body)
             ProbeResult(code, body, ProbeErrorKind.NONE, null, elapsed)
         } catch (e: Exception) {
-            val kind = when (e) {
-                is java.net.UnknownHostException -> ProbeErrorKind.DNS
-                is java.net.SocketTimeoutException -> ProbeErrorKind.TIMEOUT
-                is javax.net.ssl.SSLException -> ProbeErrorKind.SSL
-                is java.net.ConnectException -> ProbeErrorKind.REFUSED
-                is java.io.IOException -> ProbeErrorKind.IO
-                else -> ProbeErrorKind.OTHER
-            }
+            val kind = classifyError(e)
             val elapsed = System.currentTimeMillis() - t0
             ApiLogger.log(label ?: urlLabel(url), "PROBE", url, referer, null,
                 false, -1, elapsed, e.message)
@@ -365,7 +381,7 @@ object HttpUtil {
         // 东财在部分网络下 IPv4 握手后被重置、IPv6 正常；与 get() 保持同一兜底，
         // 否则会出现"弹窗说东财不可达、面板却有数据"的矛盾结论
         if (result.code < 0 && supportsIpv6Fallback(url)) {
-            val body = getViaIpv6(url, referer, charset, label, silent = false)
+            val body = getViaIpv6(url, referer, charset, label, silent = false, timeoutMs, onFail = null)
             if (body != null) {
                 return ProbeResult(200, body, ProbeErrorKind.NONE, null,
                     System.currentTimeMillis() - t0)

@@ -34,7 +34,7 @@ import javax.swing.table.DefaultTableCellRenderer
 
 /**
  * 数据源连通性检测弹窗（工具窗口标题栏"数据源状态"图标的入口）。
- * 分股票 / 基金 / 期货 / 加密 / 全球五个页签，每页列出该页对接的数据源及其角色，
+ * 分股票 / 基金 / 期货 / 加密 / 全球 / 板块六个页签，每页列出该页对接的数据源及其角色，
  * 打开即后台实探一轮，逐行标注可用性、耗时与失败原因，并标出当前正在使用的源。
  */
 class DataSourceHealthDialog : DialogWrapper(null, true) {
@@ -83,7 +83,7 @@ class DataSourceHealthDialog : DialogWrapper(null, true) {
         }
     }
 
-    /** 全量实探（13~19 个端点并发，最慢约 5 秒），回来一次性回填五页 */
+    /** 全量实探（约 21 个端点并发，最慢约 5~10 秒），回来一次性回填六页 */
     private fun startProbe() {
         if (probing) return
         probing = true
@@ -224,6 +224,7 @@ private fun marketTitle(market: Market): String = when (market) {
     Market.FUTURE -> L10n.tabFuture
     Market.CRYPTO -> L10n.tabCrypto
     Market.GLOBAL -> L10n.tabGlobal
+    Market.SECTOR -> L10n.tabSector
 }
 
 private fun roleName(role: Role): String = when (role) {
