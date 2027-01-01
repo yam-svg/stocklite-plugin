@@ -157,7 +157,9 @@ data class StockQuote(
     /** 集合竞价未匹配量（手，带符号：正=未匹配买，负=未匹配卖），腾讯 f[11..28] 中价格为 0 的档位汇总；非竞价期为 null */
     val auctionUnmatchedLots: Long? = null,
     /** 行情出处时间（毫秒时间戳，交易所侧），0 表示未知 */
-    val quoteTime: Long = 0L
+    val quoteTime: Long = 0L,
+    /** 当日是否已产生有效成交；false 表示停牌/未开盘/竞价未撮合，涨跌幅无意义应显示 "--" */
+    val hasTrade: Boolean = true
 )
 
 /**

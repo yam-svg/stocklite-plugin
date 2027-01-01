@@ -53,7 +53,14 @@ object Fmt {
     }
 
     fun nav(v: Double): String    = if (v == 0.0) "--" else price4.format(v)
+    /** 其他面板以 0 作为"无数据"哨兵，0 显示 "--" */
     fun pct(v: Double): String    = if (v == 0.0) "--" else "${pctRaw.format(v)}%"
+    /** 已确认有有效行情时使用：0 正常显示 0.00%，非零保留 ± 号；非有限值仍显示 "--" */
+    fun pctSigned(v: Double): String = when {
+        !v.isFinite() -> "--"
+        v == 0.0      -> "0.00%"
+        else          -> "${pctRaw.format(v)}%"
+    }
     fun qty(v: Double): String    = number.format(v)
     fun value(v: Double): String  = if (v == 0.0) "--" else price2.format(v)
     fun sign(v: Double): String   = if (v >= 0) "+" else ""

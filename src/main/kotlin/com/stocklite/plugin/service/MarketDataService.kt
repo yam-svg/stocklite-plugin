@@ -519,7 +519,7 @@ object MarketDataService {
     //   9/10 买一价/量 … 17/18 买五价/量，19/20 卖一价/量 … 27/28 卖五价/量，37 累计额(万元) 47/48 涨跌停价
     // ══════════════════════════════════════════════════════════════
 
-    private fun parseSinaAStock(symbol: String, fields: List<String>): StockQuote? {
+    internal fun parseSinaAStock(symbol: String, fields: List<String>): StockQuote? {
         if (fields.size < 32) return null
         val name      = fields[0].trim().takeIf { it.isNotEmpty() } ?: return null
         val prevClose = fields[2].toDoubleOrNull() ?: return null
@@ -544,14 +544,17 @@ object MarketDataService {
                 .toInstant().toEpochMilli()
         } catch (_: Exception) { 0L }
 
+        val volumeShares = fields[8].toDoubleOrNull()?.toLong()
         return StockQuote(symbol, name, price, prevClose, change, changePct,
             sealLots = seal, book = book,
-            volumeShares = fields[8].toDoubleOrNull()?.toLong(),
+            volumeShares = volumeShares,
             amountYuan = fields[9].toDoubleOrNull(),
-            quoteTime = quoteTime)
+            quoteTime = quoteTime,
+            // 新浪停牌/未开盘时现价为 0（上面回落为昨收），用原始现价或成交量判定当日是否已有成交
+            hasTrade = priceRaw > 0 || (volumeShares ?: 0L) > 0)
     }
 
-    private fun parseTencentAStock(symbol: String, fields: List<String>,
+    internal fun parseTencentAStock(symbol: String, fields: List<String>,
                                    isAuction: Boolean = false): StockQuote? {
         val name      = fields.getOrElse(1) { symbol }.ifEmpty { symbol }
         val price     = fields.getOrElse(3) { "" }.toDoubleOrNull() ?: return null
@@ -630,7 +633,8 @@ object MarketDataService {
             amountYuan = amountYuan,
             auctionMatchLots = auctionMatchLots,
             auctionUnmatchedLots = auctionUnmatchedLots,
-            quoteTime = quoteTime)
+            quoteTime = quoteTime,
+            hasTrade = (volumeShares ?: 0L) > 0 || (amountYuan ?: 0.0) > 0)
     }
 
     /**
@@ -775,7 +779,9 @@ object MarketDataService {
                     change = s.change, changePercent = s.changePercent,
                     volumeShares = s.volumeShares.takeIf { it.isFinite() && it > 0 }?.toLong(),
                     amountYuan = s.amount.takeIf { it.isFinite() && it > 0 },
-                    quoteTime = s.quoteTime
+                    quoteTime = s.quoteTime,
+                    hasTrade = (s.volumeShares.isFinite() && s.volumeShares > 0) ||
+                        (s.amount.isFinite() && s.amount > 0)
                 )
             }
             val missing = usShares.filter { it !in result }
@@ -958,7 +964,8 @@ object MarketDataService {
             changePercent = num(32) ?: (change / prev * 100),
             volumeShares = num(6)?.takeIf { it > 0 }?.toLong(),
             amountYuan = num(37)?.takeIf { it > 0 },
-            quoteTime = parseHkQuoteTime(f.getOrNull(30)) ?: 0L
+            quoteTime = parseHkQuoteTime(f.getOrNull(30)) ?: 0L,
+            hasTrade = (num(6) ?: 0.0) > 0 || (num(37) ?: 0.0) > 0
         )
     }
 
@@ -984,7 +991,8 @@ object MarketDataService {
             changePercent = num(8) ?: (change / prev * 100),
             volumeShares = num(12)?.takeIf { it > 0 }?.toLong(),
             amountYuan = num(11)?.takeIf { it > 0 },
-            quoteTime = quoteTime ?: 0L
+            quoteTime = quoteTime ?: 0L,
+            hasTrade = (num(12) ?: 0.0) > 0 || (num(11) ?: 0.0) > 0
         )
     }
 

@@ -74,15 +74,19 @@ class StockPanel : JPanel(BorderLayout()),
             row: Int, column: Int
         ): java.awt.Component {
             val wrapped = value as? ChangePctValue
-            val mainPct = wrapped?.changePct ?: (value as? Double) ?: 0.0
-            val comp = super.getTableCellRendererComponent(table, mainPct, isSelected, hasFocus, row, column)
+            val mainPct = wrapped?.changePct ?: (value as? Double)
+            val comp = super.getTableCellRendererComponent(table, mainPct ?: value, isSelected, hasFocus, row, column)
                     as javax.swing.JLabel
+            // 有效行情下 0% 正常显示 0.00%；无行情/停牌时透传 "--"
+            val mainText = mainPct?.let { Fmt.pctSigned(it) } ?: "--"
+            if (mainPct != null) comp.text = mainText
+            if (!isSelected && mainPct != null && !mainPct.isFinite()) comp.foreground = QuoteRenderer.FLAT
 
             // 涨跌停封单：与涨跌幅同行小字（优先于竞价标记，封板信息更有价值）
             if (wrapped?.sealLots != null) {
                 val hex = "#%02x%02x%02x".format(comp.foreground.red, comp.foreground.green, comp.foreground.blue)
                 comp.text = "<html><center>" +
-                    "<span style='color:$hex'>${Fmt.pct(mainPct)}</span>" +
+                    "<span style='color:$hex'>$mainText</span>" +
                     " <span style='font-size:85%;color:gray'>${L10n.sealText(wrapped.sealLots!!)}</span>" +
                     "</center></html>"
                 return comp
@@ -92,7 +96,7 @@ class StockPanel : JPanel(BorderLayout()),
             if (wrapped != null && wrapped.auction) {
                 val hex = "#%02x%02x%02x".format(comp.foreground.red, comp.foreground.green, comp.foreground.blue)
                 comp.text = "<html><center>" +
-                    "<span style='color:$hex'>${Fmt.pct(mainPct)}</span>" +
+                    "<span style='color:$hex'>$mainText</span>" +
                     " <span style='font-size:85%;color:gray'>${L10n.lblAuction}</span>" +
                     "</center></html>"
                 return comp
@@ -114,7 +118,7 @@ class StockPanel : JPanel(BorderLayout()),
             if (subText != null) {
                 val hex = "#%02x%02x%02x".format(comp.foreground.red, comp.foreground.green, comp.foreground.blue)
                 comp.text = "<html><center>" +
-                    "<span style='color:$hex'>${Fmt.pct(mainPct)}</span>" +
+                    "<span style='color:$hex'>$mainText</span>" +
                     " <span style='font-size:85%;color:gray'>$subText</span>" +
                     "</center></html>"
             }
@@ -201,12 +205,15 @@ class StockPanel : JPanel(BorderLayout()),
         ColDef("price",        L10n.colPrice,     QuoteColumnType.PRICE)    { _, q  -> q?.price ?: 0.0 },
         ColDef("currency",     L10n.colCurrency,  QuoteColumnType.PLAIN)    { s, _  -> PortfolioCalc.currencyOf(s.symbol) },
         ColDef("changePercent",L10n.colChangePct, QuoteColumnType.PCT)      { _, q  ->
-            val pct = q?.changePercent ?: 0.0
-            when {
-                q?.sealLots != null && state.enableSealLots -> ChangePctValue(pct, null, null, auction = q.isAuction, sealLots = q.sealLots)
-                q?.isAuction == true -> ChangePctValue(pct, null, null, auction = true)
-                q?.extendedSession != null -> ChangePctValue(pct, q.extendedChangePercent, q.extendedSession)
-                else -> pct
+            // 停牌/未开盘等尚无成交的标的显示 "--"；正常交易涨跌 0% 显示 0.00%
+            if (q == null || !q.hasTrade) "--" else {
+                val pct = q.changePercent
+                when {
+                    q.sealLots != null && state.enableSealLots -> ChangePctValue(pct, null, null, auction = q.isAuction, sealLots = q.sealLots)
+                    q.isAuction -> ChangePctValue(pct, null, null, auction = true)
+                    q.extendedSession != null -> ChangePctValue(pct, q.extendedChangePercent, q.extendedSession)
+                    else -> pct
+                }
             }
         },
         ColDef("dev5",         L10n.colDev5,      QuoteColumnType.PCT)      { s, _  -> StockDeviationService.cached(s.symbol)?.dev5 },
@@ -440,11 +447,18 @@ class StockPanel : JPanel(BorderLayout()),
         visibleCols = allCols.filter { it.key in enabled }.ifEmpty { allCols.take(1) }
         tableModel.fireTableStructureChanged()
         val sorter = TriStateRowSorter(tableModel)
-        // changePercent 列值为 ChangePctValue 或 Double，统一用 changePct 字段排序
+        // changePercent 列值为 ChangePctValue / Double / "--"（无成交），按数值排序且缺失值沉底
         visibleCols.indexOfFirst { it.key == "changePercent" }.takeIf { it >= 0 }?.let { colIdx ->
             sorter.setComparator(colIdx, Comparator<Any?> { a, b ->
-                fun toDouble(v: Any?) = (v as? ChangePctValue)?.changePct ?: (v as? Double) ?: 0.0
-                toDouble(a).compareTo(toDouble(b))
+                fun toDouble(v: Any?): Double? =
+                    (v as? ChangePctValue)?.changePct ?: TriStateRowSorter.parseNum(v)
+                val da = toDouble(a); val db = toDouble(b)
+                when {
+                    da != null && db != null -> da.compareTo(db)
+                    da != null -> 1
+                    db != null -> -1
+                    else -> 0
+                }
             })
         }
         // 偏离值列可空：缺失值按数值排序的最小值处理
