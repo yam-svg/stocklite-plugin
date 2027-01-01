@@ -3165,6 +3165,13 @@ object MarketDataService {
     internal fun sectorEmBackoffMs(failStreak: Int): Long =
         EM_SECTOR_BACKOFF_MS[(failStreak - 1).coerceIn(0, EM_SECTOR_BACKOFF_MS.lastIndex)]
 
+    /**
+     * 竞速落败的东财是否算「确认失败」：只有已跑完且没拿到数据才算。
+     * 仍在途（只是慢于腾讯）不计入退避计数，避免主源被长期降级。
+     */
+    internal fun sectorEmConfirmedFailed(emFinished: Boolean, emSucceeded: Boolean): Boolean =
+        emFinished && !emSucceeded
+
     private fun sectorErrorLabel(kind: HttpUtil.ProbeErrorKind): String =
         L10n.sectorErrorKind(if (kind == HttpUtil.ProbeErrorKind.NONE) "OTHER" else kind.name)
 
@@ -3233,8 +3240,10 @@ object MarketDataService {
                         return completeSectorFetch("em", emList, emConfirmedFailed = false)
                     }
                     txList != null -> {
+                        // 先判「东财是否真的失败」再取消：cancel 之后 isDone 恒为 true，
+                        // 会把「只是慢于腾讯」误记成失败，导致主源被一路退避降级。
+                        val emFailed = sectorEmConfirmedFailed(emTask.isDone, emOk.get())
                         emTask.cancel(true)
-                        val emFailed = emTask.isDone
                         return completeSectorFetch("tencent", txList, emConfirmedFailed = emFailed)
                     }
                     emTask.isDone && txTask.isDone -> break
