@@ -2,6 +2,8 @@ package com.stocklite.plugin.settings
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.options.Configurable
+import com.intellij.openapi.options.ex.SingleConfigurableEditor
+import com.intellij.openapi.project.Project
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
@@ -27,11 +29,16 @@ import com.stocklite.plugin.util.L10n
 import com.stocklite.plugin.util.UpdateChecker
 import java.awt.Color
 import java.awt.Component
+import java.awt.GraphicsEnvironment
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.MouseInfo
+import java.awt.Rectangle
+import java.awt.Toolkit
 import java.awt.event.ItemEvent
 import javax.swing.*
+import kotlin.math.roundToInt
 
 class StockliteConfigurable : Configurable {
 
@@ -45,6 +52,16 @@ class StockliteConfigurable : Configurable {
             "deepseek-v4-pro" to "DeepSeek-V4-Pro"
         )
         private const val DEEPSEEK_KEY_APPLY_URL = "https://platform.deepseek.com/api_keys"
+
+        /**
+         * 以单页对话框打开 StockLite 设置。
+         * 不使用 showSettingsDialog(project, Class)：该重载会先构建完整设置树并实例化所有插件的
+         * Configurable 来查找目标页，冷启动首次点击会卡顿十余秒；改为直接构造单页设置对话框，
+         * 既只创建本页，也保留「应用」按钮；窗口尺寸与位置由 [StockliteSettingsDialog] 按屏幕自适应。
+         */
+        fun openSettingsDialog(project: Project?) {
+            StockliteSettingsDialog(project, StockliteConfigurable()).show()
+        }
     }
 
     // 语言
@@ -1974,4 +1991,79 @@ class StockliteConfigurable : Configurable {
                 }
             }
     }
+}
+
+// ── 单页设置对话框：按屏幕自适应尺寸并居中 ──────────────────────────────
+
+/** 对话框高度占屏幕可用区域的目标比例，宽度按高×宽高比推导，整体更接近方形 */
+private const val SETTINGS_DIALOG_HEIGHT_RATIO = 0.72
+private const val SETTINGS_DIALOG_ASPECT_RATIO = 1.2
+
+/** 对话框宽高上下限（逻辑像素），避免大屏上过大、小屏上过小 */
+private const val SETTINGS_DIALOG_MAX_WIDTH = 820
+private const val SETTINGS_DIALOG_MAX_HEIGHT = 900
+private const val SETTINGS_DIALOG_MIN_WIDTH = 680
+private const val SETTINGS_DIALOG_MIN_HEIGHT = 420
+
+/** 对话框与屏幕四边的最小留白及留白占屏幕可用区域的比例，取较大值 */
+private const val SETTINGS_DIALOG_MIN_MARGIN_X = 32
+private const val SETTINGS_DIALOG_MIN_MARGIN_Y = 36
+private const val SETTINGS_DIALOG_MARGIN_X_RATIO = 0.06
+private const val SETTINGS_DIALOG_MARGIN_Y_RATIO = 0.08
+
+/**
+ * StockLite 设置单页对话框。
+ *
+ * 不持久化窗口位置与大小（getDimensionServiceKey 返回 null），每次打开都按当前屏幕重新计算：
+ * 高度取可用高度的 72%（420～900），宽度取「高度 × 1.2」（680～820），整体更接近方形；
+ * 同时保证四周留白，位置在屏幕可用区域内居中，不会贴边或超出任务栏。
+ */
+private class StockliteSettingsDialog(project: Project?, configurable: StockliteConfigurable) :
+    SingleConfigurableEditor(project, configurable, "", true) {
+
+    override fun getDimensionServiceKey(): String? = null
+
+    override fun getInitialSize(): java.awt.Dimension = settingsDialogSize()
+
+    override fun getInitialLocation(): java.awt.Point {
+        val size = settingsDialogSize()
+        val area = settingsDialogScreenArea()
+        return java.awt.Point(
+            area.x + (area.width - size.width) / 2,
+            area.y + (area.height - size.height) / 2
+        )
+    }
+}
+
+/** 设置对话框所在显示器的可用区域（扣除任务栏等系统栏），优先取鼠标当前所在屏幕 */
+private fun settingsDialogScreenArea(): Rectangle {
+    val env = GraphicsEnvironment.getLocalGraphicsEnvironment()
+    val pointer = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+    val device = pointer?.let { p -> env.screenDevices.firstOrNull { it.defaultConfiguration.bounds.contains(p) } }
+        ?: env.defaultScreenDevice
+    val gc = device.defaultConfiguration
+    val bounds = gc.bounds
+    val insets = runCatching { Toolkit.getDefaultToolkit().getScreenInsets(gc) }.getOrDefault(Insets(0, 0, 0, 0))
+    return Rectangle(
+        bounds.x + insets.left,
+        bounds.y + insets.top,
+        (bounds.width - insets.left - insets.right).coerceAtLeast(1),
+        (bounds.height - insets.top - insets.bottom).coerceAtLeast(1)
+    )
+}
+
+/** 按屏幕可用区域计算设置对话框的初始尺寸 */
+private fun settingsDialogSize(): java.awt.Dimension {
+    val area = settingsDialogScreenArea()
+    val marginX = maxOf(SETTINGS_DIALOG_MIN_MARGIN_X, (area.width * SETTINGS_DIALOG_MARGIN_X_RATIO).roundToInt())
+    val marginY = maxOf(SETTINGS_DIALOG_MIN_MARGIN_Y, (area.height * SETTINGS_DIALOG_MARGIN_Y_RATIO).roundToInt())
+    val maxWidth = (area.width - marginX * 2).coerceAtLeast(320)
+    val maxHeight = (area.height - marginY * 2).coerceAtLeast(240)
+    val height = (area.height * SETTINGS_DIALOG_HEIGHT_RATIO).roundToInt()
+        .coerceAtLeast(minOf(SETTINGS_DIALOG_MIN_HEIGHT, maxHeight))
+        .coerceAtMost(minOf(SETTINGS_DIALOG_MAX_HEIGHT, maxHeight))
+    val width = (height * SETTINGS_DIALOG_ASPECT_RATIO).roundToInt()
+        .coerceAtLeast(minOf(SETTINGS_DIALOG_MIN_WIDTH, maxWidth))
+        .coerceAtMost(minOf(SETTINGS_DIALOG_MAX_WIDTH, maxWidth))
+    return java.awt.Dimension(width, height)
 }

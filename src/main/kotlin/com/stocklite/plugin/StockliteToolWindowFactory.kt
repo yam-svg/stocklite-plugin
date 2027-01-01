@@ -4,7 +4,6 @@ import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindow
@@ -104,8 +103,7 @@ class StockliteToolWindowFactory : ToolWindowFactory {
                 e.presentation.isEnabled = true
             }
             override fun actionPerformed(e: AnActionEvent) {
-                ShowSettingsUtil.getInstance()
-                    .showSettingsDialog(project, StockliteConfigurable::class.java)
+                StockliteConfigurable.openSettingsDialog(project)
             }
         }
 

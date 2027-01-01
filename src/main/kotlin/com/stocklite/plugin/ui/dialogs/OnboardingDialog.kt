@@ -1,6 +1,5 @@
 package com.stocklite.plugin.ui.dialogs
 
-import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.ui.components.JBScrollPane
@@ -44,7 +43,7 @@ class OnboardingDialog(
         arrayOf(cancelAction.also { it.putValue(Action.NAME, L10n.btnClose) })
 
     private fun openSettings(): () -> Unit = {
-        ShowSettingsUtil.getInstance().showSettingsDialog(project, StockliteConfigurable::class.java)
+        StockliteConfigurable.openSettingsDialog(project)
     }
 
     /** 跳转标签页；目标页因功能开关未启用而不在选项卡中时，降级为打开设置页引导开启 */

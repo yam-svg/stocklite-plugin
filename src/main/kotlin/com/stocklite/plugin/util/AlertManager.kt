@@ -4,7 +4,6 @@ import com.intellij.ide.BrowserUtil
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
-import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.ProjectManager
 import com.stocklite.plugin.settings.StockliteConfigurable
 import com.stocklite.plugin.state.StockQuote
@@ -105,7 +104,7 @@ object AlertManager {
 
     private fun openFeedbackSettings() {
         val project = ProjectManager.getInstance().getOpenProjects().firstOrNull()
-        ShowSettingsUtil.getInstance().showSettingsDialog(project, StockliteConfigurable::class.java)
+        StockliteConfigurable.openSettingsDialog(project)
     }
 
     /** 回复摘要：压缩空白并截断，避免气泡被长回复撑爆 */
