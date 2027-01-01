@@ -97,6 +97,7 @@ class BackupPayloadCodecTest {
         enableAiAnalysisBar = false; enableAiDeepAnalysis = false
 
         // ── carousel ──
+        statusBarCarouselIntervalSec = 8
         statusBarCarouselItems = mutableListOf(
             StatusBarCarouselData().apply {
                 kind = StatusBarCarouselData.KIND_STOCK; symbol = "sh600519"; createdAt = 901L
@@ -257,6 +258,7 @@ class BackupPayloadCodecTest {
             target.statusBarCarouselItems.map { it.kind to it.symbol }
         )
         assertEquals(listOf(901L, 902L, 903L), target.statusBarCarouselItems.map { it.createdAt })
+        assertEquals(8, target.statusBarCarouselIntervalSec)
         assertEquals(true, target.sealAlertHoldingOnly)
         assertEquals(true, target.enableChatPanel)
         assertEquals(false, target.enableAiAnalysisBar)
@@ -476,6 +478,22 @@ class BackupPayloadCodecTest {
             target.statusBarCarouselItems.map { it.kind to it.symbol }
         )
         assertEquals(1L, target.statusBarCarouselItems.single().createdAt)
+    }
+
+    @Test
+    fun carouselIntervalIsClampedWhenRestoring() {
+        val payload = JSONObject(
+            """{"schemaVersion":2,"sections":{"carousel":{"statusBarCarouselIntervalSec":1}}}"""
+        )
+        val target = StockliteState()
+        BackupPayloadCodec.applyTo(target, payload)
+        assertEquals(StockliteState.CAROUSEL_INTERVAL_MIN_SEC, target.statusBarCarouselIntervalSec)
+
+        val tooLarge = JSONObject(
+            """{"schemaVersion":2,"sections":{"carousel":{"statusBarCarouselIntervalSec":999}}}"""
+        )
+        BackupPayloadCodec.applyTo(target, tooLarge)
+        assertEquals(StockliteState.CAROUSEL_INTERVAL_MAX_SEC, target.statusBarCarouselIntervalSec)
     }
 
     @Test

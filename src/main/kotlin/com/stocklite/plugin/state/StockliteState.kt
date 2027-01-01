@@ -227,6 +227,11 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     // ── 状态栏轮播项（按列表顺序循环展示；原持仓盈亏常驻显示，互不影响）──
     var statusBarCarouselItems: MutableList<StatusBarCarouselData> = ArrayList()
+    /** 状态栏轮播间隔（秒），默认 5 秒，最低 3 秒 */
+    var statusBarCarouselIntervalSec: Int = CAROUSEL_INTERVAL_DEFAULT_SEC
+
+    /** 读取轮播间隔并兜底非法历史/导入值 */
+    fun effectiveCarouselIntervalSec(): Int = normalizeCarouselIntervalSec(statusBarCarouselIntervalSec)
 
     // ── 价格提醒 ──
     var priceAlerts: MutableList<PriceAlertData> = ArrayList()
@@ -1037,6 +1042,14 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     companion object {
         const val CUSTOM_UP_DEFAULT   = "#E53935"
         const val CUSTOM_DOWN_DEFAULT = "#2E9D4F"
+
+        /** 状态栏轮播间隔范围（秒）：默认 5 秒，最低 3 秒 */
+        const val CAROUSEL_INTERVAL_MIN_SEC     = 3
+        const val CAROUSEL_INTERVAL_DEFAULT_SEC = 5
+        const val CAROUSEL_INTERVAL_MAX_SEC     = 60
+
+        fun normalizeCarouselIntervalSec(value: Int): Int =
+            value.coerceIn(CAROUSEL_INTERVAL_MIN_SEC, CAROUSEL_INTERVAL_MAX_SEC)
 
         /** 成本显示口径：移动加权平均 / 摊薄成本 */
         const val COST_BASIS_AVG     = "AVG"

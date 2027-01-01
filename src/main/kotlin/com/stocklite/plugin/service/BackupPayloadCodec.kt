@@ -105,7 +105,10 @@ object BackupPayloadCodec {
             put("refreshIntervalBook", s.refreshIntervalBook)
         }
         SECTION_FEATURES -> encodeFeatures(s)
-        SECTION_CAROUSEL -> JSONObject().put("statusBarCarouselItems", carouselArray(s))
+        SECTION_CAROUSEL -> JSONObject().apply {
+            put("statusBarCarouselItems", carouselArray(s))
+            put("statusBarCarouselIntervalSec", s.effectiveCarouselIntervalSec())
+        }
         SECTION_AI -> JSONObject().put("deepseekModel", s.deepseekModel)
         SECTION_AI_ENHANCE -> JSONObject().apply {
             put("aiInjectRealTimeData", s.aiInjectRealTimeData)
@@ -761,6 +764,9 @@ object BackupPayloadCodec {
             }
             s.statusBarCarouselItems = list
         }
+        s.statusBarCarouselIntervalSec = StockliteState.normalizeCarouselIntervalSec(
+            o.intOr("statusBarCarouselIntervalSec", s.statusBarCarouselIntervalSec)
+        )
     }
 
     private fun applyAi(s: StockliteState, o: JSONObject) {

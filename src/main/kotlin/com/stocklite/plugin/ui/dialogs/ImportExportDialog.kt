@@ -173,6 +173,7 @@ class ImportExportDialog : DialogWrapper(true) {
             put("enablePriceAlerts",      state.enablePriceAlerts)
             put("enableFundNavAlert",     state.enableFundNavAlert)
             put("enablePortfolioStatusBar", state.enablePortfolioStatusBar)
+            put("statusBarCarouselIntervalSec", state.effectiveCarouselIntervalSec())
             put("statusBarCarouselItems", JSONArray().also { arr ->
                 state.statusBarCarouselItems.forEach { c ->
                     arr.put(JSONObject().apply {
@@ -395,6 +396,10 @@ class ImportExportDialog : DialogWrapper(true) {
             if (s.has("enablePriceAlerts"))        state.enablePriceAlerts        = s.getBoolean("enablePriceAlerts")
             if (s.has("enableFundNavAlert"))       state.enableFundNavAlert       = s.getBoolean("enableFundNavAlert")
             if (s.has("enablePortfolioStatusBar")) state.enablePortfolioStatusBar = s.getBoolean("enablePortfolioStatusBar")
+            if (s.has("statusBarCarouselIntervalSec"))
+                state.statusBarCarouselIntervalSec = StockliteState.normalizeCarouselIntervalSec(
+                    s.optInt("statusBarCarouselIntervalSec", state.statusBarCarouselIntervalSec)
+                )
             s.optJSONArray("statusBarCarouselItems")?.let { arr ->
                 val items = ArrayList<StatusBarCarouselData>()
                 val validKinds = setOf(

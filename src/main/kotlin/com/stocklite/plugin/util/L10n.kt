@@ -388,9 +388,11 @@ object L10n {
     val widgetCarouselTitle    get() = s("状态栏轮播", "Status Bar Carousel")
     val settingsCarousel       get() = s("状态栏轮播", "Status Bar Carousel")
     val settingsCarouselHint   get() = s(
-        "在股票、期货、全球指数列表中右键勾选「在状态栏轮播」即可加入；原持仓盈亏仍独立常驻显示。可在此启用/停用、调整顺序或移除轮播项。",
-        "Right-click a stock, future or global index and choose \"Show in Status Bar Carousel\" to add it. Holdings P&L stays pinned separately. Enable, reorder or remove items here."
+        "在股票、期货、全球指数列表中右键勾选「在状态栏轮播」即可加入；原持仓盈亏仍独立常驻显示。可在此启用/停用、调整顺序、移除轮播项或设置轮播间隔。",
+        "Right-click a stock, future or global index and choose \"Show in Status Bar Carousel\" to add it. Holdings P&L stays pinned separately. Enable, reorder or remove items, or set the rotation interval here."
     )
+    val settingsCarouselInterval    get() = s("轮播间隔（秒）", "Carousel interval (sec)")
+    val settingsCarouselIntervalTip get() = s("默认 5 秒，最低 3 秒", "Default 5 seconds, minimum 3 seconds")
     val carouselColEnabled     get() = s("轮播", "On")
     val carouselColType        get() = s("类型", "Type")
     val carouselColName        get() = s("名称", "Name")
@@ -1403,8 +1405,8 @@ object L10n {
     val cloudSecFeaturesTip get() = s("设置页「功能开关」标题下的全部设置：行情面板、提醒通知、行情显示、隐秘模式与 AI 分析入口（隐私统计开关除外）",
                                       "Everything under Features: panels, alerts, chart display, stealth mode and AI entry toggles (usage statistics toggle excluded)")
     val cloudSecCarousel get() = s("状态栏轮播", "Status Bar Carousel")
-    val cloudSecCarouselTip get() = s("设置页「状态栏轮播」：轮播标的、启用状态与顺序",
-                                      "Status Bar Carousel: items, enabled state and order")
+    val cloudSecCarouselTip get() = s("设置页「状态栏轮播」：轮播标的、启用状态、顺序与轮播间隔",
+                                      "Status Bar Carousel: items, enabled state, order and rotation interval")
     val cloudSecAi get() = s("AI 市场分析", "AI Market Analysis")
     val cloudSecAiTip get() = s("设置页「AI 市场分析」：默认模型（不含 DeepSeek API Key）",
                                 "AI Market Analysis: default model (DeepSeek API key excluded)")

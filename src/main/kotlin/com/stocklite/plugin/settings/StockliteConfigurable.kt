@@ -263,6 +263,17 @@ class StockliteConfigurable : Configurable {
         columnModel.getColumn(2).preferredWidth = 180
         columnModel.getColumn(3).preferredWidth = 110
     }
+    private val carouselIntervalSpinner = JSpinner(
+        SpinnerNumberModel(
+            StockliteState.CAROUSEL_INTERVAL_DEFAULT_SEC,
+            StockliteState.CAROUSEL_INTERVAL_MIN_SEC,
+            StockliteState.CAROUSEL_INTERVAL_MAX_SEC,
+            1
+        )
+    ).apply {
+        toolTipText = L10n.settingsCarouselIntervalTip
+        preferredSize = java.awt.Dimension(70, preferredSize.height)
+    }
     private val carouselUpBtn = JButton(L10n.carouselBtnUp)
     private val carouselDownBtn = JButton(L10n.carouselBtnDown)
     private val carouselRemoveBtn = JButton(L10n.carouselBtnRemove)
@@ -664,6 +675,7 @@ class StockliteConfigurable : Configurable {
         sep(L10n.settingsCarousel, row); row += 2
         gbc.gridy = row++; gbc.insets = Insets(0, 8, 4, 8)
         panel.add(JLabel("<html><font color='gray' size='2'>${L10n.settingsCarouselHint}</font></html>"), gbc)
+        intervalRow(L10n.settingsCarouselInterval, carouselIntervalSpinner, row++)
         gbc.gridy = row++; gbc.insets = Insets(2, 8, 2, 8)
         val carouselScroll = JBScrollPane(carouselTable).apply {
             preferredSize = java.awt.Dimension(440, 110)
@@ -1297,6 +1309,7 @@ class StockliteConfigurable : Configurable {
                portfolioBarCheckBox.isSelected != state.enablePortfolioStatusBar ||
                pendingCarouselRows.filter { it.enabled }.map { it.kind to it.symbol } !=
                    state.statusBarCarouselItems.map { it.kind to it.symbol } ||
+               (carouselIntervalSpinner.value as Int) != state.effectiveCarouselIntervalSec() ||
                chartMACheckBox.isSelected      != state.enableChartMA ||
                chartVolumeCheckBox.isSelected  != state.enableChartVolume ||
                chartZeroLineCheckBox.isSelected != state.enableChartZeroLine ||
@@ -1335,6 +1348,7 @@ class StockliteConfigurable : Configurable {
         val prevFxKey = "${state.fxEnabled}|${state.fxMode}|${state.fxRateBasis}|${state.fxManualUsdCny}|${state.fxManualHkdCny}"
         val prevCostBasis = state.costBasisMode
         val prevCarousel = state.statusBarCarouselItems.map { it.kind to it.symbol }
+        val prevCarouselInterval = state.effectiveCarouselIntervalSec()
         val prevFeeKey = feeSettingsKey(state)
         val newFeeProfiles = buildFeeProfiles()
         // 所有设置字段在跨进程事务内一次性「读远端 → 改内存 → 立即落盘」：
@@ -1390,6 +1404,9 @@ class StockliteConfigurable : Configurable {
             state.enablePriceAlerts        = alertsCheckBox.isSelected
             state.enableFundNavAlert       = fundNavAlertCheckBox.isSelected
             state.enablePortfolioStatusBar = portfolioBarCheckBox.isSelected
+            state.statusBarCarouselIntervalSec = StockliteState.normalizeCarouselIntervalSec(
+                carouselIntervalSpinner.value as Int
+            )
             state.statusBarCarouselItems = ArrayList(
                 pendingCarouselRows.filter { it.enabled }.map { p ->
                     StatusBarCarouselData().apply {
@@ -1440,6 +1457,9 @@ class StockliteConfigurable : Configurable {
         // 轮播项顺序/启用状态变更后立即刷新状态栏
         if (prevCarousel != state.statusBarCarouselItems.map { it.kind to it.symbol })
             state.notifyCarouselChanged()
+        // 轮播间隔变更后立即按新间隔重启定时器
+        if (prevCarouselInterval != state.effectiveCarouselIntervalSec())
+            PortfolioStatusWidget.refreshCarouselInterval()
         // 重新打开「新版本提醒」时立即补查一次，无需等待下一轮周期
         if (!prevUpdateNotify && state.enableUpdateNotify) UpdateChecker.checkNowAsync()
         // 聊天提醒开关变化：关闭/聊天标签页关闭时立即停止闪烁；首次开启时重置基线
@@ -1538,6 +1558,7 @@ class StockliteConfigurable : Configurable {
         fundNavAlertCheckBox.isSelected = state.enableFundNavAlert
         updateFundNavAlertState()
         portfolioBarCheckBox.isSelected = state.enablePortfolioStatusBar
+        carouselIntervalSpinner.value = state.effectiveCarouselIntervalSec()
         pendingCarouselRows.clear()
         state.statusBarCarouselItems.forEach { item ->
             if (pendingCarouselRows.none { it.kind == item.kind && it.symbol == item.symbol }) {

@@ -92,4 +92,33 @@ class PortfolioStatusWidgetCarouselTest {
         )
         assertEquals(listOf(111L, 222L, 333L), restored.statusBarCarouselItems.map { it.createdAt })
     }
+
+    @Test
+    fun carouselIntervalDefaultsToFiveSecondsAndClampsToMinimumThree() {
+        val state = StockliteState()
+        assertEquals(5, state.statusBarCarouselIntervalSec)
+        assertEquals(5, state.effectiveCarouselIntervalSec())
+
+        state.statusBarCarouselIntervalSec = 1
+        assertEquals(3, state.effectiveCarouselIntervalSec())
+        state.statusBarCarouselIntervalSec = 0
+        assertEquals(3, state.effectiveCarouselIntervalSec())
+        state.statusBarCarouselIntervalSec = 12
+        assertEquals(12, state.effectiveCarouselIntervalSec())
+        state.statusBarCarouselIntervalSec = 999
+        assertEquals(60, state.effectiveCarouselIntervalSec())
+    }
+
+    @Test
+    fun carouselIntervalRoundTripThroughXmlSerializer() {
+        val state = StockliteState()
+        state.statusBarCarouselIntervalSec = 9
+
+        val restored = XmlSerializer.deserialize(
+            XmlSerializer.serialize(state),
+            StockliteState::class.java
+        )
+        assertEquals(9, restored.statusBarCarouselIntervalSec)
+        assertEquals(9, restored.effectiveCarouselIntervalSec())
+    }
 }

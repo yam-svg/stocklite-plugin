@@ -45,7 +45,6 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
 
     companion object {
         const val ID = "StockLite.Portfolio"
-        private const val CAROUSEL_ROTATE_MS = 5_000
 
         @Volatile private var totalPnl   = 0.0
         @Volatile private var todayPnl   = 0.0
@@ -56,6 +55,8 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
         private val carouselIndex = AtomicInteger(0)
         /** 仅在 EDT 访问 */
         private var carouselTimer: Timer? = null
+        /** 当前定时器间隔（毫秒）；间隔设置变更时据此决定是否重建 */
+        private var carouselTimerDelayMs: Int = 0
 
         private val instances = CopyOnWriteArrayList<PortfolioStatusWidget>()
 
@@ -83,26 +84,39 @@ class PortfolioStatusWidget : StatusBarWidget, TextPresentation {
             SwingUtilities.invokeLater { refreshWidgetsOnEdt() }
         }
 
+        /** 轮播间隔变更后立即按新间隔重启定时器（不影响当前展示项） */
+        fun refreshCarouselInterval() {
+            SwingUtilities.invokeLater { syncCarouselTimer() }
+        }
+
         private fun refreshWidgetsOnEdt() {
             instances.forEach { it.statusBar?.updateWidget(ID) }
         }
 
+        private fun currentCarouselDelayMs(): Int = try {
+            StockliteState.getInstance().effectiveCarouselIntervalSec() * 1_000
+        } catch (_: Throwable) {
+            StockliteState.CAROUSEL_INTERVAL_DEFAULT_SEC * 1_000
+        }
+
         private fun syncCarouselTimer() {
-            val need = carouselRows.size > 1
-            if (!need) {
+            val delayMs = currentCarouselDelayMs()
+            if (carouselRows.size <= 1) {
                 carouselTimer?.stop()
                 carouselTimer = null
+                carouselTimerDelayMs = 0
                 return
             }
-            if (carouselTimer?.isRunning != true) {
-                carouselTimer = Timer(CAROUSEL_ROTATE_MS) {
-                    val size = carouselRows.size
-                    if (size > 1) {
-                        carouselIndex.set((normalizeCarouselIndex(carouselIndex.get(), size) + 1) % size)
-                        refreshWidgetsOnEdt()
-                    }
-                }.also { it.isRepeats = true; it.start() }
-            }
+            if (carouselTimer?.isRunning == true && carouselTimerDelayMs == delayMs) return
+            carouselTimer?.stop()
+            carouselTimerDelayMs = delayMs
+            carouselTimer = Timer(delayMs) {
+                val size = carouselRows.size
+                if (size > 1) {
+                    carouselIndex.set((normalizeCarouselIndex(carouselIndex.get(), size) + 1) % size)
+                    refreshWidgetsOnEdt()
+                }
+            }.also { it.isRepeats = true; it.start() }
         }
 
         internal fun normalizeCarouselIndex(index: Int, size: Int): Int =
