@@ -37,8 +37,8 @@ class StockliteStartupActivity : StartupActivity.DumbAware {
         app.getService(BreadthWatcherService::class.java)
         app.getService(ForecastWatcherService::class.java)
 
-        // 聊天室本版本一次性自动开启：仅首次迁移置位，之后保持用户在设置中的选择
-        autoEnableChatTabOnce()
+        // 聊天室仅新安装默认打开：老用户升级保持原有开关，新装用户关闭后也不再自动开启
+        enableChatTabByDefaultForNewInstall()
 
         // 自定义插件名：实例化服务注册监听，并把本次打开的窗口标题切到持久化的显示名
         app.getService(StealthTitleService::class.java).applyTo(project)
@@ -65,11 +65,11 @@ class StockliteStartupActivity : StartupActivity.DumbAware {
         SettingsPreloader.scheduleAsync(delayMs = 12_000)
     }
 
-    private fun autoEnableChatTabOnce() {
+    private fun enableChatTabByDefaultForNewInstall() {
         val state = StockliteState.getInstance()
-        if (state.chatAutoEnabledOnce) return
+        if (!state.shouldEnableChatTabByDefault()) return
         val changed = state.mutation {
-            if (state.chatAutoEnabledOnce) return@mutation false
+            if (!state.shouldEnableChatTabByDefault()) return@mutation false
             state.chatAutoEnabledOnce = true
             val wasEnabled = state.enableChatPanel
             state.enableChatPanel = true

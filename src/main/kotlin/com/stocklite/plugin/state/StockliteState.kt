@@ -172,9 +172,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     /** 是否已完成首次上报：用于区分新安装与老用户升级 */
     var usageStatsFirstPingDone: Boolean = false
 
-    // ── 聊天室（纯文本公共聊天；本版本首次启动自动开启一次，之后遵循用户设置）──
+    // ── 聊天室（纯文本公共聊天；新安装默认开启，之后遵循用户设置）──
     var enableChatPanel: Boolean = false
-    /** 聊天标签页一次性自动开启标记：本版本升级/首次启动置位，此后不再覆盖用户开关 */
+    /** 新安装一次性默认开启标记：仅新装置位，此后不再覆盖用户在设置中的选择 */
     var chatAutoEnabledOnce: Boolean = false
     /** 聊天室有新消息时闪烁工具窗口图标提醒（默认关闭，可在设置中开启） */
     var enableChatMessageNotify: Boolean = false
@@ -234,6 +234,12 @@ class StockliteState : PersistentStateComponent<StockliteState> {
 
     /** 底部 AI 分析栏是否实际展示：需开启开关且已配置 DeepSeek Key；未填 Key 时视同关闭 */
     fun isAiAnalysisBarActive(): Boolean = enableAiAnalysisBar && deepseekApiKey.isNotBlank()
+
+    /**
+     * 聊天标签页是否应按「新安装默认打开」自动开启。
+     * 以 [hadPersistedConfig] 区分新装与老用户升级：老用户的持久化开关（含手动关闭）一律保留。
+     */
+    fun shouldEnableChatTabByDefault(): Boolean = !hadPersistedConfig && !chatAutoEnabledOnce
 
     override fun getState(): StockliteState = this
 
