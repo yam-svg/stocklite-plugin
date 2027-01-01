@@ -145,7 +145,7 @@ class OrderBookView : JComponent() {
         val price = String.format(java.util.Locale.ROOT, "%.3f", level.price)
         g2.drawString(price, priceRight - fm.stringWidth(price), baseline)
         g2.color = flat
-        val vol = String.format(java.util.Locale.ROOT, "%,d", level.lots)
+        val vol = L10n.lotsText(level.lots)
         g2.drawString(vol, volRight - fm.stringWidth(vol), baseline)
     }
 
@@ -160,7 +160,7 @@ class OrderBookView : JComponent() {
         val price = String.format(java.util.Locale.ROOT, "%.3f", level.price)
         g2.drawString(price, x + (colW * 0.64).toInt() - fm.stringWidth(price), baseline)
         g2.color = flat
-        val vol = String.format(java.util.Locale.ROOT, "%,d", level.lots)
+        val vol = L10n.lotsText(level.lots)
         g2.drawString(vol, x + colW - 4 - fm.stringWidth(vol), baseline)
     }
 
