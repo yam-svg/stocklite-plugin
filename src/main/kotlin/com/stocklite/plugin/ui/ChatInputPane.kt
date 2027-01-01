@@ -8,6 +8,7 @@ import com.stocklite.plugin.ui.common.ChatEmoji
 import com.stocklite.plugin.ui.common.ChatImageCodec
 import com.stocklite.plugin.ui.common.ChatMessageView
 import com.stocklite.plugin.ui.common.ClipboardImage
+import com.stocklite.plugin.ui.common.MentionSupport
 import com.stocklite.plugin.util.L10n
 import java.awt.Color
 import java.awt.Dimension
@@ -263,6 +264,47 @@ class ChatInputPane(
         if (doc.length > 0) doc.remove(0, doc.length)
         caretPosition = 0
         requestFocusInWindow()
+    }
+
+    /**
+     * 外部入口（点击消息里的昵称）：把 `@用户名` 直接插到光标处，并保持可以继续输入。
+     *
+     * 插入前会在需要的位置补一个空格，避免和前面的文字粘连；插入后不弹候选，
+     * 因为名称已经确定，用户接着打字即可。
+     */
+    fun insertMention(name: String) {
+        if (!isEditable || !isEnabled) return
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val at = caretPosition.coerceIn(0, document.length)
+        val prevChar = try {
+            if (at > 0) document.getText(at - 1, 1) else ""
+        } catch (_: Exception) {
+            ""
+        }
+        val lead = if (at > 0 && prevChar.isNotBlank()) " " else ""
+        val text = "$lead@$clean "
+        suppressMentionCheck = true
+        try {
+            document.insertString(at, text, null)
+            caretPosition = (at + text.length).coerceAtMost(document.length)
+        } catch (_: Exception) {
+        } finally {
+            suppressMentionCheck = false
+        }
+        requestFocusInWindow()
+        onContentChanged()
+    }
+
+    /**
+     * 成员候选异步到达后由面板回调：光标仍停在 @ 输入状态时立即重算候选并补弹。
+     *
+     * 敲下 @ 的当下成员列表可能还没拉回来（首次进聊天室、或服务端慢），
+     * 只靠输入事件触发会表现为「打 @ 没反应」，所以拉到后要再补一次。
+     */
+    fun refreshMentionCandidates() {
+        if (SwingUtilities.isEventDispatchThread()) updateMentionPopup()
+        else SwingUtilities.invokeLater { updateMentionPopup() }
     }
 
     // ── 对象插入 ──
@@ -527,33 +569,20 @@ class ChatInputPane(
         val caret = caretPosition.coerceIn(0, document.length)
         val ex = extract(caret, false)
         val before = ex.content
-        val at = before.lastIndexOf('@')
-        if (at < 0) {
+        val query = MentionSupport.queryAt(before)
+        if (query == null || query.keyword.contains(ChatMessageView.IMAGE_MARK)) {
             hideMentionPopup()
             return
         }
-        val query = before.substring(at + 1)
-        if (query.any { it.isWhitespace() } || query.length > 24 || query.contains(ChatMessageView.IMAGE_MARK)) {
-            hideMentionPopup()
-            return
-        }
-        if (at > 0 && before[at - 1] == '@') {
-            hideMentionPopup()
-            return
-        }
-        val docAt = contentIndexToDocOffset(ex.segs, at)
+        val docAt = contentIndexToDocOffset(ex.segs, query.atIndex)
         if (docAt < 0) {
             hideMentionPopup()
             return
         }
+        // 候选可能还没拉到（首次 @ 时成员列表还在路上），这里只发起请求；
+        // 拉到后由 ChatPanel 回调 refreshMentionCandidates() 补弹，见下方同名方法
         onMentionQuery()
-        val names = mentionCandidates()
-            .asSequence()
-            .filter { it.isNotBlank() && it != myUsername }
-            .filter { query.isEmpty() || it.contains(query, ignoreCase = true) }
-            .distinct()
-            .take(8)
-            .toList()
+        val names = MentionSupport.filter(mentionCandidates(), query.keyword, myUsername)
         if (names.isEmpty()) {
             hideMentionPopup()
             return

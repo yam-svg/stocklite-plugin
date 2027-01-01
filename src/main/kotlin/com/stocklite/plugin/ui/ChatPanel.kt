@@ -37,6 +37,7 @@ import java.awt.event.ComponentEvent
 import java.awt.event.HierarchyEvent
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.geom.RoundRectangle2D
 import java.time.Instant
@@ -741,6 +742,13 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
 
     private fun mentionCandidates(): List<String> = synchronized(knownUsers) { knownUsers.toList() }
 
+    /** 点击消息昵称：直接把 @对方 放进输入框并聚焦，接着打字就能发 */
+    private fun mentionUser(name: String) {
+        if (!input.isEditable) return
+        input.insertMention(name)
+        input.requestFocusInWindow()
+    }
+
     private fun loadMembersAsync(force: Boolean = false) {
         if (membersLoading) return
         val now = System.currentTimeMillis()
@@ -754,6 +762,8 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                 membersLoading = false
                 if (names != null) {
                     for (name in names) if (name.isNotBlank()) knownUsers.add(name)
+                    // 候选到货时用户可能已经打了 @，补一次弹出，避免「打 @ 没反应」
+                    input.refreshMentionCandidates()
                 }
             }
         }
@@ -1060,7 +1070,8 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                     initialMaxWidth = width,
                     myUsername = myName,
                     onCopied = { setStatus(L10n.chatCopied) },
-                    onRecall = if (mine) ({ recallMessage(m) }) else null
+                    onRecall = if (mine) ({ recallMessage(m) }) else null,
+                    onMention = if (mine) null else ({ name -> mentionUser(name) })
                 )
                 bubbles.add(row)
                 listPanel.add(row)
@@ -1264,7 +1275,8 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
         initialMaxWidth: Int,
         myUsername: String,
         private val onCopied: () -> Unit,
-        private val onRecall: (() -> Unit)? = null
+        private val onRecall: (() -> Unit)? = null,
+        private val onMention: ((String) -> Unit)? = null
     ) : JPanel(BorderLayout()) {
 
         private val baseFont: Font = UIManager.getFont("Label.font") ?: Font("SansSerif", Font.PLAIN, 13)
@@ -1303,14 +1315,34 @@ class ChatPanel : JPanel(BorderLayout()), StockliteState.LanguageListener {
                 isOpaque = false
                 alignmentX = if (mine) Component.RIGHT_ALIGNMENT else Component.LEFT_ALIGNMENT
                 if (showMeta) {
-                    // 微信式：昵称/时间紧贴气泡一侧，自己的消息只显示时间
-                    val label = if (mine) formatTime(message.createdAt)
-                                else "${message.username} · ${formatTime(message.createdAt)}"
-                    add(JLabel(label).apply {
-                        font = baseFont.deriveFont(baseFont.size - 2f)
-                        foreground = HINT_FG
+                    // 微信式：昵称/时间紧贴气泡一侧，自己的消息只显示时间。
+                    // 昵称可点击，点一下就在输入框里 @ 到对方，省得手敲名字。
+                    val metaFont = baseFont.deriveFont(baseFont.size - 2f)
+                    val meta = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+                        isOpaque = false
                         alignmentX = if (mine) Component.RIGHT_ALIGNMENT else Component.LEFT_ALIGNMENT
+                    }
+                    val mentionTarget = onMention
+                    if (!mine && message.username.isNotBlank() && mentionTarget != null) {
+                        meta.add(JLabel(message.username).apply {
+                            font = metaFont
+                            foreground = HINT_FG
+                            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                            toolTipText = L10n.chatMentionHint
+                            addMouseListener(object : MouseAdapter() {
+                                override fun mouseClicked(e: MouseEvent) {
+                                    if (e.button != MouseEvent.BUTTON1) return
+                                    mentionTarget(message.username)
+                                }
+                            })
+                        })
+                        meta.add(JLabel(" · ").apply { font = metaFont; foreground = HINT_FG })
+                    }
+                    meta.add(JLabel(formatTime(message.createdAt)).apply {
+                        font = metaFont
+                        foreground = HINT_FG
                     })
+                    add(meta)
                     add(Box.createVerticalStrut(JBUI.scale(4)))
                 }
                 bubble.alignmentX = if (mine) Component.RIGHT_ALIGNMENT else Component.LEFT_ALIGNMENT

@@ -1341,6 +1341,7 @@ object L10n {
     val chatPlaceholder  get() = s("说点什么…", "Type a message…")
     val chatSendHint     get() = s("Enter 发送 · Shift+Enter 换行", "Enter to send · Shift+Enter for new line")
     val chatEmojiButton  get() = s("表情", "Emoji")
+    val chatMentionHint  get() = s("点击 @ 他", "Click to mention")
     val chatPasteHint    get() = if (isMac())
         s("支持 ⌘V 粘贴截图或图片", "⌘V to paste screenshots or images")
     else
