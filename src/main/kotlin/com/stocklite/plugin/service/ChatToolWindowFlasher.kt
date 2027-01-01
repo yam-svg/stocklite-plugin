@@ -2,6 +2,7 @@ package com.stocklite.plugin.service
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.util.IconLoader
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowManager
 import com.stocklite.plugin.state.StockliteState
@@ -19,14 +20,16 @@ import kotlin.math.min
 /**
  * 聊天新消息提醒：让 StockLite 工具窗口图标闪烁（类似 QQ 任务栏闪烁）。
  *
- * 在原图标右上角叠加红色圆点，每 500ms 切换一次；打开聊天页、关闭提醒
- * 或超过 20 秒后自动恢复原图标。图标读写只在 EDT 进行。
+ * 在原图标右上角叠加红色圆点，每 500ms 切换一次；闪烁 30 秒后保留红点常亮，
+ * 直到打开聊天页或关闭提醒才恢复原图标——避免短暂闪烁窗口被 IDE 重绘或用户分心错过。
+ * 图标读写只在 EDT 进行。
  */
 object ChatToolWindowFlasher {
 
     private const val FLASH_INTERVAL_MS = 500
-    private const val FLASH_DURATION_MS = 20_000L
+    private const val FLASH_DURATION_MS = 30_000L
     private const val DOT_COLOR = 0xF04438
+    private const val BASE_ICON_PATH = "/icons/stocklite.svg"
 
     private class FlashEntry(
         val toolWindow: ToolWindow,
@@ -67,15 +70,15 @@ object ChatToolWindowFlasher {
     }
 
     private fun restore(entry: FlashEntry) {
-        if (!entry.toolWindow.isDisposed && entry.toolWindow.icon !== entry.normalIcon) {
+        if (!entry.toolWindow.isDisposed) {
             entry.toolWindow.setIcon(entry.normalIcon)
         }
     }
 
     private fun tick() {
         val state = StockliteState.getInstance()
-        val expired = System.currentTimeMillis() - startedAt >= FLASH_DURATION_MS
-        if (expired || !state.enableChatMessageNotify || !ChatService.isAvailable()) {
+        // 关闭提醒或远程停用时彻底清除；闪烁时间到后只停止切换、保留红点常亮
+        if (!state.enableChatMessageNotify || !ChatService.isAvailable()) {
             stopFlashing()
             return
         }
@@ -84,9 +87,20 @@ object ChatToolWindowFlasher {
             stopFlashing()
             return
         }
+        if (System.currentTimeMillis() - startedAt >= FLASH_DURATION_MS) {
+            timer?.stop()
+            timer = null
+            highlight = true
+            applyIcons()
+            return
+        }
         highlight = !highlight
         applyIcons()
     }
+
+    private fun fallbackIcon(): Icon? = runCatching {
+        IconLoader.getIcon(BASE_ICON_PATH, ChatToolWindowFlasher::class.java.classLoader)
+    }.getOrNull()
 
     private fun collectToolWindows() {
         val alive = HashSet<ToolWindow>()
@@ -98,7 +112,13 @@ object ChatToolWindowFlasher {
             if (tw.isDisposed) continue
             alive.add(tw)
             if (tw in entries) continue
-            val normal = tw.icon ?: continue
+            // 不用 tw.icon 直接作为唯一来源：新 UI 下偶发为 null，或上一次未恢复干净时
+            // 会拿到 BadgeIcon（导致红点常驻且不再切换）；这两种情况用插件原始图标兜底
+            val current = tw.icon
+            val normal = when {
+                current == null || current is BadgeIcon -> fallbackIcon() ?: current
+                else -> current
+            } ?: continue
             entries[tw] = FlashEntry(tw, normal, BadgeIcon(normal))
         }
         val stale = entries.keys.filter { it.isDisposed || it !in alive }

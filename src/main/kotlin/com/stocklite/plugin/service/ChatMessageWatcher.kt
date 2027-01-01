@@ -16,8 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object ChatMessageWatcher {
 
-    /** 消息频率低，15 秒轮询足够；服务端快照本身有 5 秒 CDN 缓存 */
-    private const val CHECK_INTERVAL_SECONDS = 15L
+    /** 与服务端快照的 s-maxage=5 CDN 缓存对齐，尽量缩短新消息到提醒的延迟 */
+    private const val CHECK_INTERVAL_SECONDS = 5L
     private const val MAX_SEEN_IDS = 500
 
     private val started = AtomicBoolean(false)
@@ -79,10 +79,12 @@ object ChatMessageWatcher {
             val state = StockliteState.getInstance()
             if (!state.enableChatMessageNotify || !state.enableChatPanel) return
             if (!ChatService.isRemoteEnabled()) return
-            if (state.chatNoticeAcceptedVersion != ChatService.noticeVersion()) return
+            // 协议版本校验放在快照之后：快照自带 config，避免刚启动时 cachedConfig 未就绪
+            // 而本地已同意过非默认版本导致本检查永久提前返回、提醒完全不触发
             // 需要本机用户名过滤自己发的消息；身份未缓存时补查一次
             if (state.chatUsername.isBlank()) runCatching { ChatService.ensureProfile() }
             val snap = ChatService.fetchSnapshot() ?: return
+            if (state.chatNoticeAcceptedVersion != snap.config.noticeVersion) return
             if (!snap.config.enabled || isViewing()) return
             val self = StockliteState.getInstance().chatUsername
             if (collectNew(snap.messages, self)) ChatToolWindowFlasher.start()
