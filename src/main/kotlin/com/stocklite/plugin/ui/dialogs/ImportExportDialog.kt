@@ -163,6 +163,7 @@ class ImportExportDialog : DialogWrapper(true) {
         // ── 设置（不含 API Key 等敏感字段）──
         root.put("settings", JSONObject().apply {
             put("colorScheme",            state.colorScheme)
+            put("deviationFollowsColor",  state.deviationFollowsColor)
             put("customUpColor",          state.customUpColor)
             put("customDownColor",        state.customDownColor)
             put("language",               state.language)
@@ -384,6 +385,7 @@ class ImportExportDialog : DialogWrapper(true) {
         // ── 设置 ──
         root.optJSONObject("settings")?.let { s ->
             if (s.has("colorScheme"))              state.colorScheme              = s.getString("colorScheme")
+            if (s.has("deviationFollowsColor"))    state.deviationFollowsColor    = s.getBoolean("deviationFollowsColor")
             if (s.has("customUpColor"))            state.customUpColor            = s.getString("customUpColor")
             if (s.has("customDownColor"))          state.customDownColor          = s.getString("customDownColor")
             if (s.has("language"))                 state.language                 = s.getString("language")

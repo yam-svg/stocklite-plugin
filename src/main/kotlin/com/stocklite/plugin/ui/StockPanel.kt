@@ -160,7 +160,7 @@ class StockPanel : JPanel(BorderLayout()),
         }
     }
 
-    /** 偏离值列 renderer：无数据显示 "--"（灰色） */
+    /** 偏离值列 renderer：无数据显示 "--"（灰色）；默认普通文字色，设置开启后跟随涨跌幅颜色 */
     private inner class DeviationRenderer : QuoteRenderer(QuoteColumnType.PCT) {
         override fun getTableCellRendererComponent(
             table: JTable, value: Any?, isSelected: Boolean, hasFocus: Boolean, row: Int, column: Int
@@ -168,7 +168,11 @@ class StockPanel : JPanel(BorderLayout()),
             val comp = super.getTableCellRendererComponent(
                 table, if (value is Double) value else null, isSelected, hasFocus, row, column
             ) as javax.swing.JLabel
-            if (value !is Double) comp.text = "--"
+            if (value !is Double) {
+                comp.text = "--"
+            } else if (!isSelected && !state.deviationFollowsColor) {
+                comp.foreground = table.foreground
+            }
             return comp
         }
     }
@@ -277,7 +281,7 @@ class StockPanel : JPanel(BorderLayout()),
         override fun getColumnClass(col: Int): Class<*> {
             if (col >= visibleCols.size) return String::class.java
             val colDef = visibleCols[col]
-            // changePercent 列的值可能是 ChangePctValue 或 Double；偏离值列可能无数据（null）
+            // changePercent 列的值可能是 ChangePctValue、Double 或 "--"；偏离值列可能无数据（null）
             if (colDef.key == "changePercent" || colDef.key in DEV_COL_KEYS) return Any::class.java
             return if (colDef.type != QuoteColumnType.PLAIN) Double::class.java else String::class.java
         }

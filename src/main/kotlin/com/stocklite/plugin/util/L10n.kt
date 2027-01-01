@@ -478,6 +478,8 @@ object L10n {
     val settingsCustomUp    get() = s("上涨:",               "Up:")
     val settingsCustomDown  get() = s("下跌:",               "Down:")
     val settingsColorPreview get() = s("方案预览:",           "Preview:")
+    val settingsDeviationColor get() = s("股票列表偏离值列跟随涨跌幅颜色（默认使用普通文字色）",
+                                         "Color stock deviation columns by gain/loss (plain text color by default)")
     val btnResetDefault     get() = s("恢复默认",            "Reset")
     // ── 持仓成本口径 ──
     val settingsCostBasis get() = s("持仓成本口径", "Position Cost Basis")

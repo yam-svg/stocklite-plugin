@@ -93,6 +93,7 @@ object BackupPayloadCodec {
         SECTION_LANGUAGE -> JSONObject().put("language", s.language)
         SECTION_COLORS -> JSONObject().apply {
             put("colorScheme", s.colorScheme)
+            put("deviationFollowsColor", s.deviationFollowsColor)
             put("customUpColor", s.customUpColor)
             put("customDownColor", s.customDownColor)
         }
@@ -679,6 +680,7 @@ object BackupPayloadCodec {
 
     private fun applyColors(s: StockliteState, o: JSONObject) {
         s.colorScheme = o.stringOr("colorScheme", s.colorScheme)
+        s.deviationFollowsColor = o.boolOr("deviationFollowsColor", s.deviationFollowsColor)
         s.customUpColor = o.stringOr("customUpColor", s.customUpColor)
         s.customDownColor = o.stringOr("customDownColor", s.customDownColor)
     }

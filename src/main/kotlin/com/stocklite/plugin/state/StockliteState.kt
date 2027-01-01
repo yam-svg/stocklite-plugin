@@ -59,6 +59,9 @@ class StockliteState : PersistentStateComponent<StockliteState> {
     // ── 涨跌幅颜色方案（RED_UP / RED_DOWN / BLACK_UP / NONE / CUSTOM）──
     var colorScheme: String = "RED_UP"
 
+    // ── 股票列表偏离值列是否跟随涨跌幅配色（默认关闭，用普通文字色展示）──
+    var deviationFollowsColor: Boolean = false
+
     // ── 自定义配色：一对涨/跌色，浅色与深色主题共用 ──
     var customUpColor: String = CUSTOM_UP_DEFAULT
     var customDownColor: String = CUSTOM_DOWN_DEFAULT

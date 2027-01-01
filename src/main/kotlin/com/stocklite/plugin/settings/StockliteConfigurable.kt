@@ -63,6 +63,8 @@ class StockliteConfigurable : Configurable {
         "NONE"     to JRadioButton(L10n.settingsNoColor)
     )
     init { ButtonGroup().also { g -> colorRadios.values.forEach { g.add(it) } } }
+    /** 股票列表偏离值列是否跟随涨跌幅配色（默认关闭） */
+    private val deviationColorCheckBox = JBCheckBox(L10n.settingsDeviationColor)
 
     // 持仓成本口径（AVG=加权平均；DILUTED=摊薄成本）
     private val costBasisRadios = linkedMapOf(
@@ -555,6 +557,8 @@ class StockliteConfigurable : Configurable {
         panel.add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 6, 0)).apply {
             add(JLabel(L10n.settingsColorPreview)); add(customPreview)
         }, gbc)
+        gbc.gridy = row++; gbc.insets = Insets(2, 24, 2, 8)
+        panel.add(deviationColorCheckBox, gbc)
         gbc.insets = Insets(2, 8, 2, 8)  // 恢复后续区块的默认缩进
 
         // ── 刷新间隔 ──
@@ -1253,6 +1257,7 @@ class StockliteConfigurable : Configurable {
                fundBoxes.any  { (k, cb) -> cb.isSelected != fv.contains(k) } ||
                stockShowCodeCheckBox.isSelected != state.showStockCodeInName ||
                selectedScheme != state.colorScheme ||
+               deviationColorCheckBox.isSelected != state.deviationFollowsColor ||
                selectedCostBasis != state.costBasisMode ||
                tradeFeeEnabledCheckBox.isSelected != state.tradeFeeEnabled ||
                feeProfilesModified(state) ||
@@ -1346,6 +1351,7 @@ class StockliteConfigurable : Configurable {
             state.columnSelectionV2 = true
             state.showStockCodeInName = stockShowCodeCheckBox.isSelected
             state.colorScheme = colorRadios.entries.firstOrNull { it.value.isSelected }?.key ?: "RED_UP"
+            state.deviationFollowsColor = deviationColorCheckBox.isSelected
             state.costBasisMode = costBasisRadios.entries.firstOrNull { it.value.isSelected }?.key
                 ?: StockliteState.COST_BASIS_AVG
             state.tradeFeeEnabled  = tradeFeeEnabledCheckBox.isSelected
@@ -1479,6 +1485,7 @@ class StockliteConfigurable : Configurable {
         pendingCustomUp   = QuoteRenderer.parseHex(state.customUpColor, Color(0xE53935))
         pendingCustomDown = QuoteRenderer.parseHex(state.customDownColor, Color(0x2E9D4F))
         (colorRadios[state.colorScheme] ?: colorRadios["RED_UP"])?.isSelected = true
+        deviationColorCheckBox.isSelected = state.deviationFollowsColor
         (costBasisRadios[state.costBasisMode] ?: costBasisRadios[StockliteState.COST_BASIS_AVG])
             ?.isSelected = true
         // 交易费用：回填启用状态与各市场方案（默认停在 A股）
